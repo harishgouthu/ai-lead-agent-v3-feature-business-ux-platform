@@ -66,4 +66,4 @@ class VectorStoreManager:
         return results
 
 
-vector_store = VectorStoreManager(max_cache=get_settings().max_index_cache)
+vector_store = VectorStoreManager(max_cache=50)

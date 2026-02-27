@@ -22,12 +22,17 @@ logger = structlog.get_logger(__name__)
 router = APIRouter()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# helpers
+# ─────────────────────────────────────────────────────────────────────────────
 def _normalize_email(email: str) -> str:
     """Normalize user email for consistent identity lookups."""
     return email.strip().lower()
 
 
-# ── register ──────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# register
+# ─────────────────────────────────────────────────────────────────────────────
 @router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED)
 async def register(
     payload: UserCreate,
@@ -36,9 +41,13 @@ async def register(
 ) -> TokenPair:
     """
     Register a new user.
-    Admins can create any role.
-    Owners can create only viewer users and client_id is derived from owner token.
+
+    Admin:
+        - can create admin / owner / viewer
+    Owner:
+        - can create only viewer users inside own client
     """
+
     if current_user.role not in (RoleEnum.admin, RoleEnum.owner):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -46,60 +55,75 @@ async def register(
         )
 
     normalized_email = _normalize_email(payload.email)
-
     effective_client_id: str | None = payload.client_id
 
+    # ── OWNER RULES ───────────────────────────────────────────────────────────
     if current_user.role == RoleEnum.owner:
         if payload.role != RoleEnum.viewer:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Owners can only create viewer accounts.",
             )
+
         if payload.client_id is not None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Owners must not provide client_id in payload.",
+                detail="Owners must not provide client_id.",
             )
+
         if current_user.client_id is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Owner account is missing tenant assignment.",
+                detail="Owner account missing tenant assignment.",
             )
+
         effective_client_id = current_user.client_id
 
+    # ── ADMIN RULES ───────────────────────────────────────────────────────────
     if current_user.role == RoleEnum.admin:
+
+        # owner/viewer must belong to client
         if payload.role in (RoleEnum.owner, RoleEnum.viewer):
             if not payload.client_id:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="client_id is required for owner/viewer users.",
                 )
+
             client = (
                 await db.execute(
-                    select(Client).where(Client.id == payload.client_id, Client.is_active.is_(True))
+                    select(Client).where(
+                        Client.id == payload.client_id,
+                        Client.is_active.is_(True),
+                    )
                 )
             ).scalar_one_or_none()
+
             if client is None:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Invalid client_id.",
                 )
 
+        # admins must be global (no tenant)
         if payload.role == RoleEnum.admin and payload.client_id is not None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Admin users must not include client_id.",
             )
 
+    # ── DUPLICATE EMAIL CHECK ─────────────────────────────────────────────────
     existing = (
         await db.execute(select(User).where(User.email == normalized_email))
     ).scalar_one_or_none()
+
     if existing:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unable to create account with provided details.",
         )
 
+    # ── CREATE USER ───────────────────────────────────────────────────────────
     user = User(
         email=normalized_email,
         hashed_password=hash_password(payload.password),
@@ -107,6 +131,7 @@ async def register(
         client_id=effective_client_id,
         is_active=True,
     )
+
     db.add(user)
     await db.commit()
     await db.refresh(user)
@@ -125,22 +150,21 @@ async def register(
     )
 
 
-# ── login ─────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# login
+# ─────────────────────────────────────────────────────────────────────────────
 @router.post("/login", response_model=TokenPair)
 async def login(
     payload: UserLogin,
     db: AsyncSession = Depends(get_db),
 ) -> TokenPair:
-    """
-    Login with email and password.
-    Returns access token (15min) and refresh token (7 days).
-    """
+
     normalized_email = _normalize_email(payload.email)
+
     user = (
         await db.execute(select(User).where(User.email == normalized_email))
     ).scalar_one_or_none()
 
-    # same error for wrong email or wrong password — prevents enumeration
     if user is None or not verify_password(payload.password, user.hashed_password):
         logger.warning("login_failed", email=normalized_email)
         raise HTTPException(
@@ -149,13 +173,12 @@ async def login(
         )
 
     if not user.is_active:
-        logger.warning("login_inactive_user", email=normalized_email)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is deactivated. Contact support.",
         )
 
-    logger.info("login_success", user_id=user.id, email=user.email)
+    logger.info("login_success", user_id=user.id)
 
     return TokenPair(
         access_token=create_access_token(str(user.id)),
@@ -163,16 +186,15 @@ async def login(
     )
 
 
-# ── refresh token ─────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# refresh token
+# ─────────────────────────────────────────────────────────────────────────────
 @router.post("/refresh", response_model=TokenPair)
 async def refresh(
-    payload: RefreshRequest,         # FIX: use request body not raw string
+    payload: RefreshRequest,
     db: AsyncSession = Depends(get_db),
 ) -> TokenPair:
-    """
-    Get new token pair using refresh token.
-    Validates user still exists and is active.
-    """
+
     try:
         token_payload = decode_token(payload.refresh_token)
     except ValueError:
@@ -187,9 +209,8 @@ async def refresh(
             detail="Invalid token type.",
         )
 
-    user_id_raw = token_payload.get("sub")
     try:
-        user_id = int(user_id_raw)
+        user_id = int(token_payload.get("sub"))
     except (TypeError, ValueError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -214,65 +235,57 @@ async def refresh(
     )
 
 
-# ── get current user ──────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# get current user
+# ─────────────────────────────────────────────────────────────────────────────
 @router.get("/me", response_model=UserOut)
-async def get_me(
-    current_user: User = Depends(get_current_user),
-) -> UserOut:
-    """Get currently authenticated user profile."""
+async def get_me(current_user: User = Depends(get_current_user)) -> UserOut:
     return UserOut.model_validate(current_user, from_attributes=True)
 
 
-# ── deactivate user ───────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# deactivate user
+# ─────────────────────────────────────────────────────────────────────────────
 @router.patch("/{user_id}/deactivate", status_code=status.HTTP_204_NO_CONTENT)
 async def deactivate_user(
     user_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Response:
-    """
-    Deactivate a user account.
-    Admins can deactivate any user.
-    Owners can only deactivate viewers in their client.
-    """
+
     if current_user.role not in (RoleEnum.admin, RoleEnum.owner):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized.",
-        )
+        raise HTTPException(status_code=403, detail="Not authorized.")
 
     user = (
         await db.execute(select(User).where(User.id == user_id))
     ).scalar_one_or_none()
 
     if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found.",
-        )
+        raise HTTPException(status_code=404, detail="User not found.")
 
-    if current_user.role == RoleEnum.owner and user.client_id != current_user.client_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Cannot deactivate users from other clients.",
-        )
+    if current_user.role == RoleEnum.owner:
+        if user.client_id != current_user.client_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot deactivate users from other clients.",
+            )
 
-    if current_user.role == RoleEnum.owner and user.role != RoleEnum.viewer:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Owners can only deactivate viewer users.",
-        )
+        if user.role != RoleEnum.viewer:
+            raise HTTPException(
+                status_code=403,
+                detail="Owners can only deactivate viewer users.",
+            )
 
     if current_user.id == user.id:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=400,
             detail="You cannot deactivate your own account.",
         )
 
     if not user.is_active:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="User account is already deactivated.",
+            status_code=400,
+            detail="User already deactivated.",
         )
 
     user.is_active = False
@@ -280,5 +293,4 @@ async def deactivate_user(
 
     logger.info("user_deactivated", user_id=user_id, by=current_user.id)
 
-    # FIX: return Response object for 204 — no body allowed
     return Response(status_code=status.HTTP_204_NO_CONTENT)

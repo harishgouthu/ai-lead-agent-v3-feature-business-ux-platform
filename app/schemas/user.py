@@ -48,3 +48,7 @@ class UserOut(BaseModel):
 
 class RefreshRequest(BaseModel):
     refresh_token: str
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str

@@ -1,11 +1,17 @@
 from __future__ import annotations
+from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parents[1]
+sys.path.append(str(BASE_DIR))
+
+from app.core.config import get_settings
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
-
-from app.core.config import get_settings
 from app.db.models import Base
 
 # ── alembic config ────────────────────────────────────────────────────────────

@@ -31,8 +31,11 @@ def _normalize_email(email: str) -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# register
+# register (production-grade multi-tenant)
 # ─────────────────────────────────────────────────────────────────────────────
+from sqlalchemy.exc import IntegrityError
+
+
 @router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED)
 async def register(
     payload: UserCreate,
@@ -40,54 +43,73 @@ async def register(
     current_user: User = Depends(get_current_user),
 ) -> TokenPair:
     """
-    Register a new user.
+    Create a new user inside a multi-tenant system.
 
-    Admin:
-        - can create admin / owner / viewer
-    Owner:
-        - can create only viewer users inside own client
+    Rules:
+    - Admin → can create admin / owner / viewer
+    - Owner → can create viewer only within own tenant
+    - Email uniqueness scoped per tenant
     """
 
+    # ── authorization ────────────────────────────────────────────────────────
     if current_user.role not in (RoleEnum.admin, RoleEnum.owner):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to create users.",
+            detail={
+                "code": "NOT_AUTHORIZED",
+                "message": "You are not allowed to create users.",
+            },
         )
 
     normalized_email = _normalize_email(payload.email)
     effective_client_id: str | None = payload.client_id
 
-    # ── OWNER RULES ───────────────────────────────────────────────────────────
+    # ───────────────── OWNER RULES ───────────────────────────────────────────
     if current_user.role == RoleEnum.owner:
+
         if payload.role != RoleEnum.viewer:
             raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Owners can only create viewer accounts.",
+                status_code=403,
+                detail={
+                    "code": "ROLE_NOT_ALLOWED",
+                    "message": "Owners can only create viewer users.",
+                },
             )
 
         if payload.client_id is not None:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Owners must not provide client_id.",
+                status_code=400,
+                detail={
+                    "code": "CLIENT_ID_FORBIDDEN",
+                    "message": "Owners must not provide client_id.",
+                },
             )
 
-        if current_user.client_id is None:
+        if not current_user.client_id:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Owner account missing tenant assignment.",
+                status_code=400,
+                detail={
+                    "code": "OWNER_TENANT_MISSING",
+                    "message": "Owner account has no tenant assigned.",
+                },
             )
 
         effective_client_id = current_user.client_id
 
-    # ── ADMIN RULES ───────────────────────────────────────────────────────────
+    # ───────────────── ADMIN RULES ───────────────────────────────────────────
     if current_user.role == RoleEnum.admin:
 
-        # owner/viewer must belong to client
+        # owner/viewer must belong to tenant
         if payload.role in (RoleEnum.owner, RoleEnum.viewer):
+
             if not payload.client_id:
                 raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="client_id is required for owner/viewer users.",
+                    status_code=400,
+                    detail={
+                        "code": "CLIENT_REQUIRED",
+                        "message": "client_id is required for owner/viewer.",
+                        "field": "client_id",
+                    },
                 )
 
             client = (
@@ -99,31 +121,46 @@ async def register(
                 )
             ).scalar_one_or_none()
 
-            if client is None:
+            if not client:
                 raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Invalid client_id.",
+                    status_code=400,
+                    detail={
+                        "code": "INVALID_CLIENT",
+                        "message": "Client does not exist or is inactive.",
+                    },
                 )
 
-        # admins must be global (no tenant)
+        # global admin cannot belong to tenant
         if payload.role == RoleEnum.admin and payload.client_id is not None:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Admin users must not include client_id.",
+                status_code=400,
+                detail={
+                    "code": "ADMIN_GLOBAL_ONLY",
+                    "message": "Admin users must not include client_id.",
+                },
             )
 
-    # ── DUPLICATE EMAIL CHECK ─────────────────────────────────────────────────
-    existing = (
-        await db.execute(select(User).where(User.email == normalized_email))
-    ).scalar_one_or_none()
+    # ───────────────── DUPLICATE CHECK (TENANT SCOPED) ───────────────────────
+    query = select(User).where(User.email == normalized_email)
+
+    if payload.role == RoleEnum.admin:
+        query = query.where(User.client_id.is_(None))
+    else:
+        query = query.where(User.client_id == effective_client_id)
+
+    existing = (await db.execute(query)).scalar_one_or_none()
 
     if existing:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unable to create account with provided details.",
+            status_code=400,
+            detail={
+                "code": "EMAIL_ALREADY_EXISTS",
+                "message": "User already exists in this tenant.",
+                "field": "email",
+            },
         )
 
-    # ── CREATE USER ───────────────────────────────────────────────────────────
+    # ───────────────── CREATE USER ───────────────────────────────────────────
     user = User(
         email=normalized_email,
         hashed_password=hash_password(payload.password),
@@ -133,22 +170,37 @@ async def register(
     )
 
     db.add(user)
-    await db.commit()
+
+    # ── commit safely (race-condition safe) ───────────────────────────────────
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "EMAIL_ALREADY_EXISTS",
+                "message": "User already exists in this tenant.",
+                "field": "email",
+            },
+        )
+
     await db.refresh(user)
 
     logger.info(
         "user_registered",
         user_id=user.id,
         email=user.email,
-        role=user.role,
+        role=user.role.value,
+        client_id=user.client_id,
         created_by=current_user.id,
     )
 
+    # ───────────────── TOKEN GENERATION ───────────────────────────────────────
     return TokenPair(
         access_token=create_access_token(str(user.id)),
         refresh_token=create_refresh_token(str(user.id)),
     )
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # login

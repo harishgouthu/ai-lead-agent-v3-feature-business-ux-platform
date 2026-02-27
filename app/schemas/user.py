@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Optional
 
-from pydantic import BaseModel, EmailStr, field_validator
+from pydantic import BaseModel, EmailStr, field_validator, model_validator
 
 from app.db.models import RoleEnum
 
 
-# ── request schemas ───────────────────────────────────────────────────────────
+# ───────────────── REQUEST SCHEMAS ─────────────────
+
 
 class UserCreate(BaseModel):
     email: EmailStr
     password: str
     role: RoleEnum = RoleEnum.viewer
-    client_id: str | None = None
+    client_id: Optional[str] = None
+    company_name: Optional[str] = None
 
     @field_validator("password")
     @classmethod
@@ -22,10 +25,45 @@ class UserCreate(BaseModel):
             raise ValueError("Password must be at least 8 characters.")
         return v
 
+    @model_validator(mode="after")
+    def validate_role_rules(self):
+
+        if self.role == RoleEnum.owner:
+            if not self.company_name:
+                raise ValueError("company_name is required when role='owner'.")
+            if self.client_id is not None:
+                raise ValueError("client_id must not be provided when role='owner'.")
+
+        if self.role == RoleEnum.admin:
+            if self.client_id is not None:
+                raise ValueError("Admin users cannot belong to a client.")
+            if self.company_name is not None:
+                raise ValueError("company_name is not allowed for admin users.")
+
+        if self.role == RoleEnum.viewer:
+            if self.company_name is not None:
+                raise ValueError("company_name is not allowed for viewer users.")
+
+        return self
+
 
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
+
+    @field_validator("password")
+    @classmethod
+    def password_not_empty(cls, v: str):
+        if not v.strip():
+            raise ValueError("Password cannot be empty.")
+        return v
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str
+
+
+# ───────────────── RESPONSE SCHEMAS ─────────────────
 
 
 class TokenPair(BaseModel):
@@ -33,8 +71,6 @@ class TokenPair(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
 
-
-# ── response schemas ──────────────────────────────────────────────────────────
 
 class UserOut(BaseModel):
     id: int
@@ -44,11 +80,8 @@ class UserOut(BaseModel):
     is_active: bool
     created_at: datetime
 
-    model_config = {"from_attributes": True}
+    model_config = {
+        "from_attributes": True,
+        "extra": "ignore",
+    }
 
-class RefreshRequest(BaseModel):
-    refresh_token: str
-
-
-class RefreshRequest(BaseModel):
-    refresh_token: str

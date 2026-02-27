@@ -1,0 +1,346 @@
+{
+  "info": {
+    "name": "AI Lead Conversion + Support API",
+    "description": "Complete Postman collection for all existing FastAPI routes in this project, arranged in execution flow.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8000" },
+    { "key": "accessToken", "value": "" },
+    { "key": "refreshToken", "value": "" },
+    { "key": "adminEmail", "value": "admin@example.com" },
+    { "key": "adminPassword", "value": "change-me-please" },
+    { "key": "viewerEmail", "value": "viewer@example.com" },
+    { "key": "viewerPassword", "value": "viewerpass123" },
+    { "key": "clientId", "value": "" },
+    { "key": "clientSlug", "value": "demo-clinic" },
+    { "key": "clientName", "value": "Demo Clinic" },
+    { "key": "clientApiKey", "value": "" },
+    { "key": "sessionExternalId", "value": "web-user-1" },
+    { "key": "documentId", "value": "1" },
+    { "key": "leadId", "value": "1" },
+    { "key": "userId", "value": "2" },
+    { "key": "whatsappVerifyToken", "value": "" },
+    { "key": "whatsappSignature", "value": "sha256=<computed-signature>" }
+  ],
+  "item": [
+    {
+      "name": "00 - Health",
+      "item": [
+        {
+          "name": "GET /health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/health"
+          }
+        },
+        {
+          "name": "GET /ready",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/ready"
+          }
+        }
+      ]
+    },
+    {
+      "name": "01 - Auth (JWT)",
+      "item": [
+        {
+          "name": "POST /api/v1/auth/login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const data = pm.response.json();",
+                  "  pm.collectionVariables.set('accessToken', data.access_token || '');",
+                  "  pm.collectionVariables.set('refreshToken', data.refresh_token || '');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"{{adminPassword}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "POST /api/v1/auth/register (requires Bearer)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{viewerEmail}}\",\n  \"password\": \"{{viewerPassword}}\",\n  \"role\": \"viewer\",\n  \"client_id\": \"{{clientId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/register"
+          }
+        },
+        {
+          "name": "POST /api/v1/auth/refresh",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{refreshToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/refresh"
+          }
+        },
+        {
+          "name": "GET /api/v1/auth/me",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/auth/me"
+          }
+        },
+        {
+          "name": "PATCH /api/v1/auth/{user_id}/deactivate (204)",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/auth/{{userId}}/deactivate"
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Clients (Admin)",
+      "item": [
+        {
+          "name": "POST /api/v1/clients",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const data = pm.response.json();",
+                  "  if (data.client && data.client.id) pm.collectionVariables.set('clientId', data.client.id);",
+                  "  if (data.api_key) pm.collectionVariables.set('clientApiKey', data.api_key);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{clientName}}\",\n  \"slug\": \"{{clientSlug}}\",\n  \"fallback_message\": \"Our team will contact you soon.\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/clients"
+          }
+        },
+        {
+          "name": "GET /api/v1/clients",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/clients"
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Chat (Widget API Key)",
+      "item": [
+        {
+          "name": "POST /api/v1/chat/{client_id}",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-API-Key", "value": "{{clientApiKey}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Hi, I need details about your services\",\n  \"session_external_id\": \"{{sessionExternalId}}\",\n  \"channel\": \"web\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/chat/{{clientId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Documents (Client API Key)",
+      "item": [
+        {
+          "name": "POST /api/v1/documents/upload",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-API-Key", "value": "{{clientApiKey}}" }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": ""
+                },
+                {
+                  "key": "client_id",
+                  "type": "text",
+                  "value": "{{clientId}}"
+                }
+              ]
+            },
+            "url": "{{baseUrl}}/api/v1/documents/upload"
+          }
+        },
+        {
+          "name": "GET /api/v1/documents/",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-API-Key", "value": "{{clientApiKey}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/documents/?client_id={{clientId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "documents", ""],
+              "query": [{ "key": "client_id", "value": "{{clientId}}" }]
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/documents/{document_id}",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-API-Key", "value": "{{clientApiKey}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/documents/{{documentId}}?client_id={{clientId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "documents", "{{documentId}}"],
+              "query": [{ "key": "client_id", "value": "{{clientId}}" }]
+            }
+          }
+        },
+        {
+          "name": "DELETE /api/v1/documents/{document_id} (204)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "X-API-Key", "value": "{{clientApiKey}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/documents/{{documentId}}?client_id={{clientId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "documents", "{{documentId}}"],
+              "query": [{ "key": "client_id", "value": "{{clientId}}" }]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - Leads (Owner/Admin JWT)",
+      "item": [
+        {
+          "name": "GET /api/v1/leads/{client_id}",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/leads/{{clientId}}"
+          }
+        },
+        {
+          "name": "PATCH /api/v1/leads/{client_id}/{lead_id}/status",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/leads/{{clientId}}/{{leadId}}/status?status=contacted",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "leads", "{{clientId}}", "{{leadId}}", "status"],
+              "query": [{ "key": "status", "value": "contacted" }]
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/leads/{client_id}/export",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/leads/{{clientId}}/export"
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 - Analytics (Owner/Admin JWT)",
+      "item": [
+        {
+          "name": "GET /api/v1/analytics/{client_id}",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/analytics/{{clientId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 - WhatsApp Webhooks",
+      "item": [
+        {
+          "name": "GET /api/v1/webhooks/whatsapp (verify)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/webhooks/whatsapp?hub_mode=subscribe&hub_verify_token={{whatsappVerifyToken}}&hub_challenge=test-challenge",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "webhooks", "whatsapp"],
+              "query": [
+                { "key": "hub_mode", "value": "subscribe" },
+                { "key": "hub_verify_token", "value": "{{whatsappVerifyToken}}" },
+                { "key": "hub_challenge", "value": "test-challenge" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /api/v1/webhooks/whatsapp",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-Hub-Signature-256", "value": "{{whatsappSignature}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"entry\": [\n    {\n      \"changes\": [\n        {\n          \"value\": {\n            \"metadata\": {\n              \"display_phone_number\": \"{{clientId}}\"\n            },\n            \"messages\": [\n              {\n                \"from\": \"919999999999\",\n                \"text\": {\n                  \"body\": \"hello from whatsapp\"\n                }\n              }\n            ]\n          }\n        }\n      ]\n    }\n  ]\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/webhooks/whatsapp"
+          }
+        }
+      ]
+    }
+  ]
+}

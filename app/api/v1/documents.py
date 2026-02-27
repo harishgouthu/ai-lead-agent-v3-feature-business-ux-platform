@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import structlog
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -123,13 +123,13 @@ async def get_document(
 
 
 # ── soft delete document ──────────────────────────────────────────────────────
-@router.delete("/{document_id}", status_code=204)
+@router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
 async def delete_document(
     document_id: int,
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     client: Client = Depends(get_current_client),
-) -> None:
+ ) -> Response:
     """
     Soft delete a document.
     Triggers vector index rebuild after deletion.
@@ -155,3 +155,5 @@ async def delete_document(
     # rebuild vector index without this document
     from app.rag.ingestion import rebuild_client_index
     background_tasks.add_task(rebuild_client_index, client.id)
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

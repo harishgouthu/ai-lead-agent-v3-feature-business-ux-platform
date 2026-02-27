@@ -1,35 +1,84 @@
+"""Document ingestion pipeline for RAG."""
+
+from __future__ import annotations
+
 from pathlib import Path
 
 import pdfplumber
+import structlog
 from bs4 import BeautifulSoup
+from sqlalchemy import select
 
+from app.db.models import Document, DocumentStatus, utcnow
+from app.db.session import AsyncSessionLocal
 from app.rag.embeddings import embed_texts
 from app.rag.vector_store import vector_store
+from app.services.document_store import document_store
 from app.utils.chunking import chunk_text
 from app.utils.text import sanitize_text
 
-ALLOWED_TYPES = {'.pdf', '.txt', '.html'}
+logger = structlog.get_logger(__name__)
+
+ALLOWED_TYPES = {".pdf", ".txt", ".html"}
 
 
 def parse_document(path: Path) -> str:
+    """Parse txt/html/pdf content into plain text."""
     suffix = path.suffix.lower()
     if suffix not in ALLOWED_TYPES:
-        raise ValueError('Unsupported file type')
-    if suffix == '.pdf':
+        raise ValueError("Unsupported file type")
+    if suffix == ".pdf":
         with pdfplumber.open(path) as pdf:
-            return '\n'.join((page.extract_text() or '') for page in pdf.pages)
-    if suffix == '.html':
-        html = path.read_text(encoding='utf-8')
-        return BeautifulSoup(html, 'html.parser').get_text(' ')
-    return path.read_text(encoding='utf-8')
+            return "\n".join((page.extract_text() or "") for page in pdf.pages)
+    if suffix == ".html":
+        html = path.read_text(encoding="utf-8")
+        return BeautifulSoup(html, "html.parser").get_text(" ")
+    return path.read_text(encoding="utf-8")
 
 
-async def ingest_document(client_id: str, file_path: Path) -> int:
-    raw_text = parse_document(file_path)
-    cleaned = sanitize_text(raw_text, max_len=200000)
-    chunks = chunk_text(cleaned, chunk_size=512, overlap=100)
-    if not chunks:
-        return 0
-    vectors = embed_texts(chunks)
-    await vector_store.add(client_id, vectors, chunks)
-    return len(chunks)
+async def ingest_document(document_id: int, client_id: str) -> int:
+    """Ingest one document, updating DB status throughout."""
+    async with AsyncSessionLocal() as db:
+        doc = (
+            await db.execute(
+                select(Document).where(Document.id == document_id, Document.client_id == client_id)
+            )
+        ).scalar_one_or_none()
+        if doc is None:
+            return 0
+
+        doc.status = DocumentStatus.processing
+        doc.error_message = None
+        await db.commit()
+
+        try:
+            path = document_store.tenant_dir(client_id) / doc.filename
+            raw_text = parse_document(path)
+            cleaned = sanitize_text(raw_text, max_len=200000)
+            chunks = chunk_text(cleaned, chunk_size=512, overlap=100)
+            if not chunks:
+                doc.status = DocumentStatus.failed
+                doc.error_message = "No extractable text found"
+                await db.commit()
+                return 0
+
+            vectors = embed_texts(chunks)
+            await vector_store.add(client_id, vectors, chunks)
+
+            doc.chunk_count = len(chunks)
+            doc.status = DocumentStatus.ready
+            doc.processed_at = utcnow()
+            await db.commit()
+            return len(chunks)
+        except Exception as exc:
+            logger.exception("document_ingestion_failed", client_id=client_id, document_id=document_id)
+            doc.status = DocumentStatus.failed
+            doc.error_message = str(exc)
+            await db.commit()
+            return 0
+
+
+async def rebuild_client_index(client_id: str) -> None:
+    """Clear cached index so future ingestion rebuilds it incrementally."""
+    vector_store.cache.pop(client_id, None)
+    vector_store.metadata.pop(client_id, None)

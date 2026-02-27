@@ -17,12 +17,15 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 def hash_password(password: str) -> str:
     """Hash password using bcrypt. Max 72 bytes."""
     # bcrypt has 72 byte limit — truncate safely
-    return pwd_context.hash(password[:72])
+    password_bytes = password.encode("utf-8")[:72]
+    return pwd_context.hash(password_bytes.decode("utf-8", errors="ignore"))
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify plain password against bcrypt hash."""
-    return pwd_context.verify(plain_password[:72], hashed_password)
+    plain_bytes = plain_password.encode("utf-8")[:72]
+    truncated = plain_bytes.decode("utf-8", errors="ignore")
+    return pwd_context.verify(truncated, hashed_password)
 
 
 # ── API key hashing (SHA-256) ─────────────────────────────────────────────────

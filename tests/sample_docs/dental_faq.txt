@@ -1,0 +1,29 @@
+﻿Company: Bright Smile Dental Clinic
+
+Services and Prices:
+- General checkup: Rs 500
+- Teeth cleaning: Rs 800
+- Root canal: Rs 3000
+- Braces consultation: Free first visit
+- Teeth whitening: Rs 2000
+
+Working Hours:
+Monday to Saturday: 9am to 7pm
+Sunday: Closed
+
+Location: 12 Park Street, Hyderabad
+Phone: 9876543210
+Email: info@brightsmile.com
+
+FAQ:
+Q: Do you accept walk-ins?
+A: Yes, walk-ins are welcome but appointments are preferred.
+
+Q: Do you offer EMI?
+A: Yes, EMI available on treatments above Rs 2000.
+
+Q: Is parking available?
+A: Yes, free parking available for patients.
+
+Q: Do you treat children?
+A: Yes, we have a pediatric dentist available Tuesday and Thursday.

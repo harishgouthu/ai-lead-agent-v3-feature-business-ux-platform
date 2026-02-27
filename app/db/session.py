@@ -1,20 +1,109 @@
-from collections.abc import AsyncGenerator
+from __future__ import annotations
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+import ssl
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from app.core.config import get_settings
-from app.db.models import Base
 
 settings = get_settings()
-engine = create_async_engine(settings.database_url, echo=False, future=True)
-AsyncSessionLocal = async_sessionmaker(bind=engine, expire_on_commit=False, class_=AsyncSession)
 
 
+# ── SSL context ───────────────────────────────────────────────────────────────
+def _build_connect_args() -> dict:
+    """
+    Build connect_args based on database type.
+    PostgreSQL (Neon): proper SSL certificate verification.
+    SQLite: no SSL needed.
+    """
+    if "postgresql" in settings.database_url:
+        ctx = ssl.create_default_context()
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.check_hostname = True
+        return {"ssl": ctx}
+    return {}
+
+
+# ── engine ────────────────────────────────────────────────────────────────────
+engine = create_async_engine(
+    settings.database_url,
+    echo=settings.environment == "development",  # SQL logs in dev only
+    future=True,
+    pool_pre_ping=True,      # verify connection before using from pool
+    pool_recycle=300,        # recycle connections every 5 minutes
+    connect_args=_build_connect_args(),
+)
+
+# ── session factory ───────────────────────────────────────────────────────────
+AsyncSessionLocal = async_sessionmaker(
+    bind=engine,
+    expire_on_commit=False,
+    class_=AsyncSession,
+)
+
+
+# ── session manager ───────────────────────────────────────────────────────────
+class SessionManager:
+    """
+    Manages async DB sessions and engine lifecycle.
+    Used by main.py lifespan for startup/shutdown.
+    """
+
+    @asynccontextmanager
+    async def session(self) -> AsyncGenerator[AsyncSession, None]:
+        """
+        Context manager for DB sessions with auto commit/rollback.
+        Usage:
+            async with sessionmanager.session() as session:
+                ...
+        """
+        async with AsyncSessionLocal() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncGenerator[AsyncConnection, None]:
+        """
+        Context manager for raw DB connections.
+        Used for DDL operations like create_all.
+        """
+        async with engine.begin() as connection:
+            yield connection
+
+    async def close(self) -> None:
+        """
+        Dispose engine on shutdown.
+        Called by main.py lifespan on app shutdown.
+        """
+        await engine.dispose()
+
+
+# ── singleton instance used by main.py ───────────────────────────────────────
+sessionmanager = SessionManager()
+
+
+# ── FastAPI dependency ────────────────────────────────────────────────────────
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
+    """
+    FastAPI dependency for route handlers.
+    Usage:
+        async def my_route(db: AsyncSession = Depends(get_db)):
+    """
     async with AsyncSessionLocal() as session:
-        yield session
-
-
-async def init_db() -> None:
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise

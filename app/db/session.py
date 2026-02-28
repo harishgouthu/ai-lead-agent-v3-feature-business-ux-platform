@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import get_settings
+from app.db.models import Base
 
 settings = get_settings()
 
@@ -87,6 +88,13 @@ class SessionManager:
         Called by main.py lifespan on app shutdown.
         """
         await engine.dispose()
+
+
+async def init_db() -> None:
+    """Create all database tables if they do not exist."""
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+
 
 
 # ── singleton instance used by main.py ───────────────────────────────────────

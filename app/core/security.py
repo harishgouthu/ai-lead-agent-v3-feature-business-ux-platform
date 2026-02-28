@@ -2,37 +2,48 @@ from __future__ import annotations
 
 import hashlib
 import hmac as hmac_lib
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import bcrypt
 from jose import JWTError, jwt
-from passlib.context import CryptContext
 
 from app.core.config import get_settings
 
-# ── password hashing (bcrypt) ─────────────────────────────────────────────────
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+_PASSWORD_PREFIX = "bcrypt_sha256$"
 
 
-def hash_password(password: str) -> str:
-    """Hash password using bcrypt. Max 72 bytes."""
-    # bcrypt has 72 byte limit — truncate safely
+def _prehash_password(password: str) -> bytes:
+    return hashlib.sha256(password.encode("utf-8")).hexdigest().encode("utf-8")
+
+
+def _legacy_truncated_password(password: str) -> bytes:
     password_bytes = password.encode("utf-8")[:72]
-    return pwd_context.hash(password_bytes.decode("utf-8", errors="ignore"))
+    return password_bytes.decode("utf-8", errors="ignore").encode("utf-8")
+
+
+# ── password hashing ─────────────────────────────────────────────────────────
+def hash_password(password: str) -> str:
+    """Hash password safely while remaining compatible with existing bcrypt data."""
+    hashed = bcrypt.hashpw(_prehash_password(password), bcrypt.gensalt())
+    return f"{_PASSWORD_PREFIX}{hashed.decode('utf-8')}"
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify plain password against bcrypt hash."""
-    plain_bytes = plain_password.encode("utf-8")[:72]
-    truncated = plain_bytes.decode("utf-8", errors="ignore")
-    return pwd_context.verify(truncated, hashed_password)
+    """Verify password for new pre-hashed format and legacy bcrypt-truncated format."""
+    if hashed_password.startswith(_PASSWORD_PREFIX):
+        stored = hashed_password.removeprefix(_PASSWORD_PREFIX).encode("utf-8")
+        return bcrypt.checkpw(_prehash_password(plain_password), stored)
+
+    # legacy compatibility (old passlib+bcrypt behavior)
+    return bcrypt.checkpw(_legacy_truncated_password(plain_password), hashed_password.encode("utf-8"))
 
 
 # ── API key hashing (SHA-256) ─────────────────────────────────────────────────
 def hash_api_key(api_key: str) -> str:
     """
     Hash API key using SHA-256.
-    No length limit unlike bcrypt.
     Raw key shown once — only hash stored in DB.
     """
     return hashlib.sha256(api_key.encode()).hexdigest()
@@ -45,19 +56,28 @@ def verify_api_key(api_key: str, api_key_hash: str) -> bool:
 
 # ── JWT tokens ────────────────────────────────────────────────────────────────
 def create_token(subject: str, expires_delta: timedelta, token_type: str) -> str:
-    """Create a signed JWT token."""
+    """Create a signed JWT token with standard temporal/security claims."""
+    if token_type not in {"access", "refresh"}:
+        raise ValueError("Unsupported token type")
+    if not subject:
+        raise ValueError("Token subject must not be empty")
+
     settings = get_settings()
-    expire = datetime.now(timezone.utc) + expires_delta
+    now = datetime.now(timezone.utc)
+    expire = now + expires_delta
     payload: dict[str, Any] = {
         "sub": subject,
-        "exp": expire,
         "type": token_type,
+        "iat": now,
+        "nbf": now,
+        "exp": expire,
+        "jti": secrets.token_urlsafe(16),
     }
     return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
 
 
 def create_access_token(subject: str) -> str:
-    """Create short-lived access token (15 minutes)."""
+    """Create short-lived access token."""
     settings = get_settings()
     return create_token(
         subject,
@@ -67,7 +87,7 @@ def create_access_token(subject: str) -> str:
 
 
 def create_refresh_token(subject: str) -> str:
-    """Create long-lived refresh token (7 days)."""
+    """Create long-lived refresh token."""
     settings = get_settings()
     return create_token(
         subject,
@@ -84,6 +104,7 @@ def decode_token(token: str) -> dict[str, Any]:
             token,
             settings.secret_key,
             algorithms=[settings.algorithm],
+            options={"verify_aud": False},
         )
     except JWTError as exc:
         raise ValueError("Invalid token") from exc
@@ -95,11 +116,13 @@ def verify_hmac_signature(payload: bytes, signature: str, secret: str) -> bool:
     Verify Meta WhatsApp webhook HMAC-SHA256 signature.
     Signature header format: sha256=<hex_digest>
     """
+    if not signature or not signature.startswith("sha256="):
+        return False
+
     expected = hmac_lib.new(
         secret.encode(),
         payload,
         hashlib.sha256,
     ).hexdigest()
-    # remove sha256= prefix from header value
-    clean_signature = signature.replace("sha256=", "")
-    return hmac_lib.compare_digest(expected, clean_signature)
+    provided = signature.removeprefix("sha256=")
+    return hmac_lib.compare_digest(expected, provided)

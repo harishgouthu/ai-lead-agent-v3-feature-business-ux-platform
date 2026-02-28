@@ -1,4 +1,11 @@
 import asyncio
+import sys
+from pathlib import Path
+
+# Allow running as: python scripts/create_admin.py
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
 from app.core.config import get_settings
 from app.core.security import hash_password
@@ -10,7 +17,11 @@ async def main() -> None:
     settings = get_settings()
     await init_db()
     async with AsyncSessionLocal() as db:
-        user = User(email=settings.admin_email, hashed_password=hash_password(settings.admin_password), role=RoleEnum.admin)
+        user = User(
+            email=settings.admin_email,
+            hashed_password=hash_password(settings.admin_password),
+            role=RoleEnum.admin,
+        )
         db.add(user)
         await db.commit()
 

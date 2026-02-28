@@ -17,6 +17,16 @@ See `.env.example` for full reference. Core values:
 - REDIS_URL
 - WHATSAPP_* values
 
+
+## Utility scripts
+Run these from the repository root after creating `.env` (`cp .env.example .env`).
+```bash
+python scripts/create_admin.py        # bootstrap admin from ADMIN_EMAIL/ADMIN_PASSWORD
+python scripts/seed_demo.py           # seed demo client + demo admin
+python scripts/reset_db.py            # interactive reset (drop/create all tables)
+python scripts/reset_db.py --yes      # non-interactive reset
+```
+
 ## Curl examples
 ```bash
 curl http://localhost:8000/health

@@ -21,16 +21,25 @@ settings = get_settings()
 def _build_connect_args() -> dict:
     """
     Build connect_args based on database type.
-    PostgreSQL (Neon): proper SSL certificate verification.
-    SQLite: no SSL needed.
+
+    PostgreSQL:
+        - SSL verification
+        - Disable asyncpg statement cache (prevents schema cache errors)
+
+    SQLite:
+        - No extra args
     """
     if "postgresql" in settings.database_url:
         ctx = ssl.create_default_context()
         ctx.verify_mode = ssl.CERT_REQUIRED
         ctx.check_hostname = True
-        return {"ssl": ctx}
-    return {}
 
+        return {
+            "ssl": ctx,
+            "statement_cache_size": 0,   # ⭐ IMPORTANT FIX
+        }
+
+    return {}
 
 # ── engine ────────────────────────────────────────────────────────────────────
 engine = create_async_engine(

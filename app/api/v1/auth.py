@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
+
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
@@ -22,26 +25,26 @@ logger = structlog.get_logger(__name__)
 router = APIRouter()
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# helpers
-# ─────────────────────────────────────────────────────────────────────────────
 def _normalize_email(email: str) -> str:
     """Normalize user email for consistent identity lookups."""
     return email.strip().lower()
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# register (production-grade multi-tenant)
-# ─────────────────────────────────────────────────────────────────────────────
-from sqlalchemy.exc import IntegrityError
-
-from sqlalchemy.exc import IntegrityError
+def _slugify(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+    return slug or "tenant"
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# register (production-grade multi-tenant RBAC)
-# ─────────────────────────────────────────────────────────────────────────────
-from sqlalchemy.exc import IntegrityError
+async def _build_unique_slug(db: AsyncSession, company_name: str) -> str:
+    base_slug = _slugify(company_name)
+    slug = base_slug
+    index = 1
+    while (
+        await db.execute(select(Client.id).where(Client.slug == slug))
+    ).scalar_one_or_none() is not None:
+        index += 1
+        slug = f"{base_slug}-{index}"
+    return slug
 
 
 @router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED)
@@ -62,9 +65,6 @@ async def register(
         - create viewer inside own tenant only
     """
 
-    # ─────────────────────────────────────────────────────────────────────────
-    # BASIC SECURITY CHECKS
-    # ─────────────────────────────────────────────────────────────────────────
     if not current_user.is_active:
         raise HTTPException(
             status_code=403,
@@ -80,12 +80,7 @@ async def register(
     normalized_email = _normalize_email(payload.email)
     effective_client_id: str | None = None
 
-    # ─────────────────────────────────────────────────────────────────────────
-    # OWNER CREATOR RULES
-    # ─────────────────────────────────────────────────────────────────────────
     if current_user.role == RoleEnum.owner:
-
-        # owner can only create viewer
         if payload.role != RoleEnum.viewer:
             raise HTTPException(
                 status_code=403,
@@ -115,14 +110,8 @@ async def register(
 
         effective_client_id = current_user.client_id
 
-    # ─────────────────────────────────────────────────────────────────────────
-    # ADMIN CREATOR RULES
-    # ─────────────────────────────────────────────────────────────────────────
     elif current_user.role == RoleEnum.admin:
-
-        # ── ADMIN → OWNER (creates new tenant)
         if payload.role == RoleEnum.owner:
-
             if payload.client_id is not None:
                 raise HTTPException(
                     status_code=400,
@@ -132,7 +121,6 @@ async def register(
                     },
                 )
 
-            # create tenant automatically
             if not payload.company_name:
                 raise HTTPException(
                     status_code=400,
@@ -144,17 +132,15 @@ async def register(
 
             new_client = Client(
                 name=payload.company_name,
-                slug=payload.company_name.lower().replace(" ", "-"),
+                slug=await _build_unique_slug(db, payload.company_name),
             )
 
             db.add(new_client)
-            await db.flush()  # get ID before commit
+            await db.flush()
 
             effective_client_id = new_client.id
 
-        # ── ADMIN → VIEWER (existing tenant)
         elif payload.role == RoleEnum.viewer:
-
             if not payload.client_id:
                 raise HTTPException(
                     status_code=400,
@@ -185,9 +171,7 @@ async def register(
 
             effective_client_id = payload.client_id
 
-        # ── ADMIN → ADMIN (global)
         elif payload.role == RoleEnum.admin:
-
             if payload.client_id is not None:
                 raise HTTPException(
                     status_code=400,
@@ -199,9 +183,6 @@ async def register(
 
             effective_client_id = None
 
-    # ─────────────────────────────────────────────────────────────────────────
-    # DUPLICATE EMAIL CHECK (TENANT SCOPED)
-    # ─────────────────────────────────────────────────────────────────────────
     query = select(User).where(User.email == normalized_email)
 
     if effective_client_id is None:
@@ -221,9 +202,6 @@ async def register(
             },
         )
 
-    # ─────────────────────────────────────────────────────────────────────────
-    # CREATE USER
-    # ─────────────────────────────────────────────────────────────────────────
     user = User(
         email=normalized_email,
         hashed_password=hash_password(payload.password),
@@ -249,9 +227,6 @@ async def register(
 
     await db.refresh(user)
 
-    # ─────────────────────────────────────────────────────────────────────────
-    # AUDIT LOG
-    # ─────────────────────────────────────────────────────────────────────────
     logger.info(
         "user_registered",
         created_user_id=user.id,
@@ -260,16 +235,12 @@ async def register(
         created_by=current_user.id,
     )
 
-    # ─────────────────────────────────────────────────────────────────────────
-    # TOKEN RESPONSE
-    # ─────────────────────────────────────────────────────────────────────────
     return TokenPair(
         access_token=create_access_token(str(user.id)),
         refresh_token=create_refresh_token(str(user.id)),
     )
-# ─────────────────────────────────────────────────────────────────────────────
-# login
-# ─────────────────────────────────────────────────────────────────────────────
+
+
 @router.post("/login", response_model=TokenPair)
 async def login(
     payload: UserLogin,
@@ -303,9 +274,6 @@ async def login(
     )
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# refresh token
-# ─────────────────────────────────────────────────────────────────────────────
 @router.post("/refresh", response_model=TokenPair)
 async def refresh(
     payload: RefreshRequest,
@@ -352,17 +320,11 @@ async def refresh(
     )
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# get current user
-# ─────────────────────────────────────────────────────────────────────────────
 @router.get("/me", response_model=UserOut)
 async def get_me(current_user: User = Depends(get_current_user)) -> UserOut:
     return UserOut.model_validate(current_user, from_attributes=True)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# deactivate user
-# ─────────────────────────────────────────────────────────────────────────────
 @router.patch("/{user_id}/deactivate", status_code=status.HTTP_204_NO_CONTENT)
 async def deactivate_user(
     user_id: int,

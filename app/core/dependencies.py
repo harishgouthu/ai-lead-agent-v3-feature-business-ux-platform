@@ -14,15 +14,11 @@ from app.db.session import get_db
 logger = structlog.get_logger(__name__)
 
 
-# ── JWT auth — for dashboard users ───────────────────────────────────────────
 async def get_current_user(
     db: Annotated[AsyncSession, Depends(get_db)],
     authorization: Annotated[str | None, Header()] = None,
 ) -> User:
-    """
-    Validate JWT Bearer token and return current user.
-    Used by dashboard/admin endpoints.
-    """
+    """Validate JWT Bearer token and return current user."""
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -73,7 +69,6 @@ async def get_current_user(
     return user
 
 
-# ── role checks ───────────────────────────────────────────────────────────────
 async def require_admin(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> User:
@@ -98,68 +93,54 @@ async def require_owner_or_admin(
     return current_user
 
 
-# ── API key auth — for chatbot widget ────────────────────────────────────────
 async def validate_client_api_key(
-    client_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
+    client_id: str | None = None,
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> Client:
-    """
-    Validate X-API-Key header and return client.
-    Original function name — kept for compatibility with existing routes.
-    """
+    """Validate X-API-Key header and return client."""
     if not x_api_key:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing X-API-Key header.",
         )
 
-    client = (
-        await db.execute(
-            select(Client).where(
-                Client.id == client_id,
-                Client.is_active == True,
+    if client_id is not None:
+        client = (
+            await db.execute(
+                select(Client).where(
+                    Client.id == client_id,
+                    Client.is_active.is_(True),
+                )
             )
-        )
-    ).scalar_one_or_none()
+        ).scalar_one_or_none()
+        if client is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found.")
 
-    if client is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Client not found.",
-        )
+        if verify_api_key(x_api_key, client.api_key_hash):
+            return client
 
-    if not verify_api_key(x_api_key, client.api_key_hash):
-        logger.warning(
-            "invalid_api_key_attempt",
-            client_id=client_id,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid API key.",
-        )
+        logger.warning("invalid_api_key_attempt", client_id=client_id)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key.")
 
-    return client
+    clients = (await db.execute(select(Client).where(Client.is_active.is_(True)))).scalars().all()
+    for client in clients:
+        if verify_api_key(x_api_key, client.api_key_hash):
+            return client
+
+    logger.warning("invalid_api_key_attempt", client_id="unknown")
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key.")
 
 
-# ── get_current_client is the new cleaner name for same function ──────────────
 async def get_current_client(
-    client_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
+    client_id: str | None = None,
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> Client:
-    """
-    Alias of validate_client_api_key with new name.
-    Use this in new code going forward.
-    """
-    return await validate_client_api_key(
-        client_id=client_id,
-        db=db,
-        x_api_key=x_api_key,
-    )
+    """Alias of validate_client_api_key with new name."""
+    return await validate_client_api_key(db=db, client_id=client_id, x_api_key=x_api_key)
 
 
-# ── convenience type aliases ──────────────────────────────────────────────────
 CurrentUser = Annotated[User, Depends(get_current_user)]
 CurrentClient = Annotated[Client, Depends(get_current_client)]
 AdminUser = Annotated[User, Depends(require_admin)]

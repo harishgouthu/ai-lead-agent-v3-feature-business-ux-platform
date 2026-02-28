@@ -1,18 +1,21 @@
+<<<<<<< HEAD
 import secrets
+=======
+>>>>>>> d1d304d (Enforce owner-led tenant creation flow and sync Postman)
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
-from app.core.security import hash_api_key
 from app.db.models import Client, RoleEnum, User
 from app.db.session import get_db
-from app.schemas.client import ClientCreate, ClientOut
+from app.schemas.client import ClientOut
 
 router = APIRouter()
 
 
+<<<<<<< HEAD
 @router.post('', response_model=dict)
 async def create_client(payload: ClientCreate, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
     if user.role != RoleEnum.admin:
@@ -34,6 +37,8 @@ async def create_client(payload: ClientCreate, db: AsyncSession = Depends(get_db
     return {'client': ClientOut.model_validate(client, from_attributes=True), 'api_key': api_key}
 
 
+=======
+>>>>>>> d1d304d (Enforce owner-led tenant creation flow and sync Postman)
 @router.get('', response_model=list[ClientOut])
 async def list_clients(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> list[ClientOut]:
     if user.role != RoleEnum.admin:

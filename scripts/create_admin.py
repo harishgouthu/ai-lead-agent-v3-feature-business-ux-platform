@@ -14,18 +14,36 @@ from app.db.models import RoleEnum, User
 from app.db.session import AsyncSessionLocal, init_db
 
 
+from sqlalchemy import select
+
+
 async def main() -> None:
     settings = get_settings()
     await init_db()
 
     async with AsyncSessionLocal() as db:
+
+        # ✅ check existing admin
+        result = await db.execute(
+            select(User).where(User.email == settings.admin_email)
+        )
+        existing_user = result.scalar_one_or_none()
+
+        if existing_user:
+            print("✅ Admin already exists")
+            return
+
+        # ✅ create admin
         user = User(
             email=settings.admin_email,
             hashed_password=hash_password(settings.admin_password),
             role=RoleEnum.admin,
         )
+
         db.add(user)
         await db.commit()
+
+        print("✅ Admin user created successfully")
 
 
 if __name__ == "__main__":

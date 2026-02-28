@@ -5,8 +5,14 @@ Run once after migrations:
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 import asyncio
 import secrets
+
+# ✅ Fix imports (add project root)
+BASE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BASE_DIR))
 
 from app.core.security import hash_api_key, hash_password
 from app.db.models import Client, RoleEnum, User

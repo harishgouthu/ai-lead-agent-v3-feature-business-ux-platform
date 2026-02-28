@@ -4,13 +4,12 @@ __pycache__/
 
 # Virtual Environment
 venv/
-.env
 
 # VSCode
 .vscode/
 .idea/
 # Environment variables
-.env.*
+
 
 # OS files
 .DS_Store

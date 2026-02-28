@@ -36,7 +36,9 @@ def _build_connect_args() -> dict:
 
         return {
             "ssl": ctx,
-            "statement_cache_size": 0,   # ⭐ IMPORTANT FIX
+            # Disable asyncpg's prepared statement cache.
+            # This avoids `InvalidCachedStatementError` after schema changes.
+            "prepared_statement_cache_size": 0,
         }
 
     return {}

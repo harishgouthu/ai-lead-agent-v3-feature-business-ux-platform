@@ -1,19 +1,16 @@
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 import asyncio
 import sys
 from pathlib import Path
 
-# Allow running as: python scripts/create_admin.py
+from sqlalchemy import select
+from sqlalchemy.exc import NotSupportedError
+
+# Allow running as: python -m scripts.create_admin
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
-
-# ✅ Add project root to PYTHONPATH
-BASE_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(BASE_DIR))
 
 from app.core.config import get_settings
 from app.core.security import hash_password
@@ -21,7 +18,21 @@ from app.db.models import RoleEnum, User
 from app.db.session import AsyncSessionLocal, init_db
 
 
-from sqlalchemy import select
+def _is_cached_statement_error(exc: NotSupportedError) -> bool:
+    return "InvalidCachedStatementError" in str(exc)
+
+
+async def _get_existing_admin(db, email: str):
+    try:
+        result = await db.execute(select(User).where(User.email == email))
+        return result.scalar_one_or_none()
+    except NotSupportedError as exc:
+        if not _is_cached_statement_error(exc):
+            raise
+        # Retry once after SQLAlchemy/asyncpg invalidates stale caches.
+        await db.rollback()
+        result = await db.execute(select(User).where(User.email == email))
+        return result.scalar_one_or_none()
 
 
 async def main() -> None:
@@ -29,18 +40,12 @@ async def main() -> None:
     await init_db()
 
     async with AsyncSessionLocal() as db:
-
-        # ✅ check existing admin
-        result = await db.execute(
-            select(User).where(User.email == settings.admin_email)
-        )
-        existing_user = result.scalar_one_or_none()
+        existing_user = await _get_existing_admin(db, settings.admin_email)
 
         if existing_user:
             print("✅ Admin already exists")
             return
 
-        # ✅ create admin
         user = User(
             email=settings.admin_email,
             hashed_password=hash_password(settings.admin_password),

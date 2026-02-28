@@ -3,6 +3,13 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 import asyncio
+import sys
+from pathlib import Path
+
+# Allow running as: python scripts/create_admin.py
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
 # ✅ Add project root to PYTHONPATH
 BASE_DIR = Path(__file__).resolve().parent.parent

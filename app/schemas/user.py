@@ -46,18 +46,29 @@ class UserCreate(BaseModel):
 
         return self
 
-
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
+    client_slug: str | None = None
 
     @field_validator("password")
     @classmethod
-    def password_not_empty(cls, v: str):
+    def password_not_empty(cls, v: str) -> str:
         if not v.strip():
             raise ValueError("Password cannot be empty.")
         return v
 
+    @field_validator("client_slug")
+    @classmethod
+    def slug_valid(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        v = v.strip().lower()
+        if not v:
+            return None
+        if not re.match(r"^[a-z0-9-]+$", v):
+            raise ValueError("client_slug may only contain lowercase letters, numbers, and hyphens.")
+        return v
 
 class RefreshRequest(BaseModel):
     refresh_token: str

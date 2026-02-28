@@ -16,13 +16,20 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
-from app.db.models import Client, RoleEnum, User
+from app.db.models import Client, RoleEnum, User, RefreshToken
 from app.db.session import get_db
 from app.schemas.user import RefreshRequest, TokenPair, UserCreate, UserLogin, UserOut
-
+from datetime import datetime, timezone
 logger = structlog.get_logger(__name__)
 
 router = APIRouter()
+
+# safe comparison — handles both aware and naive datetimes from DB
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
 
 
 def _normalize_email(email: str) -> str:
@@ -240,7 +247,6 @@ async def register(
         refresh_token=create_refresh_token(str(user.id)),
     )
 
-
 @router.post("/login", response_model=TokenPair)
 async def login(
     payload: UserLogin,
@@ -249,12 +255,27 @@ async def login(
 
     normalized_email = _normalize_email(payload.email)
 
-    user = (
-        await db.execute(select(User).where(User.email == normalized_email))
-    ).scalar_one_or_none()
+    query = (
+        select(User)
+        .where(User.email == normalized_email)
+    )
+
+    if payload.client_slug:
+        # tenant user — join client and filter by slug
+        query = (
+            query
+            .join(Client, Client.id == User.client_id)
+            .where(Client.slug == payload.client_slug)
+            .where(Client.is_active.is_(True))
+        )
+    else:
+        # global admin — no tenant
+        query = query.where(User.client_id.is_(None))
+
+    user = (await db.execute(query)).scalar_one_or_none()
 
     if user is None or not verify_password(payload.password, user.hashed_password):
-        logger.warning("login_failed", email=normalized_email)
+        logger.warning("login_failed", email=normalized_email, slug=payload.client_slug)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
@@ -266,12 +287,18 @@ async def login(
             detail="Account is deactivated. Contact support.",
         )
 
-    logger.info("login_success", user_id=user.id)
+    logger.info("login_success", user_id=user.id, tenant_id=user.client_id)
 
     return TokenPair(
         access_token=create_access_token(str(user.id)),
         refresh_token=create_refresh_token(str(user.id)),
     )
+
+import hashlib
+
+def _hash_token(raw_token: str) -> str:
+    """SHA-256 hash a raw token for safe DB storage."""
+    return hashlib.sha256(raw_token.encode()).hexdigest()
 
 
 @router.post("/refresh", response_model=TokenPair)
@@ -302,6 +329,21 @@ async def refresh(
             detail="Invalid token payload.",
         )
 
+    # verify token exists in DB and is not revoked
+    token_hash = _hash_token(payload.refresh_token)
+    stored = (
+        await db.execute(
+            select(RefreshToken).where(RefreshToken.token_hash == token_hash)
+        )
+    ).scalar_one_or_none()
+
+    # then in the check:
+    if not stored or stored.revoked or _ensure_utc(stored.expires_at) < datetime.now(timezone.utc):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token invalid or revoked.",
+        )
+
     user = (
         await db.execute(select(User).where(User.id == user_id))
     ).scalar_one_or_none()
@@ -312,13 +354,48 @@ async def refresh(
             detail="User not found or deactivated.",
         )
 
+    # rotate — revoke old token, issue new one
+    stored.revoked = True
+
+    new_refresh = create_refresh_token(str(user.id))
+    new_token_payload = decode_token(new_refresh)
+    expires_at = datetime.fromtimestamp(new_token_payload["exp"], tz=timezone.utc)
+
+    db.add(RefreshToken(
+        user_id=user.id,
+        token_hash=_hash_token(new_refresh),
+        expires_at=expires_at,
+    ))
+
+    await db.commit()
+
     logger.info("token_refreshed", user_id=user.id)
 
     return TokenPair(
         access_token=create_access_token(str(user.id)),
-        refresh_token=create_refresh_token(str(user.id)),
+        refresh_token=new_refresh,
     )
 
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(
+    payload: RefreshRequest,
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+
+    token_hash = _hash_token(payload.refresh_token)
+    stored = (
+        await db.execute(
+            select(RefreshToken).where(RefreshToken.token_hash == token_hash)
+        )
+    ).scalar_one_or_none()
+
+    if stored and not stored.revoked:
+        stored.revoked = True
+        await db.commit()
+        logger.info("logout_success", user_id=stored.user_id)
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 @router.get("/me", response_model=UserOut)
 async def get_me(current_user: User = Depends(get_current_user)) -> UserOut:

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+from collections import defaultdict, deque
+
 from fastapi import APIRouter, Depends, HTTPException, Response
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,19 +19,28 @@ from app.utils.text import sanitize_text
 
 router = APIRouter()
 
+_LOCAL_RATE_WINDOW_SECONDS = 60
+_local_rate_events: dict[str, deque[float]] = defaultdict(deque)
+
 
 async def _is_rate_limited(client_id: str) -> bool:
     settings = get_settings()
+    limit = max(1, settings.rate_limit_per_minute)
     try:
         redis = Redis.from_url(settings.redis_url, encoding="utf-8", decode_responses=True)
         key = f"rate_limit:{client_id}"
         current = await redis.incr(key)
         if current == 1:
-            await redis.expire(key, 60)
+            await redis.expire(key, _LOCAL_RATE_WINDOW_SECONDS)
         await redis.close()
-        return current > 30
+        return current > limit
     except Exception:
-        return False
+        now = time.monotonic()
+        events = _local_rate_events[client_id]
+        while events and now - events[0] > _LOCAL_RATE_WINDOW_SECONDS:
+            events.popleft()
+        events.append(now)
+        return len(events) > limit
 
 
 @router.post("/chat/{client_id}", response_model=ChatResponse)

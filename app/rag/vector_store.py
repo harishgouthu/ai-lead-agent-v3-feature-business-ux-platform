@@ -46,6 +46,17 @@ class VectorStoreManager:
             faiss.write_index(index, str(target / 'index.faiss'))
             (target / 'meta.json').write_text(json.dumps(self.metadata.get(client_id, [])))
 
+
+    async def reset_client(self, client_id: str) -> None:
+        async with self.locks[client_id]:
+            self.cache.pop(client_id, None)
+            self.metadata.pop(client_id, None)
+            target = self.base / client_id
+            if (target / 'index.faiss').exists():
+                (target / 'index.faiss').unlink()
+            if (target / 'meta.json').exists():
+                (target / 'meta.json').unlink()
+
     async def add(self, client_id: str, vectors: np.ndarray, chunks: list[str]) -> None:
         index = await self.load_index(client_id)
         index.add(vectors)

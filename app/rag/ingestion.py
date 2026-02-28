@@ -79,6 +79,32 @@ async def ingest_document(document_id: int, client_id: str) -> int:
 
 
 async def rebuild_client_index(client_id: str) -> None:
-    """Clear cached index so future ingestion rebuilds it incrementally."""
-    vector_store.cache.pop(client_id, None)
-    vector_store.metadata.pop(client_id, None)
+    """Rebuild a client vector index from active, ready documents."""
+    await vector_store.reset_client(client_id)
+
+    async with AsyncSessionLocal() as db:
+        docs = (
+            await db.execute(
+                select(Document).where(
+                    Document.client_id == client_id,
+                    Document.deleted_at.is_(None),
+                    Document.status == DocumentStatus.ready,
+                )
+            )
+        ).scalars().all()
+
+    chunks: list[str] = []
+    for doc in docs:
+        try:
+            path = document_store.safe_path(client_id, doc.filename)
+            raw_text = parse_document(path)
+            cleaned = sanitize_text(raw_text, max_len=200000)
+            chunks.extend(chunk_text(cleaned, chunk_size=512, overlap=100))
+        except Exception:
+            logger.exception("document_rebuild_parse_failed", client_id=client_id, document_id=doc.id)
+
+    if not chunks:
+        return
+
+    vectors = embed_texts(chunks)
+    await vector_store.add(client_id, vectors, chunks)

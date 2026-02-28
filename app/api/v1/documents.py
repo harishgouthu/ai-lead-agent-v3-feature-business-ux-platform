@@ -58,15 +58,17 @@ async def upload_document(
 
     # ── save file to disk ─────────────────────────────────────────────────────
     try:
-        await document_store.save(client.id, file.filename, content)
+        saved_path = await document_store.save(client.id, file.filename, content)
     except Exception as e:
+        if isinstance(e, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid filename.")
         logger.error("document_save_failed", client_id=client.id, filename=file.filename, error=str(e))
         raise HTTPException(status_code=500, detail="Failed to save document.")
 
     # ── create document record in DB ──────────────────────────────────────────
     doc = Document(
         client_id=client.id,
-        filename=file.filename,
+        filename=saved_path.name,
         file_type=ext,
         status=DocumentStatus.pending,
     )

@@ -5,10 +5,18 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+ROOT_DIR = Path(__file__).resolve().parents[2]
+ENV_FILE = ROOT_DIR / '.env'
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment."""
 
-    model_config = SettingsConfigDict(env_file='.env', case_sensitive=False, extra='ignore')
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE,
+        case_sensitive=False,
+        extra='ignore',
+    )
 
     app_name: str = Field(default='AI Lead Conversion Platform')
     environment: str = Field(default='development')

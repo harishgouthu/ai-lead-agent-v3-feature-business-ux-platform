@@ -97,12 +97,13 @@ async def validate_client_api_key(
     db: Annotated[AsyncSession, Depends(get_db)],
     client_id: str | None = None,
     x_api_key: Annotated[str | None, Header()] = None,
+    x_chat_token: Annotated[str | None, Header()] = None,
 ) -> Client:
-    """Validate X-API-Key header and return client."""
-    if not x_api_key:
+    """Validate X-API-Key or short-lived X-Chat-Token and return client."""
+    if not x_api_key and not x_chat_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing X-API-Key header.",
+            detail="Missing X-API-Key or X-Chat-Token header.",
         )
 
     if client_id is not None:
@@ -117,15 +118,30 @@ async def validate_client_api_key(
         if client is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found.")
 
-        if verify_api_key(x_api_key, client.api_key_hash):
+        if x_api_key and verify_api_key(x_api_key, client.api_key_hash):
             return client
 
+        if x_chat_token:
+            try:
+                payload = decode_token(x_chat_token)
+            except ValueError:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid chat token.")
+
+            if payload.get("type") == "chat" and payload.get("sub") == str(client_id):
+                return client
+
         logger.warning("invalid_api_key_attempt", client_id=client_id)
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key.")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key or chat token.")
+
+    if x_chat_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="client_id path param is required when using X-Chat-Token.",
+        )
 
     clients = (await db.execute(select(Client).where(Client.is_active.is_(True)))).scalars().all()
     for client in clients:
-        if verify_api_key(x_api_key, client.api_key_hash):
+        if x_api_key and verify_api_key(x_api_key, client.api_key_hash):
             return client
 
     logger.warning("invalid_api_key_attempt", client_id="unknown")
@@ -136,9 +152,15 @@ async def get_current_client(
     db: Annotated[AsyncSession, Depends(get_db)],
     client_id: str | None = None,
     x_api_key: Annotated[str | None, Header()] = None,
+    x_chat_token: Annotated[str | None, Header()] = None,
 ) -> Client:
     """Alias of validate_client_api_key with new name."""
-    return await validate_client_api_key(db=db, client_id=client_id, x_api_key=x_api_key)
+    return await validate_client_api_key(
+        db=db,
+        client_id=client_id,
+        x_api_key=x_api_key,
+        x_chat_token=x_chat_token,
+    )
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]

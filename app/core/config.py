@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     secret_key: str
     access_token_expire_minutes: int = Field(default=15)
     refresh_token_expire_days: int = Field(default=7)
+    chat_token_expire_minutes: int = Field(default=5)
     algorithm: str = Field(default='HS256')
 
     groq_api_key: str = Field(default='')

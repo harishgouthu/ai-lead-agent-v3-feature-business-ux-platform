@@ -1,14 +1,68 @@
-from pydantic import BaseModel
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.db.models import LeadCaptureMode
 
 
 class ClientCreate(BaseModel):
     name: str
     slug: str
-    fallback_message: str = 'Our team will contact you soon.'
+    system_prompt: str = ""
+    bot_tone: str = "professional"
+    language: str = "en"
+    fallback_message: str = "Our team will contact you soon."
+    lead_capture_mode: LeadCaptureMode = LeadCaptureMode.intent
+    required_lead_fields: list[str] = Field(default_factory=list)
+    working_hours: dict[str, Any] = Field(default_factory=dict)
+    notification_config: dict[str, Any] = Field(default_factory=dict)
+    allowed_origins: list[str] = Field(default_factory=list)
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class ClientOut(BaseModel):
+class ClientUpdate(BaseModel):
+    name: str | None = None
+    slug: str | None = None
+    system_prompt: str | None = None
+    bot_tone: str | None = None
+    language: str | None = None
+    fallback_message: str | None = None
+    lead_capture_mode: LeadCaptureMode | None = None
+    required_lead_fields: list[str] | None = None
+    working_hours: dict[str, Any] | None = None
+    notification_config: dict[str, Any] | None = None
+    allowed_origins: list[str] | None = None
+    is_active: bool | None = None
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class ClientResponse(BaseModel):
     id: str
     name: str
     slug: str
+    system_prompt: str
+    bot_tone: str
+    language: str
     fallback_message: str
+    lead_capture_mode: LeadCaptureMode
+    required_lead_fields: list[str]
+    working_hours: dict[str, Any]
+    notification_config: dict[str, Any]
+    allowed_origins: list[str]
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ClientListResponse(BaseModel):
+    items: list[ClientResponse] = Field(default_factory=list)
+    total: int
+    skip: int
+    limit: int

@@ -21,6 +21,7 @@ def test_filter_context_by_intent_keeps_chunks_for_non_info():
     assert filtered == chunks
 
 
+
 def test_filter_context_by_intent_fails_open_when_all_chunks_look_like_lead():
     chunks = ["Please share your full name and phone number for callback."]
 

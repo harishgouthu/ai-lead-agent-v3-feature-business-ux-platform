@@ -16,6 +16,7 @@ from app.services.llm import generate_response, token_count
 logger = structlog.get_logger(__name__)
 
 LEAD_CHUNK_MARKERS = (
+
     "may i have your",
     "please share your",
     "full name",
@@ -24,6 +25,9 @@ LEAD_CHUNK_MARKERS = (
     "callback",
     "call back",
     "contact me",
+
+    "lead",
+
 )
 
 
@@ -48,9 +52,12 @@ def filter_context_by_intent(intent: str, chunks: list[str]) -> list[str]:
         if any(marker in normalized for marker in LEAD_CHUNK_MARKERS):
             continue
         filtered.append(chunk)
+
     # Fail-open: if everything got filtered, keep original context so INFO
     # questions still get answered instead of immediate fallback.
     return filtered or chunks
+    return filtered
+
 
 
 async def get_or_create_session(

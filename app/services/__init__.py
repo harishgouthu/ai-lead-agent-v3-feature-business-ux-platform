@@ -5,10 +5,18 @@ from app.services.fsm import (
     transition_fsm,
 )
 
+
+
 from app.services.ingestion import (
     create_ingestion_job,
     get_latest_job,
     run_ingestion_job,
+)
+
+from app.services.notification import (
+    create_delivery,
+    retry_delivery,
+    send_delivery,
 )
 
 from app.services.retriever import (
@@ -25,14 +33,18 @@ __all__ = [
     "RetrievalResult",
     "VALID_STATE_TRANSITIONS",
 
+    "create_delivery",
+
     "create_ingestion_job",
     "get_latest_job",
     "mask_pii",
     "retrieve_with_trace",
+
+    "retry_delivery",
     "run_ingestion_job",
-=======
+    "send_delivery",
+    "run_ingestion_job",
     "mask_pii",
     "retrieve_with_trace",
-
     "transition_fsm",
 ]

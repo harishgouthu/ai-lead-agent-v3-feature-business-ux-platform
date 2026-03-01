@@ -1,8 +1,12 @@
+
 from app.agents.orchestrator import (
     filter_context_by_intent,
     prioritize_info_context,
     should_enter_lead_flow,
 )
+
+from app.agents.orchestrator import filter_context_by_intent, should_enter_lead_flow
+
 from app.db.models import LeadCaptureMode
 
 
@@ -23,6 +27,8 @@ def test_filter_context_by_intent_keeps_chunks_for_non_info():
     filtered = filter_context_by_intent("LEAD", chunks)
 
     assert filtered == chunks
+
+
 
 
 def test_filter_context_by_intent_fails_open_when_all_chunks_look_like_lead():
@@ -49,6 +55,7 @@ def test_should_enter_lead_flow_respects_mode_and_state():
     assert should_enter_lead_flow(LeadCaptureMode.intent, "COLLECTING_NAME", "INFO") is True
 
 
+
 def test_prioritize_info_context_prefers_relevant_service_chunks():
     question = "I need details about your services"
     chunks = [
@@ -73,3 +80,4 @@ def test_prioritize_info_context_downranks_policy_disclaimer_chunks():
     selected = prioritize_info_context(question, chunks, limit=1)
 
     assert selected == ["Our services include buying, selling, and renting."]
+

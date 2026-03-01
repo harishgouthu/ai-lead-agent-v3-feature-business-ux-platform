@@ -16,6 +16,7 @@ from app.services.llm import generate_response, token_count
 logger = structlog.get_logger(__name__)
 
 LEAD_CHUNK_MARKERS = (
+
     "may i have your",
     "please share your",
     "full name",
@@ -24,6 +25,7 @@ LEAD_CHUNK_MARKERS = (
     "callback",
     "call back",
     "contact me",
+
 )
 
 INFO_POLICY_MARKERS = (
@@ -61,6 +63,12 @@ INFO_STOPWORDS = {
 }
 
 
+    "lead",
+
+)
+
+
+
 def should_enter_lead_flow(lead_capture_mode: LeadCaptureMode, fsm_state: str, intent: str) -> bool:
     """Determine whether this turn should use lead-capture FSM."""
     if lead_capture_mode == LeadCaptureMode.disabled:
@@ -82,6 +90,7 @@ def filter_context_by_intent(intent: str, chunks: list[str]) -> list[str]:
         if any(marker in normalized for marker in LEAD_CHUNK_MARKERS):
             continue
         filtered.append(chunk)
+
     # Fail-open: if everything got filtered, keep original context so INFO
     # questions still get answered instead of immediate fallback.
     return filtered or chunks
@@ -122,6 +131,14 @@ def prioritize_info_context(question: str, chunks: list[str], limit: int = 3) ->
         if len(picked) >= limit:
             break
     return picked or chunks[:limit]
+
+
+    # Fail-open: if everything got filtered, keep original context so INFO
+    # questions still get answered instead of immediate fallback.
+    return filtered or chunks
+    return filtered
+
+
 
 
 async def get_or_create_session(
@@ -173,8 +190,10 @@ async def orchestrate(
         else:
             context_chunks = await retrieve_context(client_id, message, top_k=5, threshold=0.3)
             context_chunks = filter_context_by_intent(intent, context_chunks)
+
             if intent == "INFO":
                 context_chunks = prioritize_info_context(message, context_chunks, limit=3)
+
             if not context_chunks:
                 reply = fallback
             else:

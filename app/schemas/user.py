@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Optional
 
-from pydantic import BaseModel, EmailStr, field_validator, model_validator
+from pydantic import BaseModel, EmailStr, field_validator
 
 from app.db.models import RoleEnum
 
@@ -14,9 +15,12 @@ from app.db.models import RoleEnum
 class UserCreate(BaseModel):
     email: EmailStr
     password: str
-    role: RoleEnum = RoleEnum.viewer
-    client_id: Optional[str] = None
     company_name: Optional[str] = None
+
+    model_config = {
+        "extra": "forbid",
+        "str_strip_whitespace": True,
+    }
 
     @field_validator("password")
     @classmethod
@@ -25,26 +29,13 @@ class UserCreate(BaseModel):
             raise ValueError("Password must be at least 8 characters.")
         return v
 
-    @model_validator(mode="after")
-    def validate_role_rules(self):
-
-        if self.role == RoleEnum.owner:
-            if not self.company_name:
-                raise ValueError("company_name is required when role='owner'.")
-            if self.client_id is not None:
-                raise ValueError("client_id must not be provided when role='owner'.")
-
-        if self.role == RoleEnum.admin:
-            if self.client_id is not None:
-                raise ValueError("Admin users cannot belong to a client.")
-            if self.company_name is not None:
-                raise ValueError("company_name is not allowed for admin users.")
-
-        if self.role == RoleEnum.viewer:
-            if self.company_name is not None:
-                raise ValueError("company_name is not allowed for viewer users.")
-
-        return self
+    @field_validator("company_name")
+    @classmethod
+    def normalize_company_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        return v or None
 
 class UserLogin(BaseModel):
     email: EmailStr
@@ -81,6 +72,7 @@ class TokenPair(BaseModel):
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
+    client_api_key: str | None = None
 
 
 class UserOut(BaseModel):
@@ -95,4 +87,3 @@ class UserOut(BaseModel):
         "from_attributes": True,
         "extra": "ignore",
     }
-

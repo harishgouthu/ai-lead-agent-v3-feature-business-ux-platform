@@ -1,0 +1,126 @@
+# PrimeNest Realty - Buyer & Seller Knowledge Base (2026)
+
+## Company Overview
+PrimeNest Realty is a full-service real estate brokerage operating in Hyderabad, Bengaluru, and Pune.
+Services:
+- Residential resale
+- New project sales
+- Rental assistance
+- Property management for landlords
+- NRI advisory and legal documentation support
+
+Office Hours:
+- Monday to Saturday: 9:00 AM to 7:00 PM IST
+- Sunday: 10:00 AM to 2:00 PM IST (appointments only)
+
+Contact:
+- Sales Helpline: +91-90000-11111
+- Support Email: support@primenestrealty.com
+
+---
+
+## Service Areas
+Hyderabad:
+- Gachibowli
+- Kondapur
+- Financial District
+- Kokapet
+- Miyapur
+
+Bengaluru:
+- Whitefield
+- Sarjapur Road
+- Electronic City
+- Bellandur
+- HSR Layout
+
+Pune:
+- Hinjewadi
+- Baner
+- Wakad
+- Kharadi
+- Hadapsar
+
+---
+
+## Buyer FAQ
+
+Q: What is the minimum budget for 2BHK options?
+A: Typical entry budget:
+- Hyderabad: ₹65L onwards
+- Bengaluru: ₹75L onwards
+- Pune: ₹58L onwards
+Final pricing depends on location, builder, and possession stage.
+
+Q: What are current home loan interest rates?
+A: Most partner banks range between 8.35% and 9.25% per annum (floating), subject to applicant profile and market revisions.
+
+Q: What are the typical additional costs besides property value?
+A: Common charges include:
+- Stamp duty and registration
+- GST (applicable for under-construction properties)
+- Legal verification
+- Society maintenance deposit
+- Brokerage/service fee (if applicable)
+
+Q: How much token amount is needed to block a property?
+A: Usually 1% to 2% of property value, depending on seller/builder policy.
+
+Q: Can I schedule site visits on weekends?
+A: Yes, weekend slots are available with prior confirmation.
+
+---
+
+## Seller FAQ
+
+Q: What documents are needed to list a property?
+A:
+- Title deed / sale deed
+- Tax paid receipts
+- Encumbrance certificate
+- Approved plan (if available)
+- Occupancy/Completion certificate (if applicable)
+- ID proof of owner(s)
+
+Q: How long does resale closure usually take?
+A: Typical range is 30 to 90 days depending on buyer financing and legal verification.
+
+Q: Do you support exclusive listing?
+A: Yes, exclusive listing plans are available for faster and focused marketing.
+
+---
+
+## Rental FAQ
+
+Q: What is the security deposit norm?
+A:
+- Hyderabad and Pune: usually 2 to 3 months
+- Bengaluru: usually 3 to 6 months
+Depends on location and landlord preference.
+
+Q: Do you help with rental agreement drafting?
+A: Yes, we support agreement drafting and e-stamp coordination.
+
+Q: Are furnished units available?
+A: Yes, unfurnished, semi-furnished, and fully furnished options are available.
+
+---
+
+## Lead Qualification Questions (for chat assistant)
+Please ask prospects:
+1. Are you looking to buy, sell, or rent?
+2. Preferred city and locality?
+3. Budget range?
+4. Property type (apartment, villa, plot, commercial)?
+5. Move-in timeline?
+6. Loan required (yes/no)?
+7. Name and phone number for callback?
+8. Best time to contact?
+
+---
+
+## Policy Notes
+- Site visit scheduling requires valid contact number.
+- Prices and availability are dynamic and may change without prior notice.
+- Legal and tax advice should be finalized with certified professionals.
+- Any promotions are subject to campaign validity period.

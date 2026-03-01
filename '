@@ -1,0 +1,200 @@
+[33mcommit 12f413838bbe3bd0cbb0f0c950c40d4295070379[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m
+Merge: 07c6de1 f2460c6
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 17:34:24 2026 +0530
+
+    Merge pull request #20 from harishgouthu/codex/refactor-project-for-lead-qualification-handling
+    
+    Harden info-vs-lead routing in chat orchestrator
+
+[33mcommit f2460c6bcd5eddfdc5f7cd76e44584eddd56f407[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 17:34:02 2026 +0530
+
+    Harden info-vs-lead routing in chat orchestrator
+
+[33mcommit 07c6de10709d7a4e7aa44aed962f3abf226d8afc[m
+Merge: e281066 bfc924f
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 16:55:23 2026 +0530
+
+    Merge pull request #19 from harishgouthu/codex/fix-registration-api-for-user-roles-459zu3
+    
+    Add short-lived chat tokens, owner-led tenant creation, Groq LLM integration, and API/schema updates
+
+[33mcommit bfc924f7bd62343b652e19ad3f1dff1f91b72730[m
+Merge: 5d0c37e e281066
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 16:54:55 2026 +0530
+
+    Merge branch 'main' into codex/fix-registration-api-for-user-roles-459zu3
+
+[33mcommit 5d0c37ef64ba427882dc06c1b1b2f2c6689a0ed9[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 16:51:54 2026 +0530
+
+    feat: wire chat responses to Groq API with safe fallback
+
+[33mcommit e281066d47f2a723542aaef9bcd41e2f8ec39e7b[m
+Merge: f54dc27 2470592
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 15:41:57 2026 +0530
+
+    Merge pull request #18 from harishgouthu/codex/fix-registration-api-for-user-roles-lxc7qq
+    
+    Add short-lived chat tokens; enforce owner-led tenant creation; update docs and tests
+
+[33mcommit 2470592a7d6602f769627b9b23c01ac515a7eb55[m
+Merge: af34f5a f54dc27
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 15:40:33 2026 +0530
+
+    Merge branch 'main' into codex/fix-registration-api-for-user-roles-lxc7qq
+
+[33mcommit af34f5a55539160aad860de037811a78ac6d2198[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 15:34:31 2026 +0530
+
+    chore: update postman collection for new auth and chat token flows
+
+[33mcommit f54dc27d7dcdc339a99b9661d4722d46f9a615d2[m
+Merge: 4fce173 27919fd
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 13:50:57 2026 +0530
+
+    Merge pull request #17 from harishgouthu/codex/fix-registration-api-for-user-roles-eyt31z
+    
+    Enforce owner-led tenant creation and tighten registration/login validation
+
+[33mcommit 27919fd970cea9afe3b3f30335811ec990abe8fc[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 13:50:30 2026 +0530
+
+    Resolve test client merge conflict and restore coverage
+
+[33mcommit 4fce1739458965798cd3d03b57261aba3903a67d[m
+Merge: 8877c92 cbd6d2f
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 13:27:33 2026 +0530
+
+    Merge pull request #16 from harishgouthu/codex/fix-registration-api-for-user-roles
+    
+    Enforce tenant registration/login rules; simplify UserCreate schema; add tests
+
+[33mcommit cbd6d2fd5458d867ae004fc7673e054a8e6a63e7[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sun Mar 1 13:27:10 2026 +0530
+
+    Align auth login/register with tenant identity rules
+
+[33mcommit 8877c92ca6237cc62d7a31e8c1343b12cbc2ac06[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 19:54:47 2026 +0530
+
+    fix: clean up merge conflicts in clients.py
+
+[33mcommit 6c88ea5cc2c08dbf5282b9c6d4f98a2518f84def[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 19:26:00 2026 +0530
+
+    fix: resolve merge conflict in test_clients.py
+
+[33mcommit 51d0bb18cbc433de784fef7719ba9f44784da0d3[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 18:59:21 2026 +0530
+
+    fix: handle duplicate slug with IntegrityError in create_client
+
+[33mcommit 707beecc56ed421a76406af886d21058c3a3c811[m
+Merge: 89c1d0b a5f547f
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 18:50:34 2026 +0530
+
+    Merge pull request #14 from harishgouthu/codex/fix-duplicate-key-error-on-client-creation
+    
+    Handle duplicate client slug creation gracefully
+
+[33mcommit a5f547f66845dc897c10cc6b8c872f0d74b103e3[m[33m ([m[1;31morigin/codex/fix-duplicate-key-error-on-client-creation[m[33m)[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 18:50:13 2026 +0530
+
+    Handle duplicate client slugs with 409 response
+
+[33mcommit 89c1d0b28e63bcf42b789f8101b011960bb53ead[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 18:40:03 2026 +0530
+
+    added refres token model
+
+[33mcommit 1cfb0ebdf725f3a0d82dabe7513f9a42b49200b2[m
+Merge: 0b06ccb c0fc0ac
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 17:10:50 2026 +0530
+
+    Merge pull request #13 from harishgouthu/codex/inspect-project-modules-for-issues-3t11jb
+    
+    Security hardening, filename sanitization, rate-limit fallback, and multi-tenant registration fixes
+
+[33mcommit c0fc0ac586d4ec0cb76b3d4adaea46f71d066684[m[33m ([m[1;31morigin/codex/inspect-project-modules-for-issues-3t11jb[m[33m)[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 17:10:29 2026 +0530
+
+    Strengthen security token and password handling
+
+[33mcommit 0b06ccb8b6812160454b437d6956da1719db9dab[m
+Merge: 89cd1e9 463b6c5
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 16:11:05 2026 +0530
+
+    Merge pull request #12 from harishgouthu/codex/inspect-project-modules-for-issues
+    
+    Harden multi-tenant auth, document handling, rate limiting, webhook routing, and vector store rebuild
+
+[33mcommit 463b6c5b961551b01a2dc9108c8598c507ee207b[m[33m ([m[1;31morigin/codex/inspect-project-modules-for-issues[m[33m)[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 16:10:42 2026 +0530
+
+    Harden tenant security and fix routing/index behavior
+
+[33mcommit 89cd1e9a386f385337c26523f8b352d14f365303[m
+Merge: 565bdbb 0c3a39c
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 15:19:31 2026 +0530
+
+    Merge pull request #11 from harishgouthu/codex/fix-invalidcachedstatementerror-in-project
+    
+    Fix asyncpg cached statement failures for admin bootstrap
+
+[33mcommit 0c3a39cb23360bb7633fe493af6bf2e4c581ca3e[m[33m ([m[1;31morigin/codex/fix-invalidcachedstatementerror-in-project[m[33m)[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 15:19:11 2026 +0530
+
+    Fix asyncpg cached statement failures for admin creation
+
+[33mcommit 565bdbb29bc8e26e8afdbc9658ed16914a50a4b0[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 14:53:43 2026 +0530
+
+    updated createdmin.py
+
+[33mcommit dacd075f32885e6d8bbb522b688cdc24d642e5d2[m
+Merge: 89ca6a1 401e7e4
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 14:38:02 2026 +0530
+
+    Merge origin/main into main
+
+[33mcommit 89ca6a1c8ce05d9d95283576267fc62e7b4ae64e[m
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 14:32:26 2026 +0530
+
+    Local update: create_admin improvements
+
+[33mcommit 401e7e4979114e935a913214cba0e3ee9ca40931[m
+Merge: 7f7fcf8 1f5144d
+Author: harishgouthu <114433248+harishgouthu@users.noreply.github.com>
+Date:   Sat Feb 28 14:28:53 2026 +0530
+
+    Merge pull request #10 from harishgouthu/codex/locate-and-explain-seedadmin.py-and-admin.py-fb87xx
+    
+    Add DB utility scripts and project-root .env l

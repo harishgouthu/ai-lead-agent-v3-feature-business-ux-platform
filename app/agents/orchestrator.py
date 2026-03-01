@@ -9,11 +9,45 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.intent import classify_intent
 from app.agents.lead_fsm import LeadFSM
 from app.agents.prompts import LEAD_QUESTIONS, RAG_USER_PROMPT_TEMPLATE
+from app.db.models import ChannelEnum, ChatMessage, ChatSession, Client, LeadCaptureMode, MessageRole
 from app.rag.retriever import retrieve_context
-from app.db.models import ChannelEnum, ChatMessage, ChatSession, Client, MessageRole
 from app.services.llm import generate_response, token_count
 
 logger = structlog.get_logger(__name__)
+
+LEAD_CHUNK_MARKERS = (
+    "full name",
+    "phone number",
+    "contact number",
+    "callback",
+    "call back",
+    "contact me",
+    "lead",
+)
+
+
+def should_enter_lead_flow(lead_capture_mode: LeadCaptureMode, fsm_state: str, intent: str) -> bool:
+    """Determine whether this turn should use lead-capture FSM."""
+    if lead_capture_mode == LeadCaptureMode.disabled:
+        return False
+    if fsm_state != "IDLE" and fsm_state != "COMPLETE":
+        return True
+    if lead_capture_mode == LeadCaptureMode.always:
+        return True
+    return intent == "LEAD"
+
+
+def filter_context_by_intent(intent: str, chunks: list[str]) -> list[str]:
+    """Prevent lead-qualification snippets from overriding info answers."""
+    if intent != "INFO":
+        return chunks
+    filtered: list[str] = []
+    for chunk in chunks:
+        normalized = chunk.lower()
+        if any(marker in normalized for marker in LEAD_CHUNK_MARKERS):
+            continue
+        filtered.append(chunk)
+    return filtered
 
 
 async def get_or_create_session(
@@ -59,15 +93,20 @@ async def orchestrate(
         intent = await classify_intent(message)
         fsm = LeadFSM(state=session.lead_fsm_state, data=session.context_data or {})
 
-        if fsm.state != "COMPLETE" and (fsm.state != "IDLE" or intent == "LEAD"):
+        if should_enter_lead_flow(client.lead_capture_mode, fsm.state, intent):
             state, marker, done_reply = await fsm.transition_and_persist(db, session, message, client_id, channel)
             reply = done_reply if marker == "complete" else LEAD_QUESTIONS.get(state, fallback)
         else:
             context_chunks = await retrieve_context(client_id, message, top_k=5, threshold=0.3)
+            context_chunks = filter_context_by_intent(intent, context_chunks)
             if not context_chunks:
                 reply = fallback
             else:
-                prompt = RAG_USER_PROMPT_TEMPLATE.format(context="\n".join(context_chunks), question=message)
+                prompt = RAG_USER_PROMPT_TEMPLATE.format(
+                    intent=intent,
+                    context="\n".join(context_chunks),
+                    question=message,
+                )
                 if token_count(prompt) > 6000:
                     reply = fallback
                 else:

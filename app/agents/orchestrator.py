@@ -16,7 +16,6 @@ from app.services.llm import generate_response, token_count
 logger = structlog.get_logger(__name__)
 
 LEAD_CHUNK_MARKERS = (
-
     "may i have your",
     "please share your",
     "full name",
@@ -25,7 +24,7 @@ LEAD_CHUNK_MARKERS = (
     "callback",
     "call back",
     "contact me",
-
+    "lead",
 )
 
 INFO_POLICY_MARKERS = (
@@ -63,17 +62,11 @@ INFO_STOPWORDS = {
 }
 
 
-    "lead",
-
-)
-
-
-
 def should_enter_lead_flow(lead_capture_mode: LeadCaptureMode, fsm_state: str, intent: str) -> bool:
     """Determine whether this turn should use lead-capture FSM."""
     if lead_capture_mode == LeadCaptureMode.disabled:
         return False
-    if fsm_state != "IDLE" and fsm_state != "COMPLETE":
+    if fsm_state not in {"IDLE", "COMPLETE"}:
         return True
     if lead_capture_mode == LeadCaptureMode.always:
         return True
@@ -84,6 +77,7 @@ def filter_context_by_intent(intent: str, chunks: list[str]) -> list[str]:
     """Prevent lead-qualification snippets from overriding info answers."""
     if intent != "INFO":
         return chunks
+
     filtered: list[str] = []
     for chunk in chunks:
         normalized = chunk.lower()
@@ -131,14 +125,6 @@ def prioritize_info_context(question: str, chunks: list[str], limit: int = 3) ->
         if len(picked) >= limit:
             break
     return picked or chunks[:limit]
-
-
-    # Fail-open: if everything got filtered, keep original context so INFO
-    # questions still get answered instead of immediate fallback.
-    return filtered or chunks
-    return filtered
-
-
 
 
 async def get_or_create_session(

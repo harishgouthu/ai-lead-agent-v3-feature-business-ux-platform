@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.db.models import ChannelEnum, Client
 from app.db.session import get_db
-from app.schemas.chat import ChatResponse
 from app.services.chat_orchestrator import process_chat_message
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])

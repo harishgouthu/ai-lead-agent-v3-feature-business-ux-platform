@@ -1,77 +1,72 @@
 from __future__ import annotations
 
+import time
 import uuid
 from contextlib import asynccontextmanager
 
 import structlog
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import select, text
 
-from app.api.v1 import (
-    analytics,
-    auth,
-    chat,
-    clients,
-    documents,
-    health,
-    leads,
-    webhooks,
-)
+from app.api.v1 import health
 from app.core.config import get_settings
 from app.core.logging import configure_logging
+from app.db.models import Client
 from app.db.session import sessionmanager
+from app.routers import (
+    analytics_router,
+    auth_router,
+    chat_router,
+    documents_router,
+    leads_router,
+    notifications_router,
+    sessions_router,
+    webhooks_router,
+)
+from app.rag.vector_store import vector_store
 
 logger = structlog.get_logger(__name__)
 
 
-# ── lifespan ──────────────────────────────────────────────────────────────────
+def _error_payload(detail: str, code: str) -> dict[str, str]:
+    return {"detail": detail, "code": code}
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Startup and shutdown events."""
-
-    # ── startup ───────────────────────────────────────────────────────────────
     settings = get_settings()
-    logger.info(
-        "starting_up",
-        app_name=settings.app_name,
-        environment=settings.environment,
-    )
+    logger.info("startup_begin", app_name=settings.app_name, environment=settings.environment)
 
-    # verify DB connection on startup
-    try:
-        async with sessionmanager.session() as session:
-            await session.execute(__import__("sqlalchemy").text("SELECT 1"))
-        logger.info("database_connected")
-    except Exception as e:
-        logger.error("database_connection_failed", error=str(e))
-        raise
+    # verify DB
+    async with sessionmanager.session() as session:
+        await session.execute(text("SELECT 1"))
+        active_client_ids = (
+            await session.execute(select(Client.id).where(Client.is_active.is_(True)).limit(25))
+        ).scalars().all()
 
-    logger.info("startup_complete")
+    # verify FAISS index loads (sample active clients)
+    for client_id in active_client_ids:
+        await vector_store.load_index(client_id)
 
+    logger.info("startup_complete", active_clients_checked=len(active_client_ids))
     yield
-
-    # ── shutdown ──────────────────────────────────────────────────────────────
-    logger.info("shutting_down")
     await sessionmanager.close()
-    logger.info("shutdown_complete")
 
 
-# ── app factory ───────────────────────────────────────────────────────────────
 def create_app() -> FastAPI:
     configure_logging()
     settings = get_settings()
 
     app = FastAPI(
-        title="AI Lead Conversion Platform",
-        description="Multi-tenant AI Lead Conversion + Customer Support Agent",
+        title=settings.app_name,
         version="1.0.0",
         docs_url="/docs" if settings.environment == "development" else None,
         redoc_url="/redoc" if settings.environment == "development" else None,
         lifespan=lifespan,
     )
 
-    # ── CORS middleware ───────────────────────────────────────────────────────
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_allowed_origins,
@@ -80,39 +75,72 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # ── request ID middleware ─────────────────────────────────────────────────
     @app.middleware("http")
-    async def request_id_middleware(request: Request, call_next):
+    async def dynamic_client_cors(request: Request, call_next):
+        response = await call_next(request)
+        origin = request.headers.get("origin")
+        if not origin:
+            return response
+
+        client_id = request.path_params.get("client_id")
+        if not client_id:
+            return response
+
+        try:
+            async with sessionmanager.session() as session:
+                client = (
+                    await session.execute(
+                        select(Client).where(Client.id == client_id, Client.is_active.is_(True))
+                    )
+                ).scalar_one_or_none()
+            if client and isinstance(client.allowed_origins, list) and origin in client.allowed_origins:
+                response.headers["Access-Control-Allow-Origin"] = origin
+                response.headers["Vary"] = "Origin"
+        except Exception:
+            pass
+        return response
+
+    @app.middleware("http")
+    async def request_logging(request: Request, call_next):
         request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+        start = time.perf_counter()
         with structlog.contextvars.bound_contextvars(request_id=request_id):
             response = await call_next(request)
+            duration_ms = int((time.perf_counter() - start) * 1000)
+            logger.info(
+                "request",
+                method=request.method,
+                path=request.url.path,
+                status_code=response.status_code,
+                duration_ms=duration_ms,
+            )
             response.headers["X-Request-ID"] = request_id
             return response
 
-    # ── global exception handler ──────────────────────────────────────────────
-    @app.exception_handler(Exception)
-    async def global_exception_handler(request: Request, exc: Exception):
-        logger.error(
-            "unhandled_exception",
-            path=request.url.path,
-            method=request.method,
-            error=str(exc),
-            exc_info=True,
-        )
-        return JSONResponse(
-            status_code=500,
-            content={"detail": "An internal error occurred. Please try again."},
-        )
+    @app.exception_handler(HTTPException)
+    async def http_exception_handler(_: Request, exc: HTTPException):
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return JSONResponse(status_code=exc.status_code, content={
+                "detail": str(detail.get("message") or detail.get("detail") or "Request failed"),
+                "code": str(detail.get("code") or "HTTP_ERROR"),
+            })
+        return JSONResponse(status_code=exc.status_code, content=_error_payload(str(detail), "HTTP_ERROR"))
 
-    # ── routers ───────────────────────────────────────────────────────────────
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        logger.error("unhandled_exception", path=request.url.path, method=request.method, error=str(exc), exc_info=True)
+        return JSONResponse(status_code=500, content=_error_payload("Internal server error", "INTERNAL_SERVER_ERROR"))
+
     app.include_router(health.router)
-    app.include_router(auth.router,      prefix="/api/v1/auth",      tags=["auth"])
-    app.include_router(clients.router,   prefix="/api/v1/clients",   tags=["clients"])
-    app.include_router(chat.router,      prefix="/api/v1",           tags=["chat"])
-    app.include_router(documents.router, prefix="/api/v1/documents", tags=["documents"])
-    app.include_router(leads.router,     prefix="/api/v1/leads",     tags=["leads"])
-    app.include_router(analytics.router, prefix="/api/v1/analytics", tags=["analytics"])
-    app.include_router(webhooks.router,  prefix="/api/v1/webhooks",  tags=["webhooks"])
+    app.include_router(auth_router, prefix="/api/v1")
+    app.include_router(chat_router, prefix="/api/v1")
+    app.include_router(documents_router, prefix="/api/v1")
+    app.include_router(leads_router, prefix="/api/v1")
+    app.include_router(analytics_router, prefix="/api/v1")
+    app.include_router(notifications_router, prefix="/api/v1")
+    app.include_router(sessions_router, prefix="/api/v1")
+    app.include_router(webhooks_router, prefix="/api/v1")
 
     return app
 

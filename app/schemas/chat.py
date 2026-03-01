@@ -9,3 +9,13 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     response: str
+
+
+class ChatTokenRequest(BaseModel):
+    session_external_id: str
+
+
+class ChatTokenResponse(BaseModel):
+    chat_token: str
+    token_type: str = 'chat'
+    expires_in_seconds: int

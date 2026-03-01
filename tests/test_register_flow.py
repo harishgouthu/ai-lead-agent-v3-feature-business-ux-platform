@@ -3,6 +3,9 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.api.v1 import auth
+
+from app.core.security import verify_api_key
+
 from app.api.v1.auth import login, register
 from app.db.models import RoleEnum, User
 from app.schemas.user import UserCreate, UserLogin
@@ -91,6 +94,9 @@ async def test_admin_register_creates_owner_user_and_client():
     assert created_user.role == RoleEnum.owner
     assert created_user.client_id == created_client.id
     assert tokens.access_token
+    assert tokens.client_api_key
+    assert verify_api_key(tokens.client_api_key, created_client.api_key_hash)
+
 
 
 @pytest.mark.asyncio
@@ -112,9 +118,16 @@ async def test_owner_register_creates_viewer_user_without_company_name():
         password="StrongPass123",
     )
 
+
+    tokens = await register(payload=payload, db=db, current_user=owner_user)
+
+    created_user = db.added[0]
+    assert tokens.client_api_key is None
+
     await register(payload=payload, db=db, current_user=owner_user)
 
     created_user = db.added[0]
+
     assert created_user.role == RoleEnum.viewer
     assert created_user.client_id == "tenant-1"
 

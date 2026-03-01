@@ -72,6 +72,7 @@ class TokenPair(BaseModel):
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
+    client_api_key: str | None = None
 
 
 class UserOut(BaseModel):

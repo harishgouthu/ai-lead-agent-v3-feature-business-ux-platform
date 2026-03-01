@@ -1,5 +1,6 @@
 from app.core.security import (
     create_access_token,
+    create_chat_token,
     decode_token,
     hash_password,
     verify_hmac_signature,
@@ -33,3 +34,11 @@ def test_verify_hmac_signature_requires_sha256_prefix():
     digest = hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
     assert verify_hmac_signature(payload, f'sha256={digest}', secret)
     assert not verify_hmac_signature(payload, digest, secret)
+
+
+def test_chat_token_roundtrip():
+    token = create_chat_token('tenant-1', session_external_id='web-1')
+    payload = decode_token(token)
+    assert payload['sub'] == 'tenant-1'
+    assert payload['type'] == 'chat'
+    assert payload['sid'] == 'web-1'

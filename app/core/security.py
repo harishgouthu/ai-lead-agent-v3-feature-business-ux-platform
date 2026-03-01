@@ -57,7 +57,7 @@ def verify_api_key(api_key: str, api_key_hash: str) -> bool:
 # ── JWT tokens ────────────────────────────────────────────────────────────────
 def create_token(subject: str, expires_delta: timedelta, token_type: str) -> str:
     """Create a signed JWT token with standard temporal/security claims."""
-    if token_type not in {"access", "refresh"}:
+    if token_type not in {"access", "refresh", "chat"}:
         raise ValueError("Unsupported token type")
     if not subject:
         raise ValueError("Token subject must not be empty")
@@ -94,6 +94,28 @@ def create_refresh_token(subject: str) -> str:
         timedelta(days=settings.refresh_token_expire_days),
         "refresh",
     )
+
+
+def create_chat_token(client_id: str, session_external_id: str | None = None) -> str:
+    """Create short-lived token for public chat clients without exposing tenant API key."""
+    if not client_id:
+        raise ValueError("Client id must not be empty")
+
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(minutes=settings.chat_token_expire_minutes)
+    payload: dict[str, Any] = {
+        "sub": client_id,
+        "type": "chat",
+        "iat": now,
+        "nbf": now,
+        "exp": expire,
+        "jti": secrets.token_urlsafe(16),
+    }
+    if session_external_id:
+        payload["sid"] = session_external_id
+
+    return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
 
 
 def decode_token(token: str) -> dict[str, Any]:

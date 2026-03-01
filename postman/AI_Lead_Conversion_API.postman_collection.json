@@ -92,6 +92,18 @@
     {
       "key": "ownerRefreshToken",
       "value": ""
+    },
+    {
+      "key": "chatToken",
+      "value": ""
+    },
+    {
+      "key": "viewerAccessToken",
+      "value": ""
+    },
+    {
+      "key": "viewerRefreshToken",
+      "value": ""
     }
   ],
   "item": [
@@ -152,6 +164,70 @@
           }
         },
         {
+          "name": "POST /api/v1/auth/login (owner)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const data = pm.response.json();",
+                  "  pm.collectionVariables.set('ownerAccessToken', data.access_token || '');",
+                  "  pm.collectionVariables.set('ownerRefreshToken', data.refresh_token || '');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ownerEmail}}\",\n  \"password\": \"{{ownerPassword}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "POST /api/v1/auth/login (viewer)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const data = pm.response.json();",
+                  "  pm.collectionVariables.set('viewerAccessToken', data.access_token || '');",
+                  "  pm.collectionVariables.set('viewerRefreshToken', data.refresh_token || '');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{viewerEmail}}\",\n  \"password\": \"{{viewerPassword}}\",\n  \"client_slug\": \"{{clientSlug}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/login"
+          }
+        },
+        {
           "name": "POST /api/v1/auth/register (admin creates owner + tenant)",
           "event": [
             {
@@ -159,10 +235,11 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 201) {",
+                  "if (pm.response.code === 200 || pm.response.code === 201) {",
                   "  const data = pm.response.json();",
                   "  pm.collectionVariables.set('ownerAccessToken', data.access_token || '');",
                   "  pm.collectionVariables.set('ownerRefreshToken', data.refresh_token || '');",
+                  "  pm.collectionVariables.set('clientApiKey', data.client_api_key || '');",
                   "}"
                 ]
               }
@@ -182,7 +259,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"{{ownerEmail}}\",\n  \"password\": \"{{ownerPassword}}\",\n  \"role\": \"owner\",\n  \"company_name\": \"{{companyName}}\"\n}"
+              "raw": "{\n  \"email\": \"{{ownerEmail}}\",\n  \"password\": \"{{ownerPassword}}\",\n  \"company_name\": \"{{companyName}}\"\n}"
             },
             "url": "{{baseUrl}}/api/v1/auth/register"
           }
@@ -194,7 +271,7 @@
             "header": [
               {
                 "key": "Authorization",
-                "value": "Bearer {{accessToken}}"
+                "value": "Bearer {{ownerAccessToken}}"
               },
               {
                 "key": "Content-Type",
@@ -203,7 +280,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"{{viewerEmail}}\",\n  \"password\": \"{{viewerPassword}}\",\n  \"role\": \"viewer\",\n  \"client_id\": \"{{clientId}}\"\n}"
+              "raw": "{\n  \"email\": \"{{viewerEmail}}\",\n  \"password\": \"{{viewerPassword}}\"\n}"
             },
             "url": "{{baseUrl}}/api/v1/auth/register"
           }
@@ -287,10 +364,66 @@
       ]
     },
     {
-      "name": "03 - Chat (Widget API Key)",
+      "name": "03 - Chat (Public Token or API Key)",
       "item": [
         {
-          "name": "POST /api/v1/chat/{client_id}",
+          "name": "POST /api/v1/chat/{client_id}/token (mint short-lived chat token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const data = pm.response.json();",
+                  "  pm.collectionVariables.set('chatToken', data.chat_token || '');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ownerAccessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"session_external_id\": \"{{sessionExternalId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/chat/{{clientId}}/token"
+          }
+        },
+        {
+          "name": "POST /api/v1/chat/{client_id} (X-Chat-Token)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Chat-Token",
+                "value": "{{chatToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Hi, I need details about your services\",\n  \"session_external_id\": \"{{sessionExternalId}}\",\n  \"channel\": \"web\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/chat/{{clientId}}"
+          }
+        },
+        {
+          "name": "POST /api/v1/chat/{client_id} (X-API-Key fallback)",
           "request": {
             "method": "POST",
             "header": [

@@ -19,7 +19,12 @@ RAG_USER_PROMPT_TEMPLATE = (
     "Context:\n{context}\n\n"
     "Question:\n{question}\n\n"
     "Rules:\n"
+
+    "1) For INFO intent, answer the user's asked topic first (services, pricing, timing, etc.) from context.\n"
+    "1b) Keep INFO answers concise and do NOT add legal/policy disclaimers unless user asks for them.\n"
+
     "1) For INFO intent, prioritize service/policy information from context.\n"
+
     "2) Ask lead-qualification questions only when intent is LEAD or the lead flow is active.\n"
     "3) If context is insufficient, say so and offer human support."
 )

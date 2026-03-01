@@ -1,4 +1,12 @@
+
+from app.agents.orchestrator import (
+    filter_context_by_intent,
+    prioritize_info_context,
+    should_enter_lead_flow,
+)
+
 from app.agents.orchestrator import filter_context_by_intent, should_enter_lead_flow
+
 from app.db.models import LeadCaptureMode
 
 
@@ -19,6 +27,7 @@ def test_filter_context_by_intent_keeps_chunks_for_non_info():
     filtered = filter_context_by_intent("LEAD", chunks)
 
     assert filtered == chunks
+
 
 
 
@@ -44,3 +53,31 @@ def test_should_enter_lead_flow_respects_mode_and_state():
     assert should_enter_lead_flow(LeadCaptureMode.intent, "IDLE", "LEAD") is True
     assert should_enter_lead_flow(LeadCaptureMode.always, "IDLE", "INFO") is True
     assert should_enter_lead_flow(LeadCaptureMode.intent, "COLLECTING_NAME", "INFO") is True
+
+
+
+def test_prioritize_info_context_prefers_relevant_service_chunks():
+    question = "I need details about your services"
+    chunks = [
+        "Our services include property buying, selling, and renting.",
+        "Promotions are subject to campaign validity period.",
+        "We support site visits and documentation guidance.",
+    ]
+
+    selected = prioritize_info_context(question, chunks, limit=2)
+
+    assert len(selected) == 2
+    assert "services include property buying" in selected[0].lower()
+
+
+def test_prioritize_info_context_downranks_policy_disclaimer_chunks():
+    question = "What services do you provide?"
+    chunks = [
+        "Legal and tax advice must be finalized with certified professionals.",
+        "Our services include buying, selling, and renting.",
+    ]
+
+    selected = prioritize_info_context(question, chunks, limit=1)
+
+    assert selected == ["Our services include buying, selling, and renting."]
+

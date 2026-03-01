@@ -26,9 +26,47 @@ LEAD_CHUNK_MARKERS = (
     "call back",
     "contact me",
 
+)
+
+INFO_POLICY_MARKERS = (
+    "legal",
+    "tax advice",
+    "certified professionals",
+    "promotions",
+    "campaign validity",
+    "dynamic and may change",
+)
+
+INFO_STOPWORDS = {
+    "a",
+    "an",
+    "the",
+    "i",
+    "we",
+    "you",
+    "your",
+    "our",
+    "is",
+    "are",
+    "to",
+    "for",
+    "of",
+    "and",
+    "or",
+    "in",
+    "on",
+    "hi",
+    "hello",
+    "need",
+    "details",
+    "about",
+}
+
+
     "lead",
 
 )
+
 
 
 def should_enter_lead_flow(lead_capture_mode: LeadCaptureMode, fsm_state: str, intent: str) -> bool:
@@ -56,7 +94,50 @@ def filter_context_by_intent(intent: str, chunks: list[str]) -> list[str]:
     # Fail-open: if everything got filtered, keep original context so INFO
     # questions still get answered instead of immediate fallback.
     return filtered or chunks
+
+
+def _tokens(text: str) -> set[str]:
+    return {
+        token.strip(".,!?;:()[]{}\"'`).-_")
+        for token in text.lower().split()
+        if token.strip(".,!?;:()[]{}\"'`).-_") and token.strip(".,!?;:()[]{}\"'`).-_") not in INFO_STOPWORDS
+    }
+
+
+def prioritize_info_context(question: str, chunks: list[str], limit: int = 3) -> list[str]:
+    """Rank INFO chunks by lexical relevance and down-rank policy/disclaimer text."""
+    if not chunks:
+        return chunks
+
+    q_tokens = _tokens(question)
+    if not q_tokens:
+        return chunks[:limit]
+
+    scored: list[tuple[int, int, str]] = []
+    for index, chunk in enumerate(chunks):
+        c_tokens = _tokens(chunk)
+        overlap = len(q_tokens & c_tokens)
+        penalty = -2 if any(marker in chunk.lower() for marker in INFO_POLICY_MARKERS) else 0
+        scored.append((overlap + penalty, -index, chunk))
+
+    ranked = sorted(scored, reverse=True)
+    picked = [chunk for score, _, chunk in ranked if score > 0]
+    if len(picked) >= limit:
+        return picked[:limit]
+    for _, _, chunk in ranked:
+        if chunk in picked:
+            continue
+        picked.append(chunk)
+        if len(picked) >= limit:
+            break
+    return picked or chunks[:limit]
+
+
+    # Fail-open: if everything got filtered, keep original context so INFO
+    # questions still get answered instead of immediate fallback.
+    return filtered or chunks
     return filtered
+
 
 
 
@@ -109,6 +190,10 @@ async def orchestrate(
         else:
             context_chunks = await retrieve_context(client_id, message, top_k=5, threshold=0.3)
             context_chunks = filter_context_by_intent(intent, context_chunks)
+
+            if intent == "INFO":
+                context_chunks = prioritize_info_context(message, context_chunks, limit=3)
+
             if not context_chunks:
                 reply = fallback
             else:

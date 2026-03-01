@@ -1,0 +1,288 @@
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.dependencies import get_current_user
+from app.core.security import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    hash_api_key,
+    hash_password,
+    verify_password,
+)
+from app.db.models import Client, RefreshToken, RoleEnum, User
+from app.db.session import get_db
+from app.schemas.auth import (
+    AccessRefreshTokenResponse,
+    LoginRequest,
+    MeResponse,
+    RefreshTokenRequest,
+    RegisterRequest,
+    UserResponse,
+)
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+class MeWithClientResponse(BaseModel):
+    user: UserResponse
+    client: dict | None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+def _normalize_email(email: str) -> str:
+    return email.strip().lower()
+
+
+def _hash_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode()).hexdigest()
+
+
+def _slugify(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+    return slug or "tenant"
+
+
+async def _build_unique_slug(db: AsyncSession, company_name: str) -> str:
+    base = _slugify(company_name)
+    slug = base
+    i = 1
+    while (await db.execute(select(Client.id).where(Client.slug == slug))).scalar_one_or_none() is not None:
+        i += 1
+        slug = f"{base}-{i}"
+    return slug
+
+
+async def _issue_tokens_for_user(db: AsyncSession, user: User) -> AccessRefreshTokenResponse:
+    access = create_access_token(str(user.id))
+    refresh = create_refresh_token(str(user.id))
+    payload = decode_token(refresh)
+    expires_at = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
+
+    db.add(
+        RefreshToken(
+            user_id=user.id,
+            token_hash=_hash_token(refresh),
+            expires_at=expires_at,
+            revoked=False,
+        )
+    )
+    return AccessRefreshTokenResponse(access_token=access, refresh_token=refresh)
+
+
+@router.post("/login", response_model=AccessRefreshTokenResponse)
+async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)) -> AccessRefreshTokenResponse:
+    normalized_email = _normalize_email(payload.email)
+
+    user: User | None = None
+    if payload.client_slug:
+        client = (
+            await db.execute(
+                select(Client).where(Client.slug == payload.client_slug, Client.is_active.is_(True))
+            )
+        ).scalar_one_or_none()
+        if client is None:
+            raise HTTPException(status_code=401, detail="Invalid email or password.")
+
+        user = (
+            await db.execute(
+                select(User).where(User.email == normalized_email, User.client_id == client.id)
+            )
+        ).scalar_one_or_none()
+    else:
+        user = (
+            await db.execute(
+                select(User).where(
+                    User.email == normalized_email,
+                    User.role.in_([RoleEnum.admin, RoleEnum.owner]),
+                )
+            )
+        ).scalar_one_or_none()
+
+    if user is None or not verify_password(payload.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Account is deactivated.")
+
+    token_pair = await _issue_tokens_for_user(db, user)
+    await db.commit()
+    return token_pair
+
+
+@router.post("/register", response_model=AccessRefreshTokenResponse, status_code=status.HTTP_201_CREATED)
+async def register(
+    payload: RegisterRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> AccessRefreshTokenResponse:
+    if current_user.role not in (RoleEnum.admin, RoleEnum.owner):
+        raise HTTPException(status_code=403, detail="Not authorized.")
+
+    normalized_email = _normalize_email(payload.email)
+
+    if current_user.role == RoleEnum.admin:
+        if payload.role != RoleEnum.owner:
+            raise HTTPException(status_code=400, detail="Admin can only create owner accounts.")
+
+        company_name = (payload.client_name or "").strip()
+        if not company_name:
+            raise HTTPException(status_code=400, detail="client_name is required for owner creation.")
+
+        slug = payload.client_slug.strip() if payload.client_slug else await _build_unique_slug(db, company_name)
+        client_api_key = secrets.token_urlsafe(32)
+        new_client = Client(
+            name=company_name,
+            slug=slug,
+            api_key_hash=hash_api_key(client_api_key),
+            required_lead_fields=[],
+        )
+        db.add(new_client)
+        await db.flush()
+
+        new_user = User(
+            email=normalized_email,
+            hashed_password=hash_password(payload.password),
+            role=RoleEnum.owner,
+            client_id=new_client.id,
+            is_active=True,
+        )
+        db.add(new_user)
+        await db.flush()
+
+        token_pair = await _issue_tokens_for_user(db, new_user)
+
+    else:
+        # owner creates viewer scoped to own client
+        if current_user.client_id is None:
+            raise HTTPException(status_code=400, detail="Owner has no client assigned.")
+        if payload.role != RoleEnum.viewer:
+            raise HTTPException(status_code=400, detail="Owner can only create viewer accounts.")
+
+        new_user = User(
+            email=normalized_email,
+            hashed_password=hash_password(payload.password),
+            role=RoleEnum.viewer,
+            client_id=current_user.client_id,
+            is_active=True,
+        )
+        db.add(new_user)
+        await db.flush()
+
+        token_pair = await _issue_tokens_for_user(db, new_user)
+
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "EMAIL_ALREADY_REGISTERED", "message": "Email already registered."},
+        )
+
+    return token_pair
+
+
+@router.post("/refresh", response_model=AccessRefreshTokenResponse)
+async def refresh(payload: RefreshTokenRequest, db: AsyncSession = Depends(get_db)) -> AccessRefreshTokenResponse:
+    try:
+        token_payload = decode_token(payload.refresh_token)
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Invalid or expired refresh token.")
+
+    if token_payload.get("type") != "refresh":
+        raise HTTPException(status_code=401, detail="Invalid token type.")
+
+    try:
+        user_id = int(token_payload.get("sub"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid token payload.")
+
+    stored = (
+        await db.execute(select(RefreshToken).where(RefreshToken.token_hash == _hash_token(payload.refresh_token)))
+    ).scalar_one_or_none()
+
+    if (
+        stored is None
+        or stored.revoked
+        or stored.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc)
+    ):
+        raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
+
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=401, detail="User not found or deactivated.")
+
+    stored.revoked = True
+    new_pair = await _issue_tokens_for_user(db, user)
+    await db.commit()
+    return new_pair
+
+
+@router.get("/me", response_model=MeWithClientResponse)
+async def get_me(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> MeWithClientResponse:
+    client_payload = None
+    if current_user.client_id:
+        client = (
+            await db.execute(select(Client).where(Client.id == current_user.client_id))
+        ).scalar_one_or_none()
+        if client:
+            client_payload = {
+                "id": client.id,
+                "name": client.name,
+                "slug": client.slug,
+                "required_lead_fields": client.required_lead_fields,
+                "is_active": client.is_active,
+            }
+
+    return MeWithClientResponse(
+        user=UserResponse.model_validate(current_user),
+        client=client_payload,
+    )
+
+
+@router.patch("/{user_id}/deactivate", status_code=status.HTTP_204_NO_CONTENT)
+async def deactivate_user(
+    user_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    if current_user.role not in (RoleEnum.admin, RoleEnum.owner):
+        raise HTTPException(status_code=403, detail="Not authorized.")
+
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    if current_user.role == RoleEnum.owner:
+        if user.client_id != current_user.client_id:
+            raise HTTPException(status_code=403, detail="Cannot deactivate users from other clients.")
+        if user.role != RoleEnum.viewer:
+            raise HTTPException(status_code=403, detail="Owners can only deactivate viewer users.")
+
+    if current_user.id == user.id:
+        raise HTTPException(status_code=400, detail="You cannot deactivate your own account.")
+
+    user.is_active = False
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id, RefreshToken.revoked.is_(False))
+        .values(revoked=True)
+    )
+    await db.commit()
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

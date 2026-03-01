@@ -14,7 +14,15 @@ INTENT_PROMPT = (
     "Return only the label."
 )
 
-RAG_USER_PROMPT_TEMPLATE = "Context:\n{context}\n\nQuestion:\n{question}"
+RAG_USER_PROMPT_TEMPLATE = (
+    "Intent: {intent}\n"
+    "Context:\n{context}\n\n"
+    "Question:\n{question}\n\n"
+    "Rules:\n"
+    "1) For INFO intent, prioritize service/policy information from context.\n"
+    "2) Ask lead-qualification questions only when intent is LEAD or the lead flow is active.\n"
+    "3) If context is insufficient, say so and offer human support."
+)
 
 LEAD_QUESTIONS = {
     "COLLECTING_NAME": "May I have your full name?",

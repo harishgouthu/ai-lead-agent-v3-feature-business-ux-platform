@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 
@@ -272,8 +273,6 @@ async def login(
         refresh_token=create_refresh_token(str(user.id)),
         client_api_key=client_api_key,
     )
-
-import hashlib
 
 def _hash_token(raw_token: str) -> str:
     """SHA-256 hash a raw token for safe DB storage."""

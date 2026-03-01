@@ -25,7 +25,6 @@ from app.db.session import get_db
 from app.schemas.auth import (
     AccessRefreshTokenResponse,
     LoginRequest,
-    MeResponse,
     RefreshTokenRequest,
     RegisterRequest,
     UserResponse,

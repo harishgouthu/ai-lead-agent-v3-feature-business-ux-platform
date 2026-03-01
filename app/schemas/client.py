@@ -66,3 +66,12 @@ class ClientListResponse(BaseModel):
     total: int
     skip: int
     limit: int
+
+
+class ClientOut(BaseModel):
+    id: str
+    name: str
+    slug: str
+    fallback_message: str
+
+    model_config = ConfigDict(from_attributes=True)

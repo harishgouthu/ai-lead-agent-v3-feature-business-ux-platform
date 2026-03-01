@@ -25,10 +25,7 @@ class LoginRequest(BaseModel):
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str
-    role: RoleEnum = RoleEnum.viewer
-    client_id: str | None = None
-    client_name: str | None = None
-    client_slug: str | None = None
+    company_name: str | None = None
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -50,6 +47,7 @@ class AccessRefreshTokenResponse(BaseModel):
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
+    client_api_key: str | None = None
 
 
 class UserResponse(BaseModel):

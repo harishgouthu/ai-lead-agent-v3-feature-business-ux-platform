@@ -13,6 +13,7 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     Integer,
+    Index,
     String,
     Text,
     UniqueConstraint,
@@ -240,9 +241,6 @@ class Client(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
-
-from sqlalchemy import Enum, ForeignKey, Index
-from sqlalchemy.orm import relationship
 
 
 class Document(Base):

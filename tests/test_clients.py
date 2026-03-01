@@ -1,12 +1,11 @@
 from types import SimpleNamespace
-<<<<<<< HEAD
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
-from app.api.v1.clients import create_client
+from app.api.v1.clients import create_client, list_clients
 from app.db.models import RoleEnum
 from app.schemas.client import ClientCreate
 
@@ -17,6 +16,17 @@ class _ScalarResult:
 
     def scalar_one_or_none(self):
         return self._value
+
+
+class _Rows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return self._rows
 
 
 @pytest.mark.asyncio
@@ -58,25 +68,6 @@ async def test_create_client_rolls_back_when_duplicate_slug_race_happens():
     assert exc.value.status_code == 409
     assert exc.value.detail == 'Client slug already exists'
     db.rollback.assert_awaited_once()
-=======
-from unittest.mock import AsyncMock
-
-import pytest
-from fastapi import HTTPException
-
-from app.api.v1.clients import list_clients
-from app.db.models import RoleEnum
-
-
-class _Rows:
-    def __init__(self, rows):
-        self._rows = rows
-
-    def scalars(self):
-        return self
-
-    def all(self):
-        return self._rows
 
 
 @pytest.mark.asyncio
@@ -103,4 +94,3 @@ async def test_list_clients_returns_serialized_clients_for_admin():
 
     assert len(out) == 1
     assert out[0].slug == 'demo-clinic'
->>>>>>> d1d304d (Enforce owner-led tenant creation flow and sync Postman)

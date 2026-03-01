@@ -1,8 +1,81 @@
-from pydantic import BaseModel
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.db.models import ContentTypeEnum, DocumentStatus, IngestionStatus
 
 
-class DocumentOut(BaseModel):
+class DocumentUploadRequest(BaseModel):
+    client_id: str
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class DocumentResponse(BaseModel):
     id: int
+    client_id: str
     filename: str
-    status: str
+    file_type: str
+    status: DocumentStatus
     chunk_count: int
+    error_message: str | None
+    uploaded_at: datetime
+    processed_at: datetime | None
+    deleted_at: datetime | None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class DocumentChunkResponse(BaseModel):
+    id: int
+    document_id: int
+    client_id: str
+    chunk_index: int
+    content_type: ContentTypeEnum
+    section_title: str | None
+    page_number: int | None
+    language: str
+    token_count: int
+    created_at: datetime
+    deleted_at: datetime | None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class IngestionJobResponse(BaseModel):
+    id: str
+    document_id: int
+    client_id: str
+    status: IngestionStatus
+    total_chunks: int
+    processed_chunks: int
+    attempt: int
+    max_attempts: int
+    started_at: datetime | None
+    finished_at: datetime | None
+    last_error: str | None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class DocumentListResponse(BaseModel):
+    items: list[DocumentResponse] = Field(default_factory=list)
+    total: int
+    skip: int
+    limit: int
+
+
+class DocumentChunkListResponse(BaseModel):
+    items: list[DocumentChunkResponse] = Field(default_factory=list)
+    total: int
+    skip: int
+    limit: int
+
+
+class IngestionJobListResponse(BaseModel):
+    items: list[IngestionJobResponse] = Field(default_factory=list)
+    total: int
+    skip: int
+    limit: int

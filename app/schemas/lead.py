@@ -1,11 +1,60 @@
-from pydantic import BaseModel, ConfigDict
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.db.models import ChannelEnum, LeadStatus
 
 
-class LeadOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class LeadResponse(BaseModel):
     id: int
+    client_id: str
+    session_id: str | None
     name: str
     phone: str
+    email: str | None
     requirement: str
-    status: str
+    source: ChannelEnum
+    status: LeadStatus
+    captured_at: datetime
+    updated_at: datetime
+    notes: str | None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class LeadStatusUpdateRequest(BaseModel):
+    status: LeadStatus
+    notes: str | None = None
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class LeadFlowEventResponse(BaseModel):
+    id: int
+    session_id: str
+    client_id: str
+    lead_id: int | None
+    event_type: str
+    from_state: str
+    to_state: str
+    field_name: str | None
+    payload: dict
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class LeadListResponse(BaseModel):
+    items: list[LeadResponse] = Field(default_factory=list)
+    total: int
+    skip: int
+    limit: int
+
+
+class LeadFlowEventListResponse(BaseModel):
+    items: list[LeadFlowEventResponse] = Field(default_factory=list)
+    total: int
+    skip: int
+    limit: int

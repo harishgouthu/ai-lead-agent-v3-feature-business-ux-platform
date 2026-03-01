@@ -22,6 +22,7 @@ from app.db.models import Client, RoleEnum, User, RefreshToken
 from app.db.session import get_db
 from app.schemas.user import RefreshRequest, TokenPair, UserCreate, UserLogin, UserOut
 from datetime import datetime, timezone
+
 logger = structlog.get_logger(__name__)
 
 router = APIRouter()
@@ -32,17 +33,13 @@ def _ensure_utc(dt: datetime) -> datetime:
         return dt.replace(tzinfo=timezone.utc)
     return dt
 
-
-
 def _normalize_email(email: str) -> str:
     """Normalize user email for consistent identity lookups."""
     return email.strip().lower()
 
-
 def _slugify(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
     return slug or "tenant"
-
 
 async def _build_unique_slug(db: AsyncSession, company_name: str) -> str:
     base_slug = _slugify(company_name)
@@ -54,7 +51,6 @@ async def _build_unique_slug(db: AsyncSession, company_name: str) -> str:
         index += 1
         slug = f"{base_slug}-{index}"
     return slug
-
 
 @router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED)
 async def register(
@@ -283,13 +279,11 @@ def _hash_token(raw_token: str) -> str:
     """SHA-256 hash a raw token for safe DB storage."""
     return hashlib.sha256(raw_token.encode()).hexdigest()
 
-
 @router.post("/refresh", response_model=TokenPair)
 async def refresh(
     payload: RefreshRequest,
     db: AsyncSession = Depends(get_db),
 ) -> TokenPair:
-
     try:
         token_payload = decode_token(payload.refresh_token)
     except ValueError:
@@ -359,13 +353,11 @@ async def refresh(
         refresh_token=new_refresh,
     )
 
-
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(
     payload: RefreshRequest,
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-
     token_hash = _hash_token(payload.refresh_token)
     stored = (
         await db.execute(
@@ -384,14 +376,12 @@ async def logout(
 async def get_me(current_user: User = Depends(get_current_user)) -> UserOut:
     return UserOut.model_validate(current_user, from_attributes=True)
 
-
 @router.patch("/{user_id}/deactivate", status_code=status.HTTP_204_NO_CONTENT)
 async def deactivate_user(
     user_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Response:
-
     if current_user.role not in (RoleEnum.admin, RoleEnum.owner):
         raise HTTPException(status_code=403, detail="Not authorized.")
 

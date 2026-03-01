@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -106,6 +105,7 @@ def _build_prompt(
     )
 
 
+
 @router.post("/{client_id}/token", response_model=ChatTokenResponse)
 async def create_public_chat_token(
     client_id: str,
@@ -150,6 +150,7 @@ async def chat(
         message=payload.message,
         session_external_id=payload.session_external_id,
         channel=payload.channel,
+
 
     response: Response,
     db: AsyncSession = Depends(get_db),
@@ -421,6 +422,4 @@ async def chat(
         lead_fsm_state=fsm_state_after,
         retrieved_chunk_ids=retrieved_chunk_ids,
         retrieval_trace_id=retrieval_trace_id,
-
-
     )

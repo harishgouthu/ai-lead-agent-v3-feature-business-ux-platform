@@ -1,6 +1,9 @@
 
 from app.services.chat_orchestrator import process_chat_message
 
+from app.services.chat_orchestrator import process_chat_message
+
+
 from app.services.fsm import (
     FSMTransitionRequest,
     VALID_STATE_TRANSITIONS,
@@ -29,6 +32,8 @@ from app.services.retriever import (
 
 __all__ = [
 
+    "process_chat_message",
+
     "FSMTransitionRequest",
     "INTENT_FILTER_MAP",
     "RetrievalRequest",
@@ -49,6 +54,7 @@ __all__ = [
 
 
 
+
     "create_delivery",
 
 
@@ -64,5 +70,6 @@ __all__ = [
     "run_ingestion_job",
     "mask_pii",
     "retrieve_with_trace",
+
     "transition_fsm",
 ]

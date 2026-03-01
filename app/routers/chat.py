@@ -13,6 +13,9 @@ from app.db.session import get_db
 from app.schemas.chat import ChatRequest, ChatResponse, ChatTokenRequest, ChatTokenResponse
 from app.services.chat_orchestrator import process_chat_message
 
+router = APIRouter(prefix="/chat", tags=["chat"])
+
+
 import time
 from datetime import date
 from typing import Any
@@ -133,7 +136,6 @@ async def create_public_chat_token(
 async def chat(
     client_id: str,
     payload: ChatRequest,
-
     db: AsyncSession = Depends(get_db),
     client: Client = Depends(validate_client_api_key),
 ) -> ChatResponse:
@@ -148,7 +150,7 @@ async def chat(
         message=payload.message,
         session_external_id=payload.session_external_id,
         channel=payload.channel,
-=======
+
     response: Response,
     db: AsyncSession = Depends(get_db),
     client: Client = Depends(validate_client_api_key),
@@ -419,5 +421,6 @@ async def chat(
         lead_fsm_state=fsm_state_after,
         retrieved_chunk_ids=retrieved_chunk_ids,
         retrieval_trace_id=retrieval_trace_id,
+
 
     )

@@ -5,7 +5,6 @@ from pydantic import ValidationError
 from app.api.v1 import auth
 
 from app.core.security import verify_api_key
-
 from app.api.v1.auth import login, register
 from app.db.models import RoleEnum, User
 from app.schemas.user import UserCreate, UserLogin
@@ -124,9 +123,11 @@ async def test_owner_register_creates_viewer_user_without_company_name():
     created_user = db.added[0]
     assert tokens.client_api_key is None
 
+
     await register(payload=payload, db=db, current_user=owner_user)
 
     created_user = db.added[0]
+
 
     assert created_user.role == RoleEnum.viewer
     assert created_user.client_id == "tenant-1"

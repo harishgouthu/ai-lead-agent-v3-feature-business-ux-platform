@@ -64,9 +64,7 @@ async def register(
     Multi-tenant user creation.
 
     Admin:
-        - create admin (global)
         - create owner (creates new client automatically)
-        - create viewer (inside existing client)
 
     Owner:
         - create viewer inside own tenant only
@@ -85,24 +83,14 @@ async def register(
         )
 
     normalized_email = _normalize_email(payload.email)
-    effective_client_id: str | None = None
 
     if current_user.role == RoleEnum.owner:
-        if payload.role != RoleEnum.viewer:
-            raise HTTPException(
-                status_code=403,
-                detail={
-                    "code": "ROLE_NOT_ALLOWED",
-                    "message": "Owners can only create viewer users.",
-                },
-            )
-
-        if payload.client_id is not None:
+        if payload.company_name is not None:
             raise HTTPException(
                 status_code=400,
                 detail={
-                    "code": "CLIENT_ID_FORBIDDEN",
-                    "message": "Owners cannot specify client_id.",
+                    "code": "COMPANY_NAME_FORBIDDEN",
+                    "message": "company_name is not allowed when owner creates users.",
                 },
             )
 
@@ -115,89 +103,59 @@ async def register(
                 },
             )
 
+        target_role = RoleEnum.viewer
         effective_client_id = current_user.client_id
 
+        existing = (
+            await db.execute(
+                select(User).where(
+                    User.email == normalized_email,
+                    User.client_id == effective_client_id,
+                )
+            )
+        ).scalar_one_or_none()
+
     elif current_user.role == RoleEnum.admin:
-        if payload.role == RoleEnum.owner:
-            if payload.client_id is not None:
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        "code": "CLIENT_ID_FORBIDDEN",
-                        "message": "client_id must not be provided for owner.",
-                    },
-                )
-
-            if not payload.company_name:
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        "code": "COMPANY_NAME_REQUIRED",
-                        "message": "company_name required for owner creation.",
-                    },
-                )
-
-            new_client = Client(
-                name=payload.company_name,
-                slug=await _build_unique_slug(db, payload.company_name),
+        if not payload.company_name:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "COMPANY_NAME_REQUIRED",
+                    "message": "company_name required for owner creation.",
+                },
             )
 
-            db.add(new_client)
-            await db.flush()
+        target_role = RoleEnum.owner
 
-            effective_client_id = new_client.id
-
-        elif payload.role == RoleEnum.viewer:
-            if not payload.client_id:
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        "code": "CLIENT_REQUIRED",
-                        "message": "client_id required for viewer.",
-                        "field": "client_id",
-                    },
+        # owner identities should remain globally unique across tenants
+        existing = (
+            await db.execute(
+                select(User).where(
+                    User.email == normalized_email,
+                    User.role == RoleEnum.owner,
                 )
+            )
+        ).scalar_one_or_none()
 
-            client = (
-                await db.execute(
-                    select(Client).where(
-                        Client.id == payload.client_id,
-                        Client.is_active.is_(True),
-                    )
-                )
-            ).scalar_one_or_none()
+        if existing:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "OWNER_EMAIL_ALREADY_EXISTS",
+                    "message": "Owner email already exists.",
+                    "field": "email",
+                },
+            )
 
-            if not client:
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        "code": "INVALID_CLIENT",
-                        "message": "Client not found or inactive.",
-                    },
-                )
+        new_client = Client(
+            name=payload.company_name,
+            slug=await _build_unique_slug(db, payload.company_name),
+        )
 
-            effective_client_id = payload.client_id
+        db.add(new_client)
+        await db.flush()
 
-        elif payload.role == RoleEnum.admin:
-            if payload.client_id is not None:
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        "code": "ADMIN_GLOBAL_ONLY",
-                        "message": "Admins cannot belong to tenants.",
-                    },
-                )
-
-            effective_client_id = None
-
-    query = select(User).where(User.email == normalized_email)
-
-    if effective_client_id is None:
-        query = query.where(User.client_id.is_(None))
-    else:
-        query = query.where(User.client_id == effective_client_id)
-
-    existing = (await db.execute(query)).scalar_one_or_none()
+        effective_client_id = new_client.id
 
     if existing:
         raise HTTPException(
@@ -212,7 +170,7 @@ async def register(
     user = User(
         email=normalized_email,
         hashed_password=hash_password(payload.password),
-        role=payload.role,
+        role=target_role,
         client_id=effective_client_id,
         is_active=True,
     )
@@ -255,24 +213,41 @@ async def login(
 
     normalized_email = _normalize_email(payload.email)
 
-    query = (
-        select(User)
-        .where(User.email == normalized_email)
-    )
-
     if payload.client_slug:
-        # tenant user — join client and filter by slug
-        query = (
-            query
-            .join(Client, Client.id == User.client_id)
-            .where(Client.slug == payload.client_slug)
-            .where(Client.is_active.is_(True))
-        )
+        # tenant user login by tenant slug
+        user = (
+            await db.execute(
+                select(User)
+                .join(Client, Client.id == User.client_id)
+                .where(User.email == normalized_email)
+                .where(Client.slug == payload.client_slug)
+                .where(Client.is_active.is_(True))
+            )
+        ).scalar_one_or_none()
     else:
-        # global admin — no tenant
-        query = query.where(User.client_id.is_(None))
+        # admin/owner login without tenant slug
+        admin_or_owner_users = (
+            await db.execute(
+                select(User).where(
+                    User.email == normalized_email,
+                    User.role.in_([RoleEnum.admin, RoleEnum.owner]),
+                )
+            )
+        ).scalars().all()
 
-    user = (await db.execute(query)).scalar_one_or_none()
+        if len(admin_or_owner_users) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Multiple accounts found. Please contact support.",
+            )
+
+        user = admin_or_owner_users[0] if admin_or_owner_users else None
+
+        if user is None:
+            raise HTTPException(
+                status_code=400,
+                detail="client_slug is required for viewer login.",
+            )
 
     if user is None or not verify_password(payload.password, user.hashed_password):
         logger.warning("login_failed", email=normalized_email, slug=payload.client_slug)

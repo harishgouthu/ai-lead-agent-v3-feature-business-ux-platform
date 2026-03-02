@@ -147,7 +147,7 @@ async def update_client(
         ).scalar_one_or_none()
         if existing_client is not None:
 
-    _enforce_client_access(user, client)
+          _enforce_client_access(user, client)
 
     updates = payload.model_dump(exclude_unset=True)
     if "slug" in updates and updates["slug"] != client.slug:

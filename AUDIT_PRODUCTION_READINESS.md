@@ -1,6 +1,7 @@
 # Production Readiness Audit (API Coverage vs `app/db/models.py`)
 
-## Verdict
+## Verdictcls
+
 **Partially production-grade, but not fully production-ready yet.**
 
 The currently mounted API surface is stable and tested, but model-to-API coverage is incomplete for several operational entities (notably `DocumentChunk`, `ChatMessage`, `IntentDecisionLog`, and full lifecycle endpoints for `Client` and `RefreshToken`).

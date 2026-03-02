@@ -255,34 +255,16 @@ async def logout(
         await db.execute(select(RefreshToken).where(RefreshToken.token_hash == _hash_token(payload.refresh_token)))
     ).scalar_one_or_none()
 
-    # Check if the token exists and is valid
-    stored = (
-        await db.execute(select(RefreshToken).where(RefreshToken.token_hash == _hash_token(payload.refresh_token)))
-    ).scalar_one_or_none()
-
-
     if (
         stored is None
         or stored.user_id != current_user.id
         or stored.revoked
-
         or stored.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc)
     ):
         raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
 
     stored.revoked = True
     await db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-        or stored.expires_at.replace(tzinfo=timezone.utc) < datetime.utcnow()
-    ):
-        raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
-
-    # Mark the token as revoked
-    stored.revoked = True
-    await db.commit()
-
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)

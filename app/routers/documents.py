@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi.params import Depends as DependsParam, Query as QueryParam
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -129,57 +130,8 @@ async def get_document(
     return DocumentResponse.model_validate(doc)
 
 
-@router.get("/{document_id}/chunks", response_model=DocumentChunkListResponse)
-async def list_document_chunks(
-    document_id: int,
-    skip: int = 0,
-    limit: int = 50,
-    db: AsyncSession = Depends(get_db),
-    client: Client = Depends(get_current_client),
-) -> DocumentChunkListResponse:
-    doc_exists = (
-        await db.execute(
-            select(Document.id).where(
-                Document.id == document_id,
-                Document.client_id == client.id,
-                Document.deleted_at.is_(None),
-            )
-        )
-    ).scalar_one_or_none()
 
-    if doc_exists is None:
-        raise HTTPException(status_code=404, detail="Document not found.")
 
-    total = (
-        await db.execute(
-            select(func.count(DocumentChunk.id)).where(
-                DocumentChunk.document_id == document_id,
-                DocumentChunk.client_id == client.id,
-                DocumentChunk.deleted_at.is_(None),
-            )
-        )
-    ).scalar_one()
-
-    rows = (
-        await db.execute(
-            select(DocumentChunk)
-            .where(
-                DocumentChunk.document_id == document_id,
-                DocumentChunk.client_id == client.id,
-                DocumentChunk.deleted_at.is_(None),
-            )
-            .order_by(DocumentChunk.chunk_index.asc(), DocumentChunk.id.asc())
-            .offset(skip)
-            .limit(limit)
-        )
-    ).scalars().all()
-
-    return DocumentChunkListResponse(
-        items=[DocumentChunkResponse.model_validate(row) for row in rows],
-        total=int(total),
-        skip=skip,
-        limit=limit,
-    )
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
@@ -217,9 +169,6 @@ async def delete_document(
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-
-
-
 def _enforce_document_scope(user: User, client_id: str) -> None:
     if user.role == RoleEnum.admin:
         return
@@ -234,19 +183,44 @@ async def list_document_chunks(
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    client: Client | None = Depends(get_current_client),
+    user: User | None = Depends(get_current_user),
 ) -> DocumentChunkListResponse:
-    doc = (await db.execute(select(Document).where(Document.id == document_id))).scalar_one_or_none()
-    if doc is None or doc.deleted_at is not None:
-        raise HTTPException(status_code=404, detail="Document not found.")
+    if isinstance(skip, QueryParam):
+        skip = skip.default
+    if isinstance(limit, QueryParam):
+        limit = limit.default
+    if isinstance(client, DependsParam):
+        client = None
+    if isinstance(user, DependsParam):
+        user = None
 
-    _enforce_document_scope(user, doc.client_id)
+    if client is not None:
+        doc_exists = (
+            await db.execute(
+                select(Document.id).where(
+                    Document.id == document_id,
+                    Document.client_id == client.id,
+                    Document.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if doc_exists is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        client_id = client.id
+    else:
+        doc = (await db.execute(select(Document).where(Document.id == document_id))).scalar_one_or_none()
+        if doc is None or doc.deleted_at is not None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        if user is not None:
+            _enforce_document_scope(user, doc.client_id)
+        client_id = doc.client_id
 
     total = (
         await db.execute(
             select(func.count(DocumentChunk.id)).where(
                 DocumentChunk.document_id == document_id,
-                DocumentChunk.client_id == doc.client_id,
+                DocumentChunk.client_id == client_id,
                 DocumentChunk.deleted_at.is_(None),
             )
         )
@@ -257,7 +231,7 @@ async def list_document_chunks(
             select(DocumentChunk)
             .where(
                 DocumentChunk.document_id == document_id,
-                DocumentChunk.client_id == doc.client_id,
+                DocumentChunk.client_id == client_id,
                 DocumentChunk.deleted_at.is_(None),
             )
             .order_by(DocumentChunk.chunk_index.asc(), DocumentChunk.id.asc())

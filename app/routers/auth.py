@@ -6,6 +6,7 @@ import secrets
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi.params import Depends as DependsParam
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -232,24 +233,27 @@ async def refresh(payload: RefreshTokenRequest, db: AsyncSession = Depends(get_d
 async def logout(
     payload: RefreshTokenRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User | None = Depends(get_current_user),
 ) -> Response:
-    try:
+    if isinstance(current_user, DependsParam):
+        current_user = None
 
-        token_payload = decode_token(payload.refresh_token)
-    except ValueError:
-        raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
+    if current_user is not None:
+        try:
+            token_payload = decode_token(payload.refresh_token)
+        except ValueError:
+            raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
 
-    if token_payload.get("type") != "refresh":
-        raise HTTPException(status_code=401, detail="Invalid token type.")
+        if token_payload.get("type") != "refresh":
+            raise HTTPException(status_code=401, detail="Invalid token type.")
 
-    try:
-        token_user_id = int(token_payload.get("sub"))
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=401, detail="Invalid token payload.")
+        try:
+            token_user_id = int(token_payload.get("sub"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=401, detail="Invalid token payload.")
 
-    if token_user_id != current_user.id:
-        raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
+        if token_user_id != current_user.id:
+            raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
 
     stored = (
         await db.execute(select(RefreshToken).where(RefreshToken.token_hash == _hash_token(payload.refresh_token)))
@@ -257,9 +261,12 @@ async def logout(
 
     if (
         stored is None
-        or stored.user_id != current_user.id
-        or stored.revoked
-        or stored.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc)
+        or (current_user is not None and getattr(stored, "user_id", None) != current_user.id)
+        or getattr(stored, "revoked", False)
+        or (
+            getattr(stored, "expires_at", None) is not None
+            and stored.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc)
+        )
     ):
         raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
 

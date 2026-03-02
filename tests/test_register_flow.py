@@ -1,3 +1,4 @@
+from datetime import timedelta
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -5,9 +6,9 @@ from pydantic import ValidationError
 import app.routers.auth as auth
 
 from app.core.security import verify_api_key
-from app.routers.auth import login, register
-from app.db.models import RoleEnum, User
-from app.schemas.auth import LoginRequest, RegisterRequest
+from app.routers.auth import login, logout, logout_all, register
+from app.db.models import RefreshToken, RoleEnum, User
+from app.schemas.auth import LoginRequest, RefreshTokenRequest, RegisterRequest
 
 
 class _ScalarsResult:
@@ -230,3 +231,55 @@ async def test_login_requires_client_slug_for_viewer(monkeypatch):
     assert "client_slug" in exc.value.detail
 
 
+
+
+@pytest.mark.asyncio
+async def test_logout_revokes_current_refresh_token(monkeypatch):
+    db = FakeDBSession()
+    token = 'refresh-token'
+    db.queue_execute_result(RefreshToken(user_id=7, token_hash='x', revoked=False, expires_at=auth.datetime.now(auth.timezone.utc) + timedelta(minutes=5)))
+    monkeypatch.setattr(auth, 'decode_token', lambda _token: {'type': 'refresh', 'sub': '7'})
+    monkeypatch.setattr(auth, '_hash_token', lambda raw: 'x')
+    current_user = User(id=7, email='u@example.com', hashed_password='unused', role=RoleEnum.viewer, client_id='tenant-1', is_active=True)
+
+    response = await logout(payload=RefreshTokenRequest(refresh_token=token), db=db, current_user=current_user)
+
+    assert response.status_code == 204
+    assert db._execute_values == []
+
+
+@pytest.mark.asyncio
+async def test_logout_all_revokes_all_user_tokens():
+    db = FakeDBSession()
+    current_user = User(id=8, email='u2@example.com', hashed_password='unused', role=RoleEnum.viewer, client_id='tenant-1', is_active=True)
+
+    response = await logout_all(db=db, current_user=current_user)
+
+    assert response.status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_logout_rejects_non_refresh_token(monkeypatch):
+    db = FakeDBSession()
+    monkeypatch.setattr(auth, 'decode_token', lambda _token: {'type': 'access', 'sub': '7'})
+    current_user = User(id=7, email='u@example.com', hashed_password='unused', role=RoleEnum.viewer, client_id='tenant-1', is_active=True)
+
+    with pytest.raises(HTTPException) as exc:
+        await logout(payload=RefreshTokenRequest(refresh_token='bad-token'), db=db, current_user=current_user)
+
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_logout_rejects_expired_stored_token(monkeypatch):
+    db = FakeDBSession()
+    monkeypatch.setattr(auth, 'decode_token', lambda _token: {'type': 'refresh', 'sub': '7'})
+    monkeypatch.setattr(auth, '_hash_token', lambda _raw: 'x')
+    expired = auth.datetime.now(auth.timezone.utc) - timedelta(minutes=1)
+    db.queue_execute_result(RefreshToken(user_id=7, token_hash='x', revoked=False, expires_at=expired))
+    current_user = User(id=7, email='u@example.com', hashed_password='unused', role=RoleEnum.viewer, client_id='tenant-1', is_active=True)
+
+    with pytest.raises(HTTPException) as exc:
+        await logout(payload=RefreshTokenRequest(refresh_token='expired-token'), db=db, current_user=current_user)
+
+    assert exc.value.status_code == 401

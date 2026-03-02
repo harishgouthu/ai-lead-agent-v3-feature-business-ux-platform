@@ -117,6 +117,15 @@ def create_app() -> FastAPI:
             response.headers["X-Request-ID"] = request_id
             return response
 
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        return response
+
     @app.exception_handler(HTTPException)
     async def http_exception_handler(_: Request, exc: HTTPException):
         detail = exc.detail
@@ -138,6 +147,13 @@ def create_app() -> FastAPI:
 
     @app.get("/ready", tags=["Health"])
     async def readiness_check() -> dict[str, str]:
+        try:
+            async with sessionmanager.session() as session:
+                await session.execute(text("SELECT 1"))
+        except Exception as exc:
+            logger.error("readiness_db_check_failed", error=str(exc), exc_info=True)
+            raise HTTPException(status_code=503, detail={"code": "NOT_READY", "message": "Database not ready."})
+
         return {"status": "ready"}
 
     app.include_router(auth_router, prefix="/api/v1")

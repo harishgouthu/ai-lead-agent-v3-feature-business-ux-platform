@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_current_client
-from app.db.models import Client, Document, DocumentChunk, DocumentStatus, IngestionStatus, utcnow
+from app.core.dependencies import get_current_client, get_current_user
+from app.db.models import Client, Document, DocumentChunk, DocumentStatus, IngestionStatus, RoleEnum, User, utcnow
 from app.db.session import get_db
 from app.schemas.document import (
     DocumentChunkListResponse,
@@ -72,8 +72,8 @@ async def upload_document(
 
 @router.get("/", response_model=DocumentListResponse)
 async def list_documents(
-    skip: int = 0,
-    limit: int = 50,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
     client: Client = Depends(get_current_client),
 ) -> DocumentListResponse:
@@ -217,6 +217,61 @@ async def delete_document(
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+
+
+
+def _enforce_document_scope(user: User, client_id: str) -> None:
+    if user.role == RoleEnum.admin:
+        return
+    if user.role == RoleEnum.owner and user.client_id == client_id:
+        return
+    raise HTTPException(status_code=403, detail="Not authorized for this document")
+
+
+@router.get("/{document_id}/chunks", response_model=DocumentChunkListResponse)
+async def list_document_chunks(
+    document_id: int,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> DocumentChunkListResponse:
+    doc = (await db.execute(select(Document).where(Document.id == document_id))).scalar_one_or_none()
+    if doc is None or doc.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    _enforce_document_scope(user, doc.client_id)
+
+    total = (
+        await db.execute(
+            select(func.count(DocumentChunk.id)).where(
+                DocumentChunk.document_id == document_id,
+                DocumentChunk.client_id == doc.client_id,
+                DocumentChunk.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one()
+
+    rows = (
+        await db.execute(
+            select(DocumentChunk)
+            .where(
+                DocumentChunk.document_id == document_id,
+                DocumentChunk.client_id == doc.client_id,
+                DocumentChunk.deleted_at.is_(None),
+            )
+            .order_by(DocumentChunk.chunk_index.asc(), DocumentChunk.id.asc())
+            .offset(skip)
+            .limit(limit)
+        )
+    ).scalars().all()
+
+    return DocumentChunkListResponse(
+        items=[DocumentChunkResponse.model_validate(row) for row in rows],
+        total=int(total),
+        skip=skip,
+        limit=limit,
+    )
 
 @router.get("/{document_id}/ingest/status", response_model=IngestionJobResponse)
 async def get_ingestion_status(

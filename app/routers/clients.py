@@ -21,12 +21,23 @@ def _enforce_admin(user: User) -> None:
         raise HTTPException(status_code=403, detail="Admin only")
 
 
+
+def _enforce_admin_or_owner(user: User) -> None:
+    if user.role not in (RoleEnum.admin, RoleEnum.owner):
+        raise HTTPException(status_code=403, detail="Admin or owner only")
+
+
+def _enforce_client_scope(user: User, client_id: str) -> None:
+    _enforce_admin_or_owner(user)
+    if user.role == RoleEnum.owner and user.client_id != client_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this client")
 def _enforce_client_access(user: User, client: Client) -> None:
     if user.role == RoleEnum.admin:
         return
     if user.role == RoleEnum.owner and user.client_id == client.id:
         return
     raise HTTPException(status_code=403, detail="Not authorized for this client")
+
 
 
 @router.post("", response_model=dict)
@@ -107,7 +118,11 @@ async def get_client(
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
 
+
+    _enforce_client_scope(user, client.id)
+
     _enforce_client_access(user, client)
+
     return ClientResponse.model_validate(client)
 
 
@@ -122,6 +137,16 @@ async def update_client(
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
 
+
+    _enforce_client_scope(user, client.id)
+
+    updates = payload.model_dump(exclude_unset=True)
+    if "slug" in updates and updates["slug"] != client.slug:
+        existing_client = (
+            await db.execute(select(Client.id).where(Client.slug == updates["slug"], Client.id != client.id))
+        ).scalar_one_or_none()
+        if existing_client is not None:
+
     _enforce_client_access(user, client)
 
     updates = payload.model_dump(exclude_unset=True)
@@ -130,6 +155,7 @@ async def update_client(
             await db.execute(select(Client.id).where(Client.slug == updates["slug"], Client.id != client_id))
         ).scalar_one_or_none()
         if existing is not None:
+
             raise HTTPException(status_code=409, detail="Client slug already exists")
 
     for key, value in updates.items():
@@ -155,7 +181,10 @@ async def delete_client(
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
 
+    _enforce_client_scope(user, client.id)
+
     _enforce_client_access(user, client)
+
     client.is_active = False
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

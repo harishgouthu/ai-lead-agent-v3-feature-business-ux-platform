@@ -5,9 +5,9 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
-from app.routers.clients import create_client, list_clients
+from app.routers.clients import create_client, delete_client, get_client, list_clients, update_client
 from app.db.models import RoleEnum
-from app.schemas.client import ClientCreate
+from app.schemas.client import ClientCreate, ClientUpdate
 
 
 class _ScalarResult:
@@ -114,3 +114,77 @@ async def test_list_clients_returns_serialized_clients_for_admin():
     assert out.total == 1
     assert len(out.items) == 1
     assert out.items[0].slug == 'demo-clinic'
+
+
+@pytest.mark.asyncio
+async def test_get_client_owner_can_access_own_client():
+    client = SimpleNamespace(
+        id='c-1',
+        name='Demo Clinic',
+        slug='demo-clinic',
+        system_prompt='',
+        bot_tone='professional',
+        language='en',
+        fallback_message='Our team will contact you soon.',
+        lead_capture_mode='intent',
+        required_lead_fields=[],
+        working_hours={},
+        notification_config={},
+        allowed_origins=[],
+        is_active=True,
+        created_at='2024-01-01T00:00:00',
+        updated_at='2024-01-01T00:00:00',
+    )
+    db = SimpleNamespace(execute=AsyncMock(return_value=_ScalarResult(client)))
+    user = SimpleNamespace(role=RoleEnum.owner, client_id='c-1')
+
+    out = await get_client(client_id='c-1', db=db, user=user)
+
+    assert out.id == 'c-1'
+
+
+@pytest.mark.asyncio
+async def test_get_client_denies_owner_for_other_client():
+    client = SimpleNamespace(id='c-2')
+    db = SimpleNamespace(execute=AsyncMock(return_value=_ScalarResult(client)))
+    user = SimpleNamespace(role=RoleEnum.owner, client_id='c-1')
+
+    with pytest.raises(HTTPException) as exc:
+        await get_client(client_id='c-2', db=db, user=user)
+
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_update_client_rejects_duplicate_slug():
+    client = SimpleNamespace(id='c-1', slug='old')
+    db = SimpleNamespace(
+        execute=AsyncMock(side_effect=[_ScalarResult(client), _ScalarResult('c-2')]),
+        commit=AsyncMock(),
+        rollback=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    user = SimpleNamespace(role=RoleEnum.admin)
+
+    with pytest.raises(HTTPException) as exc:
+        await update_client(
+            client_id='c-1',
+            payload=ClientUpdate(slug='new-slug'),
+            db=db,
+            user=user,
+        )
+
+    assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_delete_client_soft_deactivates_client():
+    client = SimpleNamespace(id='c-1', is_active=True)
+    db = SimpleNamespace(execute=AsyncMock(return_value=_ScalarResult(client)), commit=AsyncMock())
+    user = SimpleNamespace(role=RoleEnum.admin)
+
+    response = await delete_client(client_id='c-1', db=db, user=user)
+
+    assert response.status_code == 204
+    assert client.is_active is False
+    db.commit.assert_awaited_once()

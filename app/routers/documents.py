@@ -129,6 +129,59 @@ async def get_document(
     return DocumentResponse.model_validate(doc)
 
 
+@router.get("/{document_id}/chunks", response_model=DocumentChunkListResponse)
+async def list_document_chunks(
+    document_id: int,
+    skip: int = 0,
+    limit: int = 50,
+    db: AsyncSession = Depends(get_db),
+    client: Client = Depends(get_current_client),
+) -> DocumentChunkListResponse:
+    doc_exists = (
+        await db.execute(
+            select(Document.id).where(
+                Document.id == document_id,
+                Document.client_id == client.id,
+                Document.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+
+    if doc_exists is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    total = (
+        await db.execute(
+            select(func.count(DocumentChunk.id)).where(
+                DocumentChunk.document_id == document_id,
+                DocumentChunk.client_id == client.id,
+                DocumentChunk.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one()
+
+    rows = (
+        await db.execute(
+            select(DocumentChunk)
+            .where(
+                DocumentChunk.document_id == document_id,
+                DocumentChunk.client_id == client.id,
+                DocumentChunk.deleted_at.is_(None),
+            )
+            .order_by(DocumentChunk.chunk_index.asc(), DocumentChunk.id.asc())
+            .offset(skip)
+            .limit(limit)
+        )
+    ).scalars().all()
+
+    return DocumentChunkListResponse(
+        items=[DocumentChunkResponse.model_validate(row) for row in rows],
+        total=int(total),
+        skip=skip,
+        limit=limit,
+    )
+
+
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
 async def delete_document(
     document_id: int,

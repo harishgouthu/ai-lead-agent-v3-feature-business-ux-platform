@@ -235,6 +235,7 @@ async def logout(
     current_user: User = Depends(get_current_user),
 ) -> Response:
     try:
+        # Decode the token and validate its payload
         token_payload = decode_token(payload.refresh_token)
     except ValueError:
         raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
@@ -250,21 +251,24 @@ async def logout(
     if token_user_id != current_user.id:
         raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
 
+    # Check if the token exists and is valid
     stored = (
         await db.execute(select(RefreshToken).where(RefreshToken.token_hash == _hash_token(payload.refresh_token)))
     ).scalar_one_or_none()
+
     if (
         stored is None
         or stored.user_id != current_user.id
         or stored.revoked
-        or stored.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc)
+        or stored.expires_at.replace(tzinfo=timezone.utc) < datetime.utcnow()
     ):
         raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
 
+    # Mark the token as revoked
     stored.revoked = True
     await db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
 async def logout_all(

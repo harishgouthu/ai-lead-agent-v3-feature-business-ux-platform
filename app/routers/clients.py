@@ -129,7 +129,6 @@ async def get_client(
 
     return ClientResponse.model_validate(client)
 
-
 @router.patch("/{client_id}", response_model=ClientResponse)
 async def update_client(
     client_id: str,
@@ -141,7 +140,6 @@ async def update_client(
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
 
-
     _enforce_client_scope(user, client.id)
 
     updates = payload.model_dump(exclude_unset=True)
@@ -150,22 +148,9 @@ async def update_client(
             await db.execute(select(Client.id).where(Client.slug == updates["slug"], Client.id != client.id))
         ).scalar_one_or_none()
         if existing_client is not None:
-
-<<<<<<< HEAD
-          _enforce_client_access(user, client)
-=======
+            raise HTTPException(status_code=409, detail="Client slug already exists")
 
     _enforce_client_access(user, client)
->>>>>>> 25faabe09caa0f07617e6696fd7eadc80f5bfc05
-
-    updates = payload.model_dump(exclude_unset=True)
-    if "slug" in updates and updates["slug"] != client.slug:
-        existing = (
-            await db.execute(select(Client.id).where(Client.slug == updates["slug"], Client.id != client_id))
-        ).scalar_one_or_none()
-        if existing is not None:
-
-            raise HTTPException(status_code=409, detail="Client slug already exists")
 
     for key, value in updates.items():
         setattr(client, key, value)
@@ -178,7 +163,6 @@ async def update_client(
 
     await db.refresh(client)
     return ClientResponse.model_validate(client)
-
 
 @router.delete("/{client_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
 async def delete_client(

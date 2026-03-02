@@ -153,7 +153,6 @@ async def list_session_lead_flow(
     )
 
 
-
 @router.get("/{session_id}/messages", response_model=ChatMessageListResponse)
 async def list_session_messages(
     session_id: str,
@@ -208,7 +207,13 @@ async def list_session_intent_decisions(
         await db.execute(select(ChatSession).where(ChatSession.id == session_id))
     ).scalar_one_or_none()
 
+
+    session = (
+        await db.execute(select(ChatSession).where(ChatSession.id == session_id))
+    ).scalar_one_or_none()
+
     session = (await db.execute(select(ChatSession).where(ChatSession.id == session_id))).scalar_one_or_none()
+
 
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")

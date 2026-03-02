@@ -2,6 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from pydantic import Field
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -50,24 +51,30 @@ class Settings(BaseSettings):
     data_dir: Path = Field(default=Path('./data'))
     max_index_cache: int = Field(default=50)
 
-    FAISS_INDEX_PATH: str = Field(default="./data/vector_store")
-    UPLOAD_DIR: str = Field(default="./data/documents")
-
-    JWT_SECRET_KEY: str = Field(default="change-me-in-production")
-    JWT_ALGORITHM: str = Field(default="HS256")
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30)
-    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7)
-    CHAT_TOKEN_EXPIRE_MINUTES: int = Field(default=60)
-
-    LLM_MODEL: str = Field(default="gpt-4o-mini")
-    EMBEDDING_MODEL: str = Field(default="text-embedding-ada-002")
-
-    WHATSAPP_APP_SECRET: str = Field(default="")
-    WHATSAPP_VERIFY_TOKEN: str = Field(default="")
-    WHATSAPP_ACCESS_TOKEN: str = Field(default="")
-    WHATSAPP_PHONE_NUMBER_ID: str = Field(default="")
+    faiss_index_path: str = Field(default="./data/vector_store", alias="FAISS_INDEX_PATH")
+    upload_dir: str = Field(default="./data/documents", alias="UPLOAD_DIR")
 
     SESSION_TIMEOUT_HOURS: int = Field(default=24)
+
+    @model_validator(mode='after')
+    def validate_production_security(self) -> 'Settings':
+        self.environment = self.environment.lower()
+        if self.environment != 'production':
+            return self
+
+        weak_secrets = {
+            'change-this-to-long-random-string',
+            'change-me',
+            'change-me-in-production',
+            'secret',
+        }
+        if len(self.secret_key) < 32 or self.secret_key.lower() in weak_secrets:
+            raise ValueError('SECRET_KEY must be a strong random value in production (>=32 chars).')
+
+        if self.admin_password.lower() in {'change-me', 'password', 'admin'}:
+            raise ValueError('ADMIN_PASSWORD must not use a default value in production.')
+
+        return self
 
 
 @lru_cache

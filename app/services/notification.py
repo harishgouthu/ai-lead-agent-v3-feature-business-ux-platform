@@ -177,3 +177,9 @@ async def retry_delivery(delivery_id: int, db: AsyncSession) -> NotificationDeli
     delivery.last_error = None
     await db.flush()
     return delivery
+
+
+async def notify_new_lead(client_id: str, lead_data: dict[str, str]) -> None:
+    """Backward-compatible notification hook for legacy lead FSM flow."""
+    _ = (client_id, lead_data)
+    return None

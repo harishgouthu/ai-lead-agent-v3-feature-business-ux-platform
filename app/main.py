@@ -10,7 +10,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
 
-from app.api.v1 import health
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.models import Client
@@ -19,6 +18,7 @@ from app.routers import (
     analytics_router,
     auth_router,
     chat_router,
+    clients_router,
     documents_router,
     leads_router,
     notifications_router,
@@ -132,9 +132,17 @@ def create_app() -> FastAPI:
         logger.error("unhandled_exception", path=request.url.path, method=request.method, error=str(exc), exc_info=True)
         return JSONResponse(status_code=500, content=_error_payload("Internal server error", "INTERNAL_SERVER_ERROR"))
 
-    app.include_router(health.router)
+    @app.get("/health", tags=["Health"])
+    async def health_check() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/ready", tags=["Health"])
+    async def readiness_check() -> dict[str, str]:
+        return {"status": "ready"}
+
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(chat_router, prefix="/api/v1")
+    app.include_router(clients_router, prefix="/api/v1/clients", tags=["Clients"])
     app.include_router(documents_router, prefix="/api/v1")
     app.include_router(leads_router, prefix="/api/v1")
     app.include_router(analytics_router, prefix="/api/v1")

@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.prompts import LEAD_COMPLETE_MESSAGE
 from app.db.models import ChannelEnum, ChatSession, Lead
-from app.services.notifications import notify_new_lead
+from app.services.notification import notify_new_lead
 
 VALID_STATES = ["IDLE", "COLLECTING_NAME", "COLLECTING_PHONE", "COLLECTING_REQUIREMENT", "COMPLETE"]
 

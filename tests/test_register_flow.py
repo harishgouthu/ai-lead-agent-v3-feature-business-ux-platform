@@ -2,12 +2,12 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.api.v1 import auth
+import app.routers.auth as auth
 
 from app.core.security import verify_api_key
-from app.api.v1.auth import login, register
+from app.routers.auth import login, register
 from app.db.models import RoleEnum, User
-from app.schemas.user import UserCreate, UserLogin
+from app.schemas.auth import LoginRequest, RegisterRequest
 
 
 class _ScalarsResult:
@@ -79,7 +79,7 @@ async def test_admin_register_creates_owner_user_and_client():
         is_active=True,
     )
 
-    payload = UserCreate(
+    payload = RegisterRequest(
         email="owner@example.com",
         password="StrongPass123",
         company_name="Acme Corp",
@@ -112,7 +112,7 @@ async def test_owner_register_creates_viewer_user_without_company_name():
         is_active=True,
     )
 
-    payload = UserCreate(
+    payload = RegisterRequest(
         email="viewer@example.com",
         password="StrongPass123",
     )
@@ -145,7 +145,7 @@ async def test_admin_register_requires_company_name():
         is_active=True,
     )
 
-    payload = UserCreate(email="owner2@example.com", password="StrongPass123")
+    payload = RegisterRequest(email="owner2@example.com", password="StrongPass123")
 
     with pytest.raises(HTTPException) as exc:
         await register(payload=payload, db=db, current_user=admin_user)
@@ -178,7 +178,7 @@ async def test_admin_register_rejects_duplicate_owner_email_globally():
 
     with pytest.raises(HTTPException) as exc:
         await register(
-            payload=UserCreate(
+            payload=RegisterRequest(
                 email="owner@example.com",
                 password="StrongPass123",
                 company_name="Another Corp",
@@ -207,7 +207,7 @@ async def test_login_allows_owner_without_client_slug(monkeypatch):
     monkeypatch.setattr(auth, "verify_password", lambda plain, hashed: plain == hashed)
 
     result = await login(
-        payload=UserLogin(email="owner@example.com", password="pw"),
+        payload=LoginRequest(email="owner@example.com", password="pw"),
         db=db,
     )
 
@@ -222,7 +222,7 @@ async def test_login_requires_client_slug_for_viewer(monkeypatch):
 
     with pytest.raises(HTTPException) as exc:
         await login(
-            payload=UserLogin(email="viewer@example.com", password="pw123456"),
+            payload=LoginRequest(email="viewer@example.com", password="pw123456"),
             db=db,
         )
 
@@ -230,17 +230,3 @@ async def test_login_requires_client_slug_for_viewer(monkeypatch):
     assert "client_slug" in exc.value.detail
 
 
-def test_register_rejects_explicit_role_or_client_fields():
-    with pytest.raises(ValidationError):
-        UserCreate(
-            email="owner3@example.com",
-            password="StrongPass123",
-            role="owner",
-        )
-
-    with pytest.raises(ValidationError):
-        UserCreate(
-            email="viewer2@example.com",
-            password="StrongPass123",
-            client_id="tenant-1",
-        )

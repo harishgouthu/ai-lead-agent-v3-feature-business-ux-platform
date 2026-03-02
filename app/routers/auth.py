@@ -226,6 +226,59 @@ async def refresh(payload: RefreshTokenRequest, db: AsyncSession = Depends(get_d
     return new_pair
 
 
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(
+    payload: RefreshTokenRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    try:
+        token_payload = decode_token(payload.refresh_token)
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
+
+    if token_payload.get("type") != "refresh":
+        raise HTTPException(status_code=401, detail="Invalid token type.")
+
+    try:
+        token_user_id = int(token_payload.get("sub"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid token payload.")
+
+    if token_user_id != current_user.id:
+        raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
+
+    stored = (
+        await db.execute(select(RefreshToken).where(RefreshToken.token_hash == _hash_token(payload.refresh_token)))
+    ).scalar_one_or_none()
+    if (
+        stored is None
+        or stored.user_id != current_user.id
+        or stored.revoked
+        or stored.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc)
+    ):
+        raise HTTPException(status_code=401, detail="Refresh token invalid or revoked.")
+
+    stored.revoked = True
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
+async def logout_all(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == current_user.id, RefreshToken.revoked.is_(False))
+        .values(revoked=True)
+    )
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
 @router.get("/me", response_model=MeWithClientResponse)
 async def get_me(
     db: AsyncSession = Depends(get_db),

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,7 +11,7 @@ from app.core.dependencies import get_current_user
 from app.core.security import hash_api_key
 from app.db.models import Client, RoleEnum, User
 from app.db.session import get_db
-from app.schemas.client import ClientCreate, ClientListResponse, ClientResponse
+from app.schemas.client import ClientCreate, ClientListResponse, ClientResponse, ClientUpdate
 
 router = APIRouter()
 
@@ -19,6 +19,17 @@ router = APIRouter()
 def _enforce_admin(user: User) -> None:
     if user.role != RoleEnum.admin:
         raise HTTPException(status_code=403, detail="Admin only")
+
+
+def _enforce_admin_or_owner(user: User) -> None:
+    if user.role not in (RoleEnum.admin, RoleEnum.owner):
+        raise HTTPException(status_code=403, detail="Admin or owner only")
+
+
+def _enforce_client_scope(user: User, client_id: str) -> None:
+    _enforce_admin_or_owner(user)
+    if user.role == RoleEnum.owner and user.client_id != client_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this client")
 
 
 @router.post("", response_model=dict)
@@ -87,3 +98,67 @@ async def list_clients(
         skip=skip,
         limit=limit,
     )
+
+
+@router.get("/{client_id}", response_model=ClientResponse)
+async def get_client(
+    client_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ClientResponse:
+    client = (await db.execute(select(Client).where(Client.id == client_id))).scalar_one_or_none()
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    _enforce_client_scope(user, client.id)
+    return ClientResponse.model_validate(client)
+
+
+@router.patch("/{client_id}", response_model=ClientResponse)
+async def update_client(
+    client_id: str,
+    payload: ClientUpdate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ClientResponse:
+    client = (await db.execute(select(Client).where(Client.id == client_id))).scalar_one_or_none()
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    _enforce_client_scope(user, client.id)
+
+    updates = payload.model_dump(exclude_unset=True)
+    if "slug" in updates and updates["slug"] != client.slug:
+        existing_client = (
+            await db.execute(select(Client.id).where(Client.slug == updates["slug"], Client.id != client.id))
+        ).scalar_one_or_none()
+        if existing_client is not None:
+            raise HTTPException(status_code=409, detail="Client slug already exists")
+
+    for key, value in updates.items():
+        setattr(client, key, value)
+
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Client slug already exists") from None
+
+    await db.refresh(client)
+    return ClientResponse.model_validate(client)
+
+
+@router.delete("/{client_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def delete_client(
+    client_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    client = (await db.execute(select(Client).where(Client.id == client_id))).scalar_one_or_none()
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    _enforce_client_scope(user, client.id)
+    client.is_active = False
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

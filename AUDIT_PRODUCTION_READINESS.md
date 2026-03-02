@@ -1,58 +1,58 @@
-# Production Readiness Audit (API/Schema/Model Sync)
+# Production Readiness Audit (API Coverage vs `app/db/models.py`)
 
 ## Verdict
-**Not fully production-grade yet.**
+**Partially production-grade, but not fully production-ready yet.**
 
-The active runtime path (`app/main.py` + `app/routers/*`) is in relatively good shape and passes tests, but the repository contains a parallel, stale API layer (`app/api/v1/*`) that is not schema-synchronized and is currently not import-clean.
+The currently mounted API surface is stable and tested, but model-to-API coverage is incomplete for several operational entities (notably `DocumentChunk`, `ChatMessage`, `IntentDecisionLog`, and full lifecycle endpoints for `Client` and `RefreshToken`).
 
-## What was checked
-- Runtime entrypoint and mounted routers.
-- SQLAlchemy models and Alembic migration coverage.
-- Pydantic schemas against API handlers.
-- Full test suite execution.
-- Import sweep across all `app.*` modules.
+## Scope checked
+- Model inventory from `app/db/models.py`.
+- Mounted routers from `app/main.py`.
+- Route handlers in `app/routers/*.py`.
+- Existing automated tests.
 
-## Key findings
+## Model → API coverage matrix
 
-### 1) Duplicate API surfaces are out of sync
-- `app/main.py` mounts `app/routers/*` (plus health), not most of `app/api/v1/*`.
-- `app/api/v1/documents.py` imports `DocumentOut`, which does not exist in `app/schemas/document.py`.
-- `app/api/v1/leads.py` imports `LeadOut`, which does not exist in `app/schemas/lead.py`.
+### Fully or reasonably exposed
+- `User` → registration/login/me/deactivate via auth routes.
+- `Client` → create/list available.
+- `Document` → upload/list/get/delete + ingestion status/retry.
+- `IngestionJob` → status/retry via document ingestion routes.
+- `Lead` → list/status update/export.
+- `LeadFlowEvent` → lead flow and session flow endpoints.
+- `RetrievalTrace` → session traces endpoint.
+- `NotificationDelivery` → list and retry endpoints.
+- `Analytics` → analytics listing and intent breakdown.
 
-**Risk:** Two divergent API implementations increase drift and maintenance risk; one path is stale/broken.
+### Partially exposed / operational gaps
+- `Client`: no get-by-id, update, deactivate/delete endpoint.
+- `RefreshToken`: no logout/revoke endpoint and no token/session management API.
+- `ChatSession`: no list/get endpoint for support tooling (only trace/lead-flow by known session id).
 
-### 2) Schema/model sync is strong on active routers, weak in stale API files
-- Active router layer (`app/routers`) uses current schema names (`DocumentResponse`, `DocumentListResponse`, `LeadResponse`, etc.).
-- Stale API layer uses removed schema names (`DocumentOut`, `LeadOut`).
+### Not exposed directly (may be intentional, but limits operability)
+- `DocumentChunk`: no admin/debug retrieval endpoint.
+- `ChatMessage`: no transcript endpoint for operators or audits.
+- `IntentDecisionLog`: no endpoint to review classifier outcomes.
 
-**Risk:** Refactors can silently break depending on which module gets imported or reused.
+## Production-grade assessment
 
-### 3) Migrations appear aligned with expanded model set (baseline)
-- Current migration includes extended tables and enums (e.g., `document_chunks`, `ingestion_jobs`, `lead_flow_events`, observability tables).
-- No immediate model-vs-migration break observed during tests.
+### Strengths
+- Active routes are consistently mounted in one place (`app/main.py`).
+- Good baseline quality signal from tests passing (`32 passed`).
+- Core domains (auth/chat/documents/leads/analytics/notifications) are represented.
 
-**Risk:** Only one migration exists; future schema evolution without additive migrations can regress production deploy safety.
+### Risks that block a “fully production-grade” call
+1. **Operational visibility gaps**: no API for chat transcripts (`ChatMessage`) and intent logs (`IntentDecisionLog`) weakens debugging and compliance workflows.
+2. **Tenant/admin lifecycle incompleteness**: `Client` management lacks update/deactivate/get-by-id paths.
+3. **Token lifecycle incompleteness**: `RefreshToken` exists in schema but no explicit revoke/logout endpoint.
+4. **Knowledge base observability gap**: `DocumentChunk` cannot be inspected via API for quality checks.
 
-### 4) Test health is good for active behavior
-- `PYTHONPATH=. pytest -q` passed (`33 passed`).
+## Recommended required APIs (priority)
+1. `POST /api/v1/auth/logout` (revoke current refresh token) and optional `POST /api/v1/auth/logout-all`.
+2. `GET /api/v1/clients/{client_id}`, `PATCH /api/v1/clients/{client_id}`, and deactivation endpoint.
+3. `GET /api/v1/sessions/{session_id}/messages` (or `GET /api/v1/chats/{session_id}/messages`) for `ChatMessage` visibility.
+4. `GET /api/v1/sessions/{session_id}/intent-decisions` (or client-scoped query endpoint) for `IntentDecisionLog`.
+5. `GET /api/v1/documents/{document_id}/chunks` (admin/auth-scoped) for `DocumentChunk` inspection.
 
-**Risk:** Passing tests do not cover stale `app/api/v1/*` import integrity by default.
-
-### 5) Module import sweep revealed concrete breakage
-- Import sweep over `app.*` fails for:
-  - `app.api.v1.documents` (`DocumentOut` missing)
-  - `app.api.v1.leads` (`LeadOut` missing)
-- Worker module imports also failed in this environment due Redis DSN configuration, not necessarily code defects.
-
-## Production-grade gap assessment
-- **APIs/Schemas/Models fully synced?** **No (repo-wide).**
-- **Deployable active path?** **Mostly yes** (given tests pass), but repository hygiene is below production standard due to stale, broken modules.
-
-## Recommended remediation (priority order)
-1. **Choose one API surface** and deprecate/remove the other:
-   - Prefer keeping `app/routers/*` + `app/main.py` wiring.
-   - Remove or fully update `app/api/v1/*` to current schemas.
-2. Add a CI gate that imports all `app.*` modules (or remove dead modules).
-3. Add OpenAPI/schema snapshot tests for active routes.
-4. Add migration-drift check in CI (`alembic revision --autogenerate --sql` diff policy).
-5. Keep env validation strict for worker DSN configuration at startup.
+## Checks run
+- `PYTHONPATH=. pytest -q` → **passed** (`32 passed`).

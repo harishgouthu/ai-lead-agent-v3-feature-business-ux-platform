@@ -1,0 +1,129 @@
+# Project Audit (Current State) — AI Lead Agent
+
+## Executive answer
+Yes, there are **duplicate API implementations** in this repository:
+- `app/routers/*` (currently mounted by `app/main.py` and therefore active runtime API)
+- `app/api/v1/*` (parallel/stale API surface; partially broken and not mounted by main app)
+
+So the system is **not fully synchronized repo-wide** today.
+
+---
+
+## 1) Duplicate APIs found (full map)
+
+### Active runtime API surface (mounted)
+`app/main.py` mounts:
+- `auth_router` from `app/routers/auth.py`
+- `chat_router` from `app/routers/chat.py`
+- `documents_router` from `app/routers/documents.py`
+- `leads_router` from `app/routers/leads.py`
+- `analytics_router` from `app/routers/analytics.py`
+- `notifications_router` from `app/routers/notifications.py`
+- `sessions_router` from `app/routers/sessions.py`
+- `webhooks_router` from `app/routers/webhooks.py`
+- plus health router from `app/api/v1/health.py`
+
+### Parallel API surface (duplicate/stale)
+`app/api/v1/*` also defines overlapping endpoints for:
+- auth
+- chat
+- documents
+- leads
+- analytics
+- webhooks
+
+And `app/api/v1/clients.py` exists without equivalent mounted runtime router.
+
+---
+
+## 2) Exact duplicate endpoint groups
+
+### Auth (duplicate)
+- `app/routers/auth.py`: login, register, refresh, me, deactivate
+- `app/api/v1/auth.py`: login, register, refresh, logout, me, deactivate
+
+### Chat (duplicate)
+- `app/routers/chat.py`: `/chat/{client_id}/token`, `/chat/{client_id}`
+- `app/api/v1/chat.py`: same functional endpoints
+
+### Documents (duplicate)
+- `app/routers/documents.py`: upload/list/get/delete/ingest status/retry
+- `app/api/v1/documents.py`: upload/list/get/delete (reduced version and stale schema refs)
+
+### Leads (duplicate)
+- `app/routers/leads.py`: list, update status, export, lead flow timeline
+- `app/api/v1/leads.py`: list, update status, export (older shape)
+
+### Analytics (duplicate)
+- `app/routers/analytics.py`: analytics + intent breakdown
+- `app/api/v1/analytics.py`: analytics endpoint
+
+### Webhooks (duplicate)
+- `app/routers/webhooks.py`: WhatsApp verify + webhook intake
+- `app/api/v1/webhooks.py`: same category endpoints
+
+### Health (single shared)
+- `app/api/v1/health.py` is used by `app/main.py`.
+
+---
+
+## 3) Broken synchronization evidence
+
+In stale `app/api/v1` modules:
+- `app/api/v1/documents.py` imports `DocumentOut` (not present in current `app/schemas/document.py`).
+- `app/api/v1/leads.py` imports `LeadOut` (not present in current `app/schemas/lead.py`).
+
+This proves API/schema drift exists in the repo.
+
+---
+
+## 4) Current real-world architecture (as running now)
+
+## Request path
+1. FastAPI app starts from `app/main.py`.
+2. Includes routers from `app/routers/*` under `/api/v1`.
+3. Uses dependencies for auth/tenant scoping and DB sessions.
+4. Persists domain entities in SQLAlchemy models (`app/db/models.py`).
+5. RAG and orchestration handled by `app/rag/*` + `app/agents/*` + `app/services/*`.
+
+## Core layers
+- **Entry/app wiring:** `app/main.py`
+- **API layer (active):** `app/routers/*`
+- **Legacy API layer (stale):** `app/api/v1/*`
+- **Schemas:** `app/schemas/*`
+- **DB models:** `app/db/models.py`
+- **Migrations:** `alembic/versions/*`
+- **RAG:** `app/rag/*`
+- **LLM/notification/document services:** `app/services/*`
+- **Workers:** `app/workers/*`
+- **Tests:** `tests/*`
+
+## Data stores
+- SQL DB via SQLAlchemy/Alembic (SQLite dev, PostgreSQL prod by config)
+- FAISS per-tenant vector store under `data/vector_store/*`
+- Local document storage under `data/documents/*`
+- Redis expected for rate limiting / worker queue paths
+
+---
+
+## 5) What is useful in real-world architecture (recommended target)
+
+For production clarity and maintainability:
+1. Keep **one** API surface only (`app/routers/*` as canonical).
+2. Remove or archive stale duplicates under `app/api/v1/*` (except health if intentionally shared).
+3. Enforce CI checks:
+   - import all `app.*` modules
+   - schema contract tests for all mounted routes
+   - migration drift check
+4. Keep service-layer business logic (already mostly followed in active routes).
+5. Ensure tenant-isolation checks remain mandatory in dependencies and query filters.
+
+---
+
+## 6) Current status summary for reporting
+- Duplicate APIs exist: **Yes**
+- Active mounted API: **`app/routers/*`**
+- Stale duplicate API: **`app/api/v1/*`**
+- API/schema/model fully in sync repo-wide: **No**
+- Active runtime path quality: **Good enough to run** (tests pass), but repository hygiene still needs consolidation.
+

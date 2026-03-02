@@ -26,6 +26,12 @@ from app.utils.text import sanitize_text
 logger = structlog.get_logger(__name__)
 
 
+def _chunk_document(source_path):
+    parsed = parse_document(source_path)
+    cleaned = sanitize_text(parsed, max_len=200_000)
+    return chunk_text(cleaned, chunk_size=512, overlap=100)
+
+
 def _classify_content_type(_: str) -> ContentTypeEnum:
     """Simple default classifier; can be replaced by intent/content heuristics later."""
     return ContentTypeEnum.general
@@ -92,9 +98,7 @@ async def run_ingestion_job(job_id: str, db: AsyncSession) -> IngestionJob:
         await db.flush()
 
         source_path = document_store.safe_path(job.client_id, document.filename)
-        parsed = parse_document(source_path)
-        cleaned = sanitize_text(parsed, max_len=200_000)
-        chunk_texts = chunk_text(cleaned, chunk_size=512, overlap=100)
+        chunk_texts = _chunk_document(source_path)
 
         if not chunk_texts:
             raise ValueError("No extractable text found")

@@ -36,7 +36,7 @@ class Settings(BaseSettings):
 
     whatsapp_verify_token: str = Field(default='')
     whatsapp_app_secret: str = Field(default='')
-    whatsapp_api_token: str = Field(default='')
+    whatsapp_access_token: str = Field(default='')
     whatsapp_phone_number_id: str = Field(default='')
 
     admin_email: str = Field(default='admin@example.com')
@@ -49,6 +49,25 @@ class Settings(BaseSettings):
 
     data_dir: Path = Field(default=Path('./data'))
     max_index_cache: int = Field(default=50)
+
+    FAISS_INDEX_PATH: str = Field(default="./data/vector_store")
+    UPLOAD_DIR: str = Field(default="./data/documents")
+
+    JWT_SECRET_KEY: str = Field(default="change-me-in-production")
+    JWT_ALGORITHM: str = Field(default="HS256")
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30)
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7)
+    CHAT_TOKEN_EXPIRE_MINUTES: int = Field(default=60)
+
+    LLM_MODEL: str = Field(default="gpt-4o-mini")
+    EMBEDDING_MODEL: str = Field(default="text-embedding-ada-002")
+
+    WHATSAPP_APP_SECRET: str = Field(default="")
+    WHATSAPP_VERIFY_TOKEN: str = Field(default="")
+    WHATSAPP_ACCESS_TOKEN: str = Field(default="")
+    WHATSAPP_PHONE_NUMBER_ID: str = Field(default="")
+
+    SESSION_TIMEOUT_HOURS: int = Field(default=24)
 
 
 @lru_cache

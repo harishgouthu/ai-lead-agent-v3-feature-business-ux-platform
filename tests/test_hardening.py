@@ -1,6 +1,6 @@
 import pytest
 
-from app.api.v1 import chat
+from app.routers import chat
 from app.services.document_store import document_store
 
 

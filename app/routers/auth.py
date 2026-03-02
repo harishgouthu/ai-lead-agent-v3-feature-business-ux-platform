@@ -84,7 +84,6 @@ async def _issue_tokens_for_user(db: AsyncSession, user: User) -> AccessRefreshT
 async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)) -> AccessRefreshTokenResponse:
     normalized_email = _normalize_email(payload.email)
 
-    user: User | None = None
     if payload.client_slug:
         client = (
             await db.execute(
@@ -100,14 +99,19 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)) -> Ac
             )
         ).scalar_one_or_none()
     else:
-        user = (
+        users = (
             await db.execute(
                 select(User).where(
                     User.email == normalized_email,
                     User.role.in_([RoleEnum.admin, RoleEnum.owner]),
                 )
             )
-        ).scalar_one_or_none()
+        ).scalars().all()
+        if len(users) > 1:
+            raise HTTPException(status_code=400, detail="Multiple accounts found. Please contact support.")
+        user = users[0] if users else None
+        if user is None:
+            raise HTTPException(status_code=400, detail="client_slug is required for viewer login.")
 
     if user is None or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
@@ -127,29 +131,29 @@ async def register(
     current_user: User = Depends(get_current_user),
 ) -> AccessRefreshTokenResponse:
     if current_user.role not in (RoleEnum.admin, RoleEnum.owner):
-        raise HTTPException(status_code=403, detail="Not authorized.")
+        raise HTTPException(status_code=403, detail={"code": "NOT_AUTHORIZED", "message": "Permission denied."})
 
     normalized_email = _normalize_email(payload.email)
+    client_api_key: str | None = None
 
     if current_user.role == RoleEnum.admin:
-        if payload.role != RoleEnum.owner:
-            raise HTTPException(status_code=400, detail="Admin can only create owner accounts.")
+        if not payload.company_name:
+            raise HTTPException(status_code=400, detail={"code": "COMPANY_NAME_REQUIRED", "message": "company_name required for owner creation."})
+        existing = (
+            await db.execute(select(User).where(User.email == normalized_email, User.role == RoleEnum.owner))
+        ).scalar_one_or_none()
+        if existing:
+            raise HTTPException(status_code=400, detail={"code": "OWNER_EMAIL_ALREADY_EXISTS", "message": "Owner email already exists.", "field": "email"})
 
-        company_name = (payload.client_name or "").strip()
-        if not company_name:
-            raise HTTPException(status_code=400, detail="client_name is required for owner creation.")
-
-        slug = payload.client_slug.strip() if payload.client_slug else await _build_unique_slug(db, company_name)
         client_api_key = secrets.token_urlsafe(32)
         new_client = Client(
-            name=company_name,
-            slug=slug,
+            name=payload.company_name,
+            slug=await _build_unique_slug(db, payload.company_name),
             api_key_hash=hash_api_key(client_api_key),
             required_lead_fields=[],
         )
         db.add(new_client)
         await db.flush()
-
         new_user = User(
             email=normalized_email,
             hashed_password=hash_password(payload.password),
@@ -157,18 +161,14 @@ async def register(
             client_id=new_client.id,
             is_active=True,
         )
-        db.add(new_user)
-        await db.flush()
-
-        token_pair = await _issue_tokens_for_user(db, new_user)
-
     else:
-        # owner creates viewer scoped to own client
-        if current_user.client_id is None:
-            raise HTTPException(status_code=400, detail="Owner has no client assigned.")
-        if payload.role != RoleEnum.viewer:
-            raise HTTPException(status_code=400, detail="Owner can only create viewer accounts.")
-
+        if not current_user.client_id:
+            raise HTTPException(status_code=400, detail={"code": "OWNER_TENANT_MISSING", "message": "Owner has no tenant assigned."})
+        existing = (
+            await db.execute(select(User).where(User.email == normalized_email, User.client_id == current_user.client_id))
+        ).scalar_one_or_none()
+        if existing:
+            raise HTTPException(status_code=400, detail={"code": "EMAIL_ALREADY_EXISTS", "message": "User already exists in this tenant.", "field": "email"})
         new_user = User(
             email=normalized_email,
             hashed_password=hash_password(payload.password),
@@ -176,19 +176,16 @@ async def register(
             client_id=current_user.client_id,
             is_active=True,
         )
-        db.add(new_user)
-        await db.flush()
 
-        token_pair = await _issue_tokens_for_user(db, new_user)
-
+    db.add(new_user)
+    await db.flush()
+    token_pair = await _issue_tokens_for_user(db, new_user)
+    token_pair.client_api_key = client_api_key
     try:
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "EMAIL_ALREADY_REGISTERED", "message": "Email already registered."},
-        )
+        raise HTTPException(status_code=400, detail={"code": "EMAIL_ALREADY_EXISTS", "message": "User already exists in this tenant.", "field": "email"})
 
     return token_pair
 

@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
-from app.api.v1.clients import create_client, list_clients
+from app.routers.clients import create_client, list_clients
 from app.db.models import RoleEnum
 from app.schemas.client import ClientCreate
 
@@ -21,6 +21,9 @@ class _ScalarResult:
 class _Rows:
     def __init__(self, rows):
         self._rows = rows
+
+    def scalar_one(self):
+        return len(self._rows)
 
     def scalars(self):
         return self
@@ -86,11 +89,28 @@ async def test_list_clients_requires_admin_role():
 async def test_list_clients_returns_serialized_clients_for_admin():
     db = AsyncMock()
     db.execute.return_value = _Rows([
-        SimpleNamespace(id='c-1', name='Demo Clinic', slug='demo-clinic', fallback_message='Our team will contact you soon.'),
+        SimpleNamespace(
+            id='c-1',
+            name='Demo Clinic',
+            slug='demo-clinic',
+            system_prompt='',
+            bot_tone='professional',
+            language='en',
+            fallback_message='Our team will contact you soon.',
+            lead_capture_mode='intent',
+            required_lead_fields=[],
+            working_hours={},
+            notification_config={},
+            allowed_origins=[],
+            is_active=True,
+            created_at='2024-01-01T00:00:00',
+            updated_at='2024-01-01T00:00:00',
+        ),
     ])
     user = SimpleNamespace(role=RoleEnum.admin)
 
-    out = await list_clients(db=db, user=user)
+    out = await list_clients(skip=0, limit=50, db=db, user=user)
 
-    assert len(out) == 1
-    assert out[0].slug == 'demo-clinic'
+    assert out.total == 1
+    assert len(out.items) == 1
+    assert out.items[0].slug == 'demo-clinic'

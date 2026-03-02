@@ -31,13 +31,13 @@ def _enforce_client_scope(user: User, client_id: str) -> None:
     _enforce_admin_or_owner(user)
     if user.role == RoleEnum.owner and user.client_id != client_id:
         raise HTTPException(status_code=403, detail="Not authorized for this client")
+
 def _enforce_client_access(user: User, client: Client) -> None:
     if user.role == RoleEnum.admin:
         return
     if user.role == RoleEnum.owner and user.client_id == client.id:
         return
     raise HTTPException(status_code=403, detail="Not authorized for this client")
-
 
 
 @router.post("", response_model=dict)
@@ -121,7 +121,11 @@ async def get_client(
 
     _enforce_client_scope(user, client.id)
 
+
+    _enforce_client_scope(user, client.id)
+
     _enforce_client_access(user, client)
+
 
     return ClientResponse.model_validate(client)
 
@@ -147,7 +151,12 @@ async def update_client(
         ).scalar_one_or_none()
         if existing_client is not None:
 
+<<<<<<< HEAD
           _enforce_client_access(user, client)
+=======
+
+    _enforce_client_access(user, client)
+>>>>>>> 25faabe09caa0f07617e6696fd7eadc80f5bfc05
 
     updates = payload.model_dump(exclude_unset=True)
     if "slug" in updates and updates["slug"] != client.slug:
@@ -182,6 +191,7 @@ async def delete_client(
         raise HTTPException(status_code=404, detail="Client not found")
 
     _enforce_client_scope(user, client.id)
+
 
     _enforce_client_access(user, client)
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import OrderedDict, defaultdict
+from functools import partial
 
 import faiss
 import numpy as np
@@ -27,7 +28,8 @@ class VectorStoreManager:
             idx_path = self.base / client_id / 'index.faiss'
             meta_path = self.base / client_id / 'meta.json'
             if idx_path.exists():
-                index = faiss.read_index(str(idx_path))
+                loop = asyncio.get_running_loop()
+                index = await loop.run_in_executor(None, partial(faiss.read_index, str(idx_path)))
                 self.metadata[client_id] = json.loads(meta_path.read_text()) if meta_path.exists() else []
             else:
                 index = faiss.IndexFlatIP(dim)
@@ -42,7 +44,8 @@ class VectorStoreManager:
             index = self.cache[client_id]
             target = self.base / client_id
             target.mkdir(parents=True, exist_ok=True)
-            faiss.write_index(index, str(target / 'index.faiss'))
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, partial(faiss.write_index, index, str(target / 'index.faiss')))
             (target / 'meta.json').write_text(json.dumps(self.metadata.get(client_id, [])))
 
 
@@ -58,7 +61,8 @@ class VectorStoreManager:
 
     async def add(self, client_id: str, vectors: np.ndarray, chunks: list[str]) -> None:
         index = await self.load_index(client_id)
-        index.add(vectors)
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, partial(index.add, vectors))
         self.metadata.setdefault(client_id, []).extend(chunks)
         await self.save_index(client_id)
 
@@ -66,7 +70,8 @@ class VectorStoreManager:
         index = await self.load_index(client_id)
         if index.ntotal == 0:
             return []
-        scores, ids = index.search(query_vector, top_k)
+        loop = asyncio.get_running_loop()
+        scores, ids = await loop.run_in_executor(None, partial(index.search, query_vector, top_k))
         results: list[tuple[str, float]] = []
         for score, idx in zip(scores[0], ids[0], strict=False):
             if idx == -1:

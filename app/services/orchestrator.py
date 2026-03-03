@@ -307,10 +307,9 @@ async def process_chat_message(
         breakdowns[intent] = int(breakdowns.get(intent, 0)) + 1
         analytics.intent_breakdowns = breakdowns
 
-    # 11. commit
-    await db.commit()
+    await db.flush()
 
-    # 12. response
+    # 11. response
     return ChatResponse(
         session_id=session.id,
         message=assistant_text,

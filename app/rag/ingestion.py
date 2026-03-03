@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from functools import partial
 from pathlib import Path
 
 import pdfplumber
@@ -53,7 +55,8 @@ async def ingest_document(document_id: int, client_id: str) -> int:
 
         try:
             path = document_store.tenant_dir(client_id) / doc.filename
-            raw_text = parse_document(path)
+            loop = asyncio.get_running_loop()
+            raw_text = await loop.run_in_executor(None, partial(parse_document, path))
             cleaned = sanitize_text(raw_text, max_len=200000)
             chunks = chunk_text(cleaned, chunk_size=512, overlap=100)
             if not chunks:
@@ -62,7 +65,7 @@ async def ingest_document(document_id: int, client_id: str) -> int:
                 await db.commit()
                 return 0
 
-            vectors = embed_texts(chunks)
+            vectors = await loop.run_in_executor(None, partial(embed_texts, chunks))
             await vector_store.add(client_id, vectors, chunks)
 
             doc.chunk_count = len(chunks)
@@ -97,7 +100,8 @@ async def rebuild_client_index(client_id: str) -> None:
     for doc in docs:
         try:
             path = document_store.safe_path(client_id, doc.filename)
-            raw_text = parse_document(path)
+            loop = asyncio.get_running_loop()
+            raw_text = await loop.run_in_executor(None, partial(parse_document, path))
             cleaned = sanitize_text(raw_text, max_len=200000)
             chunks.extend(chunk_text(cleaned, chunk_size=512, overlap=100))
         except Exception:
@@ -106,5 +110,6 @@ async def rebuild_client_index(client_id: str) -> None:
     if not chunks:
         return
 
-    vectors = embed_texts(chunks)
+    loop = asyncio.get_running_loop()
+    vectors = await loop.run_in_executor(None, partial(embed_texts, chunks))
     await vector_store.add(client_id, vectors, chunks)

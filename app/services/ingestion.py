@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import asyncio
 import uuid
+from functools import partial
 
 import structlog
 from sqlalchemy import delete, select
@@ -98,7 +100,8 @@ async def run_ingestion_job(job_id: str, db: AsyncSession) -> IngestionJob:
         await db.flush()
 
         source_path = document_store.safe_path(job.client_id, document.filename)
-        chunk_texts = _chunk_document(source_path)
+        loop = asyncio.get_running_loop()
+        chunk_texts = await loop.run_in_executor(None, partial(_chunk_document, source_path))
 
         if not chunk_texts:
             raise ValueError("No extractable text found")
@@ -127,7 +130,7 @@ async def run_ingestion_job(job_id: str, db: AsyncSession) -> IngestionJob:
         job.status = IngestionStatus.embedding
         await db.flush()
 
-        vectors = embed_texts(chunk_texts)
+        vectors = await loop.run_in_executor(None, partial(embed_texts, chunk_texts))
         embedding_ids: list[str] = []
         for idx, chunk_row in enumerate(chunk_rows):
             embedding_id = f"{job.document_id}:{idx}:{uuid.uuid4().hex[:8]}"

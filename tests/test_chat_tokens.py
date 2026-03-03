@@ -53,3 +53,15 @@ async def test_validate_client_api_key_rejects_chat_token_for_wrong_tenant():
         await validate_client_api_key(db=db, client_id="tenant-1", x_chat_token=token)
 
     assert exc.value.detail == "Invalid API key or chat token."
+
+
+@pytest.mark.asyncio
+async def test_validate_client_api_key_requires_client_id_path_param():
+    client = Client(id="tenant-1", name="Tenant", slug="tenant", api_key_hash=hash_api_key("master"))
+    db = FakeDBSession(client)
+
+    with pytest.raises(HTTPException) as exc:
+        await validate_client_api_key(db=db, client_id=None, x_api_key="master")
+
+    assert exc.value.status_code == 400
+    assert "client_id path parameter is required" in exc.value.detail

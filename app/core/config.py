@@ -94,6 +94,21 @@ class Settings(BaseSettings):
         if not self.trusted_hosts or "*" in self.trusted_hosts:
             raise ValueError("TRUSTED_HOSTS must be explicitly configured in production.")
 
+        required_secret_fields = {
+            "groq_api_key": self.groq_api_key,
+            "whatsapp_verify_token": self.whatsapp_verify_token,
+            "whatsapp_app_secret": self.whatsapp_app_secret,
+            "whatsapp_access_token": self.whatsapp_access_token,
+            "smtp_password": self.smtp_password,
+        }
+        weak_tokens = {
+            "", "change-me", "secret", "dummy_for_now",
+            "from-meta-developer-console", "your-app-password", "get-from-console.groq.com",
+        }
+        for field_name, field_value in required_secret_fields.items():
+            if str(field_value).strip().lower() in weak_tokens:
+                raise ValueError(f"{field_name.upper()} must be set to a non-placeholder secret in production.")
+
         return self
 
 

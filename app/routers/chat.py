@@ -26,12 +26,11 @@ async def _is_rate_limited(client_id: str) -> bool:
     settings = get_settings()
     limit = max(1, settings.rate_limit_per_minute)
     try:
-        redis = Redis.from_url(settings.redis_url, encoding="utf-8", decode_responses=True)
         key = f"rate_limit:{client_id}"
-        current = await redis.incr(key)
-        if current == 1:
-            await redis.expire(key, _LOCAL_RATE_WINDOW_SECONDS)
-        await redis.close()
+        async with Redis.from_url(settings.redis_url, encoding="utf-8", decode_responses=True) as redis:
+            current = await redis.incr(key)
+            if current == 1:
+                await redis.expire(key, _LOCAL_RATE_WINDOW_SECONDS)
         return current > limit
     except Exception:
         now = time.monotonic()

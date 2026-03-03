@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import time
+from collections import Counter
 import uuid
+from pathlib import Path
 from contextlib import asynccontextmanager
 
 import structlog
+from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select, text
 
 from app.core.config import get_settings
@@ -30,9 +34,45 @@ from app.rag.vector_store import vector_store
 
 logger = structlog.get_logger(__name__)
 
+MAX_REQUEST_BODY_BYTES = 1024 * 1024  # 1MB
+
+_METRICS: Counter[str] = Counter()
+
+
+def _metrics_response_text() -> str:
+    lines = [
+        '# HELP app_requests_total Total HTTP requests processed by app',
+        '# TYPE app_requests_total counter',
+        f'app_requests_total {_METRICS["requests_total"]}',
+        '# HELP app_requests_errors_total Total HTTP requests with status >=500',
+        '# TYPE app_requests_errors_total counter',
+        f'app_requests_errors_total {_METRICS["requests_errors_total"]}',
+    ]
+    return "\n".join(lines) + "\n"
+
 
 def _error_payload(detail: str, code: str) -> dict[str, str]:
     return {"detail": detail, "code": code}
+
+def _alembic_head_revision() -> str:
+    repo_root = Path(__file__).resolve().parents[1]
+    alembic_ini = repo_root.parent / "alembic.ini"
+    cfg = AlembicConfig(str(alembic_ini))
+    script = ScriptDirectory.from_config(cfg)
+    return str(script.get_current_head())
+
+
+async def _is_schema_at_head(session) -> bool:
+    try:
+        current = (await session.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))).scalar_one_or_none()
+    except Exception:
+        return False
+    if not current:
+        return False
+    try:
+        return str(current).strip() == _alembic_head_revision().strip()
+    except Exception:
+        return False
 
 
 @asynccontextmanager
@@ -43,6 +83,8 @@ async def lifespan(app: FastAPI):
     # verify DB
     async with sessionmanager.session() as session:
         await session.execute(text("SELECT 1"))
+        if settings.environment == "production" and not await _is_schema_at_head(session):
+            raise RuntimeError("Database schema is not at Alembic head revision")
         active_client_ids = (
             await session.execute(select(Client.id).where(Client.is_active.is_(True)).limit(25))
         ).scalars().all()
@@ -72,10 +114,21 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.cors_allowed_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Chat-Token", "X-Request-ID"],
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
+
+    @app.middleware("http")
+    async def request_size_guard(request: Request, call_next):
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > MAX_REQUEST_BODY_BYTES:
+                    raise HTTPException(status_code=413, detail="Request payload too large.")
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid Content-Length header.")
+        return await call_next(request)
 
     @app.middleware("http")
     async def dynamic_client_cors(request: Request, call_next):
@@ -98,8 +151,8 @@ def create_app() -> FastAPI:
             if client and isinstance(client.allowed_origins, list) and origin in client.allowed_origins:
                 response.headers["Access-Control-Allow-Origin"] = origin
                 response.headers["Vary"] = "Origin"
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("dynamic_client_cors_failed", error=str(exc))
         return response
 
     @app.middleware("http")
@@ -116,6 +169,9 @@ def create_app() -> FastAPI:
                 status_code=response.status_code,
                 duration_ms=duration_ms,
             )
+            _METRICS["requests_total"] += 1
+            if response.status_code >= 500:
+                _METRICS["requests_errors_total"] += 1
             response.headers["X-Request-ID"] = request_id
             return response
 
@@ -126,6 +182,11 @@ def create_app() -> FastAPI:
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+        if settings.environment == "production":
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         return response
 
     @app.exception_handler(HTTPException)
@@ -147,11 +208,17 @@ def create_app() -> FastAPI:
     async def health_check() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/metrics", tags=["Observability"])
+    async def metrics() -> Response:
+        return Response(content=_metrics_response_text(), media_type="text/plain; version=0.0.4")
+
     @app.get("/ready", tags=["Health"])
     async def readiness_check() -> dict[str, str]:
         try:
             async with sessionmanager.session() as session:
                 await session.execute(text("SELECT 1"))
+                if settings.environment == "production" and not await _is_schema_at_head(session):
+                    raise RuntimeError("schema_not_at_head")
         except Exception as exc:
             logger.error("readiness_db_check_failed", error=str(exc), exc_info=True)
             raise HTTPException(status_code=503, detail={"code": "NOT_READY", "message": "Database not ready."})

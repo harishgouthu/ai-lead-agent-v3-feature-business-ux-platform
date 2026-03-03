@@ -133,19 +133,10 @@ async def validate_client_api_key(
         logger.warning("invalid_api_key_attempt", client_id=client_id)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key or chat token.")
 
-    if x_chat_token:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="client_id path param is required when using X-Chat-Token.",
-        )
-
-    clients = (await db.execute(select(Client).where(Client.is_active.is_(True)))).scalars().all()
-    for client in clients:
-        if x_api_key and verify_api_key(x_api_key, client.api_key_hash):
-            return client
-
-    logger.warning("invalid_api_key_attempt", client_id="unknown")
-    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key.")
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="client_id path parameter is required for API key or chat token authentication.",
+    )
 
 
 async def get_current_client(

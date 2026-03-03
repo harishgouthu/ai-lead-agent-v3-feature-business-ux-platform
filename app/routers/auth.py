@@ -18,8 +18,8 @@ from app.core.security import (
     create_refresh_token,
     decode_token,
     hash_api_key,
-    hash_password,
-    verify_password,
+    hash_password_async,
+    verify_password_async,
 )
 from app.db.models import Client, RefreshToken, RoleEnum, User
 from app.db.session import get_db
@@ -114,7 +114,7 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)) -> Ac
         if user is None:
             raise HTTPException(status_code=400, detail="client_slug is required for viewer login.")
 
-    if user is None or not verify_password(payload.password, user.hashed_password):
+    if user is None or not await verify_password_async(payload.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
 
     if not user.is_active:
@@ -135,7 +135,6 @@ async def register(
         raise HTTPException(status_code=403, detail={"code": "NOT_AUTHORIZED", "message": "Permission denied."})
 
     normalized_email = _normalize_email(payload.email)
-    client_api_key: str | None = None
 
     if current_user.role == RoleEnum.admin:
         if not payload.company_name:
@@ -157,7 +156,7 @@ async def register(
         await db.flush()
         new_user = User(
             email=normalized_email,
-            hashed_password=hash_password(payload.password),
+            hashed_password=await hash_password_async(payload.password),
             role=RoleEnum.owner,
             client_id=new_client.id,
             is_active=True,
@@ -172,7 +171,7 @@ async def register(
             raise HTTPException(status_code=400, detail={"code": "EMAIL_ALREADY_EXISTS", "message": "User already exists in this tenant.", "field": "email"})
         new_user = User(
             email=normalized_email,
-            hashed_password=hash_password(payload.password),
+            hashed_password=await hash_password_async(payload.password),
             role=RoleEnum.viewer,
             client_id=current_user.client_id,
             is_active=True,
@@ -181,7 +180,6 @@ async def register(
     db.add(new_user)
     await db.flush()
     token_pair = await _issue_tokens_for_user(db, new_user)
-    token_pair.client_api_key = client_api_key
     try:
         await db.commit()
     except IntegrityError:

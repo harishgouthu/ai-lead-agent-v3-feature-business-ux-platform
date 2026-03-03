@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import select
@@ -79,7 +80,18 @@ async def _send_email(delivery: NotificationDelivery, lead: Lead | None) -> tupl
     return (f"email-{uuid.uuid4().hex[:12]}", 202)
 
 
+def _validate_webhook_target(url: str) -> None:
+    parsed = urlparse(url)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("Webhook URL must use HTTPS")
+    host = (parsed.hostname or "").lower()
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+        raise ValueError("Webhook URL must not target localhost")
+
+
 async def _send_webhook(delivery: NotificationDelivery, lead: Lead | None) -> tuple[str, int]:
+    _validate_webhook_target(delivery.recipient)
+
     payload = {
         "delivery_id": delivery.id,
         "client_id": delivery.client_id,

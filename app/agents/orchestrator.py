@@ -198,7 +198,7 @@ async def orchestrate(
         reply = fallback
 
     db.add(ChatMessage(session_id=session.id, role=MessageRole.assistant, content=reply))
-    await db.commit()
+    await db.flush()
     return reply
 
 

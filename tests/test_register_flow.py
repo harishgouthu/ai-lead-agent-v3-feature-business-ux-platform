@@ -5,7 +5,6 @@ from pydantic import ValidationError
 
 import app.routers.auth as auth
 
-from app.core.security import verify_api_key
 from app.routers.auth import login, logout, logout_all, register
 from app.db.models import RefreshToken, RoleEnum, User
 from app.schemas.auth import LoginRequest, RefreshTokenRequest, RegisterRequest
@@ -94,8 +93,7 @@ async def test_admin_register_creates_owner_user_and_client():
     assert created_user.role == RoleEnum.owner
     assert created_user.client_id == created_client.id
     assert tokens.access_token
-    assert tokens.client_api_key
-    assert verify_api_key(tokens.client_api_key, created_client.api_key_hash)
+    assert not hasattr(tokens, "client_api_key")
 
 
 
@@ -122,7 +120,7 @@ async def test_owner_register_creates_viewer_user_without_company_name():
     tokens = await register(payload=payload, db=db, current_user=owner_user)
 
     created_user = db.added[0]
-    assert tokens.client_api_key is None
+    assert not hasattr(tokens, "client_api_key")
 
 
     await register(payload=payload, db=db, current_user=owner_user)
@@ -205,7 +203,11 @@ async def test_login_allows_owner_without_client_slug(monkeypatch):
     )
     db.queue_execute_result([owner_user])
 
-    monkeypatch.setattr(auth, "verify_password", lambda plain, hashed: plain == hashed)
+    
+    async def _verify_password_async(plain, hashed):
+        return plain == hashed
+
+    monkeypatch.setattr(auth, "verify_password_async", _verify_password_async)
 
     result = await login(
         payload=LoginRequest(email="owner@example.com", password="pw"),
@@ -219,7 +221,11 @@ async def test_login_allows_owner_without_client_slug(monkeypatch):
 async def test_login_requires_client_slug_for_viewer(monkeypatch):
     db = FakeDBSession()
     db.queue_execute_result([])
-    monkeypatch.setattr(auth, "verify_password", lambda plain, hashed: plain == hashed)
+    
+    async def _verify_password_async(plain, hashed):
+        return plain == hashed
+
+    monkeypatch.setattr(auth, "verify_password_async", _verify_password_async)
 
     with pytest.raises(HTTPException) as exc:
         await login(

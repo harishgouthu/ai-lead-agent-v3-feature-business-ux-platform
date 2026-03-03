@@ -50,3 +50,21 @@ Content-Type: application/json
   "channel": "web"
 }
 ```
+
+
+## Testing (production gate)
+
+> Note: A true "100% defect-free" guarantee is not realistic; production-grade quality comes from layered tests, SLOs, and continuous validation.
+```bash
+pip install -r requirements-dev.txt
+make test-unit
+make test-functional
+make test-e2e
+make test-performance
+make test-coverage
+```
+
+For concurrent load checks against a running server:
+```bash
+make load-test APP_HOST=http://127.0.0.1:8000
+```

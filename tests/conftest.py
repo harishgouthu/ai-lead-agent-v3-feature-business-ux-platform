@@ -5,6 +5,6 @@ from app.main import app
 
 
 @pytest_asyncio.fixture
-async def client():
+async def client() -> AsyncClient:
     async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as ac:
         yield ac

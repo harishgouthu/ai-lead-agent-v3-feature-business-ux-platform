@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "AI Lead Conversion + Support API",
-    "description": "Complete Postman collection for all existing FastAPI routes in this project, arranged in execution flow.",
+    "description": "Updated Postman collection aligned with current /api/v1 routes and latest auth/api-key flow.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -23,7 +23,15 @@
     },
     {
       "key": "adminPassword",
-      "value": "change-me-please"
+      "value": "Admin123!"
+    },
+    {
+      "key": "ownerEmail",
+      "value": "owner@example.com"
+    },
+    {
+      "key": "ownerPassword",
+      "value": "Owner123!"
     },
     {
       "key": "viewerEmail",
@@ -31,7 +39,7 @@
     },
     {
       "key": "viewerPassword",
-      "value": "viewerpass123"
+      "value": "Viewer123!"
     },
     {
       "key": "clientId",
@@ -39,19 +47,27 @@
     },
     {
       "key": "clientSlug",
-      "value": "demo-clinic"
+      "value": "acme-dental"
     },
     {
       "key": "clientName",
-      "value": "Demo Clinic"
+      "value": "Acme Dental"
     },
     {
       "key": "clientApiKey",
       "value": ""
     },
     {
+      "key": "chatToken",
+      "value": ""
+    },
+    {
       "key": "sessionExternalId",
-      "value": "web-user-1"
+      "value": "web-session-001"
+    },
+    {
+      "key": "sessionId",
+      "value": ""
     },
     {
       "key": "documentId",
@@ -66,56 +82,30 @@
       "value": "2"
     },
     {
+      "key": "deliveryId",
+      "value": "1"
+    },
+    {
       "key": "whatsappVerifyToken",
-      "value": ""
+      "value": "change-me"
     },
     {
       "key": "whatsappSignature",
-      "value": "sha256=<computed-signature>"
-    },
-    {
-      "key": "ownerEmail",
-      "value": "owner@example.com"
-    },
-    {
-      "key": "ownerPassword",
-      "value": "ownerpass123"
-    },
-    {
-      "key": "companyName",
-      "value": "Demo Clinic"
-    },
-    {
-      "key": "ownerAccessToken",
-      "value": ""
-    },
-    {
-      "key": "ownerRefreshToken",
-      "value": ""
-    },
-    {
-      "key": "chatToken",
-      "value": ""
-    },
-    {
-      "key": "viewerAccessToken",
-      "value": ""
-    },
-    {
-      "key": "viewerRefreshToken",
-      "value": ""
+      "value": "sha256=replace-with-real-signature"
     }
   ],
   "item": [
     {
-      "name": "00 - Health",
+      "name": "00 - Health & Observability",
       "item": [
         {
           "name": "GET /health",
           "request": {
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/health"
+            "url": {
+              "raw": "{{baseUrl}}/health"
+            }
           }
         },
         {
@@ -123,7 +113,19 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/ready"
+            "url": {
+              "raw": "{{baseUrl}}/ready"
+            }
+          }
+        },
+        {
+          "name": "GET /metrics",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/metrics"
+            }
           }
         }
       ]
@@ -132,22 +134,7 @@
       "name": "01 - Auth (JWT)",
       "item": [
         {
-          "name": "POST /api/v1/auth/login",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200) {",
-                  "  const data = pm.response.json();",
-                  "  pm.collectionVariables.set('accessToken', data.access_token || '');",
-                  "  pm.collectionVariables.set('refreshToken', data.refresh_token || '');",
-                  "}"
-                ]
-              }
-            }
-          ],
+          "name": "POST /api/v1/auth/login (admin)",
           "request": {
             "method": "POST",
             "header": [
@@ -156,30 +143,17 @@
                 "value": "application/json"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login"
+            },
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"{{adminPassword}}\"\n}"
-            },
-            "url": "{{baseUrl}}/api/v1/auth/login"
+            }
           }
         },
         {
           "name": "POST /api/v1/auth/login (owner)",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200) {",
-                  "  const data = pm.response.json();",
-                  "  pm.collectionVariables.set('ownerAccessToken', data.access_token || '');",
-                  "  pm.collectionVariables.set('ownerRefreshToken', data.refresh_token || '');",
-                  "}"
-                ]
-              }
-            }
-          ],
           "request": {
             "method": "POST",
             "header": [
@@ -188,30 +162,17 @@
                 "value": "application/json"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login"
+            },
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"{{ownerEmail}}\",\n  \"password\": \"{{ownerPassword}}\"\n}"
-            },
-            "url": "{{baseUrl}}/api/v1/auth/login"
+            }
           }
         },
         {
-          "name": "POST /api/v1/auth/login (viewer)",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200) {",
-                  "  const data = pm.response.json();",
-                  "  pm.collectionVariables.set('viewerAccessToken', data.access_token || '');",
-                  "  pm.collectionVariables.set('viewerRefreshToken', data.refresh_token || '');",
-                  "}"
-                ]
-              }
-            }
-          ],
+          "name": "POST /api/v1/auth/login (viewer + client_slug)",
           "request": {
             "method": "POST",
             "header": [
@@ -220,69 +181,59 @@
                 "value": "application/json"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login"
+            },
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"{{viewerEmail}}\",\n  \"password\": \"{{viewerPassword}}\",\n  \"client_slug\": \"{{clientSlug}}\"\n}"
-            },
-            "url": "{{baseUrl}}/api/v1/auth/login"
+            }
           }
         },
         {
           "name": "POST /api/v1/auth/register (admin creates owner + tenant)",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200 || pm.response.code === 201) {",
-                  "  const data = pm.response.json();",
-                  "  pm.collectionVariables.set('ownerAccessToken', data.access_token || '');",
-                  "  pm.collectionVariables.set('ownerRefreshToken', data.refresh_token || '');",
-                  "  pm.collectionVariables.set('clientApiKey', data.client_api_key || '');",
-                  "}"
-                ]
-              }
-            }
-          ],
           "request": {
             "method": "POST",
             "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
               {
                 "key": "Authorization",
                 "value": "Bearer {{accessToken}}"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/register"
+            },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"{{ownerEmail}}\",\n  \"password\": \"{{ownerPassword}}\",\n  \"company_name\": \"{{companyName}}\"\n}"
-            },
-            "url": "{{baseUrl}}/api/v1/auth/register"
+              "raw": "{\n  \"email\": \"{{ownerEmail}}\",\n  \"password\": \"{{ownerPassword}}\",\n  \"company_name\": \"{{clientName}}\"\n}"
+            }
           }
         },
         {
-          "name": "POST /api/v1/auth/register (create viewer in existing tenant)",
+          "name": "POST /api/v1/auth/register (owner creates viewer)",
           "request": {
             "method": "POST",
             "header": [
               {
-                "key": "Authorization",
-                "value": "Bearer {{ownerAccessToken}}"
-              },
-              {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/register"
+            },
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"{{viewerEmail}}\",\n  \"password\": \"{{viewerPassword}}\"\n}"
-            },
-            "url": "{{baseUrl}}/api/v1/auth/register"
+            }
           }
         },
         {
@@ -295,11 +246,51 @@
                 "value": "application/json"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh"
+            },
             "body": {
               "mode": "raw",
               "raw": "{\n  \"refresh_token\": \"{{refreshToken}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "POST /api/v1/auth/logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/logout"
             },
-            "url": "{{baseUrl}}/api/v1/auth/refresh"
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{refreshToken}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "POST /api/v1/auth/logout-all",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/logout-all"
+            }
           }
         },
         {
@@ -312,11 +303,13 @@
                 "value": "Bearer {{accessToken}}"
               }
             ],
-            "url": "{{baseUrl}}/api/v1/auth/me"
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me"
+            }
           }
         },
         {
-          "name": "PATCH /api/v1/auth/{user_id}/deactivate (204)",
+          "name": "PATCH /api/v1/auth/{user_id}/deactivate",
           "request": {
             "method": "PATCH",
             "header": [
@@ -325,14 +318,39 @@
                 "value": "Bearer {{accessToken}}"
               }
             ],
-            "url": "{{baseUrl}}/api/v1/auth/{{userId}}/deactivate"
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/{{userId}}/deactivate"
+            }
           }
         }
       ]
     },
     {
-      "name": "02 - Clients (Admin)",
+      "name": "02 - Clients (Admin/Owner)",
       "item": [
+        {
+          "name": "POST /api/v1/clients",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/clients"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{clientName}}\",\n  \"slug\": \"{{clientSlug}}\",\n  \"system_prompt\": \"You are an expert dental assistant.\",\n  \"bot_tone\": \"professional\",\n  \"language\": \"en\",\n  \"fallback_message\": \"Our team will contact you soon.\",\n  \"lead_capture_mode\": \"intent\",\n  \"required_lead_fields\": [\n    \"name\",\n    \"phone\",\n    \"requirement\"\n  ],\n  \"working_hours\": {\n    \"timezone\": \"Asia/Kolkata\",\n    \"days\": {\n      \"mon\": {\n        \"open\": \"09:00\",\n        \"close\": \"18:00\"\n      }\n    }\n  },\n  \"notification_config\": {\n    \"email\": {\n      \"enabled\": true,\n      \"to\": [\n        \"sales@example.com\"\n      ]\n    },\n    \"whatsapp_phone_number_id\": \"1234567890\"\n  },\n  \"allowed_origins\": [\n    \"https://app.example.com\"\n  ]\n}"
+            }
+          }
+        },
         {
           "name": "GET /api/v1/clients",
           "request": {
@@ -343,62 +361,90 @@
                 "value": "Bearer {{accessToken}}"
               }
             ],
-            "url": "{{baseUrl}}/api/v1/clients"
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200) {",
-                  "  const data = pm.response.json();",
-                  "  const match = data.find(c => c.slug === pm.collectionVariables.get('clientSlug'));",
-                  "  if (match && match.id) pm.collectionVariables.set('clientId', match.id);",
-                  "}"
-                ]
-              }
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/clients?skip=0&limit=50"
             }
-          ]
+          }
+        },
+        {
+          "name": "GET /api/v1/clients/{client_id}",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/clients/{{clientId}}"
+            }
+          }
+        },
+        {
+          "name": "PATCH /api/v1/clients/{client_id}",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/clients/{{clientId}}"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"bot_tone\": \"friendly\",\n  \"fallback_message\": \"Thanks, our team will reach out shortly.\"\n}"
+            }
+          }
+        },
+        {
+          "name": "DELETE /api/v1/clients/{client_id}",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/clients/{{clientId}}"
+            }
+          }
         }
       ]
     },
     {
-      "name": "03 - Chat (Public Token or API Key)",
+      "name": "03 - Chat",
       "item": [
         {
-          "name": "POST /api/v1/chat/{client_id}/token (mint short-lived chat token)",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200) {",
-                  "  const data = pm.response.json();",
-                  "  pm.collectionVariables.set('chatToken', data.chat_token || '');",
-                  "}"
-                ]
-              }
-            }
-          ],
+          "name": "POST /api/v1/chat/{client_id}/token",
           "request": {
             "method": "POST",
             "header": [
               {
-                "key": "Authorization",
-                "value": "Bearer {{ownerAccessToken}}"
-              },
-              {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/chat/{{clientId}}/token"
+            },
             "body": {
               "mode": "raw",
               "raw": "{\n  \"session_external_id\": \"{{sessionExternalId}}\"\n}"
-            },
-            "url": "{{baseUrl}}/api/v1/chat/{{clientId}}/token"
+            }
           }
         },
         {
@@ -407,40 +453,44 @@
             "method": "POST",
             "header": [
               {
-                "key": "X-Chat-Token",
-                "value": "{{chatToken}}"
-              },
-              {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-Chat-Token",
+                "value": "{{chatToken}}"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/chat/{{clientId}}"
+            },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"message\": \"Hi, I need details about your services\",\n  \"session_external_id\": \"{{sessionExternalId}}\",\n  \"channel\": \"web\"\n}"
-            },
-            "url": "{{baseUrl}}/api/v1/chat/{{clientId}}"
+              "raw": "{\n  \"message\": \"Hi, I need a root canal consultation.\",\n  \"session_external_id\": \"{{sessionExternalId}}\",\n  \"channel\": \"web\"\n}"
+            }
           }
         },
         {
-          "name": "POST /api/v1/chat/{client_id} (X-API-Key fallback)",
+          "name": "POST /api/v1/chat/{client_id} (X-API-Key)",
           "request": {
             "method": "POST",
             "header": [
               {
-                "key": "X-API-Key",
-                "value": "{{clientApiKey}}"
-              },
-              {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{clientApiKey}}"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/chat/{{clientId}}"
+            },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"message\": \"Hi, I need details about your services\",\n  \"session_external_id\": \"{{sessionExternalId}}\",\n  \"channel\": \"web\"\n}"
-            },
-            "url": "{{baseUrl}}/api/v1/chat/{{clientId}}"
+              "raw": "{\n  \"message\": \"Please share appointment slots.\",\n  \"session_external_id\": \"{{sessionExternalId}}\",\n  \"channel\": \"web\"\n}"
+            }
           }
         }
       ]
@@ -458,26 +508,30 @@
                 "value": "{{clientApiKey}}"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/documents/upload"
+            },
             "body": {
               "mode": "formdata",
               "formdata": [
                 {
                   "key": "file",
                   "type": "file",
-                  "src": ""
+                  "src": "/absolute/path/to/sample.txt",
+                  "description": "Allowed: pdf, txt, html (max 10MB)."
                 },
                 {
                   "key": "client_id",
+                  "value": "{{clientId}}",
                   "type": "text",
-                  "value": "{{clientId}}"
+                  "description": "Required query fallback for dependency resolution."
                 }
               ]
-            },
-            "url": "{{baseUrl}}/api/v1/documents/upload"
+            }
           }
         },
         {
-          "name": "GET /api/v1/documents/",
+          "name": "GET /api/v1/documents",
           "request": {
             "method": "GET",
             "header": [
@@ -487,22 +541,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/documents/?client_id={{clientId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "documents",
-                ""
-              ],
-              "query": [
-                {
-                  "key": "client_id",
-                  "value": "{{clientId}}"
-                }
-              ]
+              "raw": "{{baseUrl}}/api/v1/documents/?skip=0&limit=50&client_id={{clientId}}"
             }
           }
         },
@@ -517,27 +556,57 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/documents/{{documentId}}?client_id={{clientId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "documents",
-                "{{documentId}}"
-              ],
-              "query": [
-                {
-                  "key": "client_id",
-                  "value": "{{clientId}}"
-                }
-              ]
+              "raw": "{{baseUrl}}/api/v1/documents/{{documentId}}?client_id={{clientId}}"
             }
           }
         },
         {
-          "name": "DELETE /api/v1/documents/{document_id} (204)",
+          "name": "GET /api/v1/documents/{document_id}/chunks",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{clientApiKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/documents/{{documentId}}/chunks?skip=0&limit=50&client_id={{clientId}}"
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/documents/{document_id}/ingest/status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{clientApiKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/documents/{{documentId}}/ingest/status?client_id={{clientId}}"
+            }
+          }
+        },
+        {
+          "name": "POST /api/v1/documents/{document_id}/ingest/retry",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{clientApiKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/documents/{{documentId}}/ingest/retry?client_id={{clientId}}"
+            }
+          }
+        },
+        {
+          "name": "DELETE /api/v1/documents/{document_id}",
           "request": {
             "method": "DELETE",
             "header": [
@@ -547,22 +616,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/documents/{{documentId}}?client_id={{clientId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "documents",
-                "{{documentId}}"
-              ],
-              "query": [
-                {
-                  "key": "client_id",
-                  "value": "{{clientId}}"
-                }
-              ]
+              "raw": "{{baseUrl}}/api/v1/documents/{{documentId}}?client_id={{clientId}}"
             }
           }
         }
@@ -581,7 +635,9 @@
                 "value": "Bearer {{accessToken}}"
               }
             ],
-            "url": "{{baseUrl}}/api/v1/leads/{{clientId}}"
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/leads/{{clientId}}?skip=0&limit=50"
+            }
           }
         },
         {
@@ -590,29 +646,20 @@
             "method": "PATCH",
             "header": [
               {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
                 "key": "Authorization",
                 "value": "Bearer {{accessToken}}"
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/leads/{{clientId}}/{{leadId}}/status?status=contacted",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "leads",
-                "{{clientId}}",
-                "{{leadId}}",
-                "status"
-              ],
-              "query": [
-                {
-                  "key": "status",
-                  "value": "contacted"
-                }
-              ]
+              "raw": "{{baseUrl}}/api/v1/leads/{{clientId}}/{{leadId}}/status"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"contacted\",\n  \"notes\": \"Called and shared pricing.\"\n}"
             }
           }
         },
@@ -626,13 +673,30 @@
                 "value": "Bearer {{accessToken}}"
               }
             ],
-            "url": "{{baseUrl}}/api/v1/leads/{{clientId}}/export"
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/leads/{{clientId}}/export"
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/leads/{client_id}/{lead_id}/flow",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/leads/{{clientId}}/{{leadId}}/flow?skip=0&limit=50"
+            }
           }
         }
       ]
     },
     {
-      "name": "06 - Analytics (Owner/Admin JWT)",
+      "name": "06 - Analytics & Notifications",
       "item": [
         {
           "name": "GET /api/v1/analytics/{client_id}",
@@ -644,13 +708,125 @@
                 "value": "Bearer {{accessToken}}"
               }
             ],
-            "url": "{{baseUrl}}/api/v1/analytics/{{clientId}}"
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/analytics/{{clientId}}?days=30"
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/analytics/{client_id}/intent-breakdown",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/analytics/{{clientId}}/intent-breakdown?days=30"
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/notifications/{client_id}",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/{{clientId}}?skip=0&limit=50"
+            }
+          }
+        },
+        {
+          "name": "POST /api/v1/notifications/{delivery_id}/retry",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/{{deliveryId}}/retry"
+            }
           }
         }
       ]
     },
     {
-      "name": "07 - WhatsApp Webhooks",
+      "name": "07 - Sessions (Owner/Admin JWT)",
+      "item": [
+        {
+          "name": "GET /api/v1/sessions/{session_id}/messages",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/sessions/{{sessionId}}/messages?skip=0&limit=50"
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/sessions/{session_id}/traces",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/sessions/{{sessionId}}/traces?skip=0&limit=50"
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/sessions/{session_id}/lead-flow",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/sessions/{{sessionId}}/lead-flow?skip=0&limit=50"
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/sessions/{session_id}/intent-decisions",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/sessions/{{sessionId}}/intent-decisions?skip=0&limit=50"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "08 - WhatsApp Webhooks",
       "item": [
         {
           "name": "GET /api/v1/webhooks/whatsapp (verify)",
@@ -658,30 +834,7 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/webhooks/whatsapp?hub_mode=subscribe&hub_verify_token={{whatsappVerifyToken}}&hub_challenge=test-challenge",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "webhooks",
-                "whatsapp"
-              ],
-              "query": [
-                {
-                  "key": "hub_mode",
-                  "value": "subscribe"
-                },
-                {
-                  "key": "hub_verify_token",
-                  "value": "{{whatsappVerifyToken}}"
-                },
-                {
-                  "key": "hub_challenge",
-                  "value": "test-challenge"
-                }
-              ]
+              "raw": "{{baseUrl}}/api/v1/webhooks/whatsapp?hub_mode=subscribe&hub_verify_token={{whatsappVerifyToken}}&hub_challenge=test-challenge"
             }
           }
         },
@@ -691,19 +844,21 @@
             "method": "POST",
             "header": [
               {
-                "key": "X-Hub-Signature-256",
-                "value": "{{whatsappSignature}}"
-              },
-              {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-Hub-Signature-256",
+                "value": "{{whatsappSignature}}"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/webhooks/whatsapp"
+            },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"entry\": [\n    {\n      \"changes\": [\n        {\n          \"value\": {\n            \"metadata\": {\n              \"display_phone_number\": \"{{clientId}}\"\n            },\n            \"messages\": [\n              {\n                \"from\": \"919999999999\",\n                \"text\": {\n                  \"body\": \"hello from whatsapp\"\n                }\n              }\n            ]\n          }\n        }\n      ]\n    }\n  ]\n}"
-            },
-            "url": "{{baseUrl}}/api/v1/webhooks/whatsapp"
+              "raw": "{\n  \"entry\": [\n    {\n      \"changes\": [\n        {\n          \"value\": {\n            \"metadata\": {\n              \"client_id\": \"{{clientId}}\",\n              \"phone_number_id\": \"1234567890\"\n            },\n            \"messages\": [\n              {\n                \"from\": \"919900001111\",\n                \"text\": {\n                  \"body\": \"Need an appointment tomorrow\"\n                }\n              }\n            ]\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
           }
         }
       ]

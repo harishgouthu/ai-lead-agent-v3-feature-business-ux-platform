@@ -60,6 +60,7 @@ make qa
 
 This layered approach provides practical production readiness, though no system can guarantee literal 100% defect elimination.
 
+
 ## Production-grade gaps to close (realistic checklist)
 To move closer to production excellence, add/maintain all of the following:
 
@@ -70,3 +71,4 @@ To move closer to production excellence, add/maintain all of the following:
 - Operations: runbooks, incident response game-days, and postmortem automation.
 
 There is no literal "100% bug-free" state, but this checklist plus the automated test layers in this repo provides a strong production baseline.
+

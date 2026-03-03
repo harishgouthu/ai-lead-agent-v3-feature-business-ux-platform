@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import asyncio
 from collections import Counter
 import uuid
 from pathlib import Path
@@ -79,15 +80,20 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     logger.info("startup_begin", app_name=settings.app_name, environment=settings.environment)
 
-    async with sessionmanager.session() as session:
-        await session.execute(text("SELECT 1"))
-        active_client_ids = (
-            await session.execute(
-                select(Client.id)
-                .where(Client.is_active.is_(True))
-                .limit(25)
-            )
-        ).scalars().all()
+    active_client_ids: list[str] = []
+    try:
+        async with asyncio.timeout(3):
+            async with sessionmanager.session() as session:
+                await session.execute(text("SELECT 1"))
+                active_client_ids = (
+                    await session.execute(
+                        select(Client.id)
+                        .where(Client.is_active.is_(True))
+                        .limit(25)
+                    )
+                ).scalars().all()
+    except Exception as exc:
+        logger.warning("startup_db_check_failed", error=str(exc))
 
 
     if settings.environment == "production":

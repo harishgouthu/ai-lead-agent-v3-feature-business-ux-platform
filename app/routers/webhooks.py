@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.security import verify_hmac_signature
 from app.db.models import ChannelEnum, Client
 from app.db.session import get_db
 from app.services.orchestrator import process_chat_message
@@ -54,6 +55,16 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
     and always return 200 to Meta immediately.
     """
     try:
+        raw_payload = await request.body()
+        settings = get_settings()
+        signature = request.headers.get("X-Hub-Signature-256")
+
+        if not settings.whatsapp_app_secret:
+            raise HTTPException(status_code=503, detail="Webhook secret is not configured.")
+
+        if not verify_hmac_signature(raw_payload, signature or "", settings.whatsapp_app_secret):
+            raise HTTPException(status_code=401, detail="Invalid webhook signature.")
+
         payload = await request.json()
 
         for entry in payload.get("entry", []):
@@ -87,8 +98,9 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
                         channel=ChannelEnum.whatsapp,
                     )
 
-    except Exception:
-        # Meta contract for this endpoint in this task: always respond 200.
-        pass
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Webhook processing error: {exc}") from exc
 
     return {"status": "ok"}

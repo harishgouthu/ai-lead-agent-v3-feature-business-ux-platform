@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac as hmac_lib
 import secrets
@@ -148,3 +149,13 @@ def verify_hmac_signature(payload: bytes, signature: str, secret: str) -> bool:
     ).hexdigest()
     provided = signature.removeprefix("sha256=")
     return hmac_lib.compare_digest(expected, provided)
+
+
+async def hash_password_async(password: str) -> str:
+    """Async wrapper to avoid blocking event loop during bcrypt hashing."""
+    return await asyncio.to_thread(hash_password, password)
+
+
+async def verify_password_async(plain_password: str, hashed_password: str) -> bool:
+    """Async wrapper to avoid blocking event loop during bcrypt verification."""
+    return await asyncio.to_thread(verify_password, plain_password, hashed_password)

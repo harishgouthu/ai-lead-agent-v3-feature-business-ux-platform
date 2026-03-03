@@ -1,9 +1,8 @@
 from pathlib import Path
-
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-
+from asgi_lifespan import LifespanManager
 from app.main import app
 
 
@@ -23,7 +22,19 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.unit)
 
 
+
+
+
+
+
+
+
+
 @pytest_asyncio.fixture
 async def client() -> AsyncClient:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as ac:
-        yield ac
+    async with LifespanManager(app):  # ← handles startup + shutdown
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as ac:
+            yield ac

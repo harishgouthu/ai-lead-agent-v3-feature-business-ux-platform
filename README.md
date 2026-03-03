@@ -53,6 +53,11 @@ Content-Type: application/json
 
 
 ## Testing (production gate)
+
+
+> Note: A true "100% defect-free" guarantee is not realistic; production-grade quality comes from layered tests, SLOs, and continuous validation.
+
+
 ```bash
 pip install -r requirements-dev.txt
 make test-unit

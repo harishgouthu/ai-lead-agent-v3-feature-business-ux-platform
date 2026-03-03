@@ -3,6 +3,9 @@ import time
 import pytest
 
 
+
+@pytest.mark.performance
+
 @pytest.mark.asyncio
 async def test_health_endpoint_p95_latency_under_250ms(client):
     latencies_ms = []

@@ -59,3 +59,16 @@ make qa
 ```
 
 This layered approach provides practical production readiness, though no system can guarantee literal 100% defect elimination.
+
+
+## Production-grade gaps to close (realistic checklist)
+To move closer to production excellence, add/maintain all of the following:
+
+- Reliability: blue/green deploy, DB migration rollback drills, backup/restore tests.
+- Security: SAST, dependency scanning, secret scanning, authz negative tests, rate-limit tests.
+- Observability: SLO dashboards, alerting, trace sampling, synthetic monitoring.
+- Performance: sustained soak tests, spike tests, and per-endpoint budgets.
+- Operations: runbooks, incident response game-days, and postmortem automation.
+
+There is no literal "100% bug-free" state, but this checklist plus the automated test layers in this repo provides a strong production baseline.
+

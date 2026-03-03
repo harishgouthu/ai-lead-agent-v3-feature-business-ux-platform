@@ -22,7 +22,11 @@ test-coverage:
 	pytest --cov=app --cov-report=term-missing --cov-report=xml
 
 load-test:
+
+	$(PYTHON) scripts/testing/load_test.py --base-url $(APP_HOST) --endpoint /health --endpoint /ready
+
 	$(PYTHON) scripts/testing/load_test.py --base-url $(APP_HOST)
+
 
 lint:
 	ruff check app tests

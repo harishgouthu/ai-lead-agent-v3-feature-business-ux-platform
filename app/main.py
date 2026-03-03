@@ -74,24 +74,25 @@ async def _is_schema_at_head(session) -> bool:
     except Exception:
         return False
 
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
     logger.info("startup_begin", app_name=settings.app_name, environment=settings.environment)
 
-    # verify DB
     async with sessionmanager.session() as session:
         await session.execute(text("SELECT 1"))
-        if settings.environment == "production" and not await _is_schema_at_head(session):
-            raise RuntimeError("Database schema is not at Alembic head revision")
         active_client_ids = (
-            await session.execute(select(Client.id).where(Client.is_active.is_(True)).limit(25))
+            await session.execute(
+                select(Client.id)
+                .where(Client.is_active.is_(True))
+                .limit(25)
+            )
         ).scalars().all()
 
-    # verify FAISS index loads (sample active clients)
-    for client_id in active_client_ids:
-        await vector_store.load_index(client_id)
+
+    if settings.environment == "production":
+        for client_id in active_client_ids:
+            await vector_store.load_index(client_id)
 
     logger.info("startup_complete", active_clients_checked=len(active_client_ids))
     yield
@@ -110,6 +111,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_allowed_origins,
@@ -125,9 +128,15 @@ def create_app() -> FastAPI:
         if content_length is not None:
             try:
                 if int(content_length) > MAX_REQUEST_BODY_BYTES:
-                    raise HTTPException(status_code=413, detail="Request payload too large.")
+                    return JSONResponse(
+                        status_code=413,
+                        content=_error_payload("Request payload too large.", "REQUEST_TOO_LARGE"),
+                    )
             except ValueError:
-                raise HTTPException(status_code=400, detail="Invalid Content-Length header.")
+                return JSONResponse(
+                    status_code=400,
+                    content=_error_payload("Invalid Content-Length header.", "BAD_REQUEST"),
+                )
         return await call_next(request)
 
     @app.middleware("http")

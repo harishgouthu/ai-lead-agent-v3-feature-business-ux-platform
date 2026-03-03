@@ -38,11 +38,16 @@ async def test_health_includes_extended_security_headers(client):
     assert resp.headers['cross-origin-resource-policy'] == 'same-origin'
 
 
+import pytest
+
 @pytest.mark.asyncio
 async def test_request_size_guard_rejects_too_large_payload(client):
     resp = await client.post(
         '/api/v1/webhooks/whatsapp',
         content=b'a' * (1024 * 1024 + 1),
-        headers={'content-length': str(1024 * 1024 + 1), 'content-type': 'application/json'},
+        headers={
+            'content-length': str(1024 * 1024 + 1),
+            'content-type': 'application/json'
+        },
     )
     assert resp.status_code == 413

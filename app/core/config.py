@@ -34,7 +34,9 @@ class Settings(BaseSettings):
     redis_url: str = Field(default='redis://localhost:6379/0')
     rate_limit_per_minute: int = Field(default=30)
     cors_allowed_origins: list[str] = Field(default_factory=lambda: ['http://localhost:3000'])
-    trusted_hosts: list[str] = Field(default_factory=lambda: ["localhost", "127.0.0.1"])
+    trusted_hosts: list[str] = Field(
+        default_factory=lambda: ["localhost", "127.0.0.1", "test", "testserver"]
+    )
 
     whatsapp_verify_token: str = Field(default='')
     whatsapp_app_secret: str = Field(default='')

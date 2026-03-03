@@ -82,7 +82,7 @@ async def chat(
         response.headers["Retry-After"] = "60"
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
-    return await process_chat_message(
+    result = await process_chat_message(
         db,
         client=client,
         client_id=client_id,
@@ -90,3 +90,5 @@ async def chat(
         session_external_id=payload.session_external_id,
         channel=payload.channel,
     )
+    await db.commit()
+    return result

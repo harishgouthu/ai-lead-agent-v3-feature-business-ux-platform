@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
+from functools import partial
 from time import perf_counter
 
 from sqlalchemy import select
@@ -96,10 +98,11 @@ async def _search_faiss_scoped(
     if not allowed_positions:
         return []
 
-    query_vector = embed_texts([query])
+    loop = asyncio.get_running_loop()
+    query_vector = await loop.run_in_executor(None, partial(embed_texts, [query]))
     # Ask for more than top_k so we can filter by allowed positions.
     search_k = min(index.ntotal, max(top_k * 10, top_k))
-    scores, ids = index.search(query_vector, search_k)
+    scores, ids = await loop.run_in_executor(None, partial(index.search, query_vector, search_k))
 
     scoped_results: list[tuple[str, float]] = []
     for score, idx in zip(scores[0], ids[0], strict=False):

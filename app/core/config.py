@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     redis_url: str = Field(default='redis://localhost:6379/0')
     rate_limit_per_minute: int = Field(default=30)
     cors_allowed_origins: list[str] = Field(default_factory=lambda: ['http://localhost:3000'])
+    trusted_hosts: list[str] = Field(default_factory=lambda: ["localhost", "127.0.0.1"])
 
     whatsapp_verify_token: str = Field(default='')
     whatsapp_app_secret: str = Field(default='')
@@ -59,6 +60,10 @@ class Settings(BaseSettings):
     @model_validator(mode='after')
     def validate_production_security(self) -> 'Settings':
         self.environment = self.environment.lower()
+        valid_envs = {"development", "staging", "production", "test"}
+        if self.environment not in valid_envs:
+            raise ValueError(f"ENVIRONMENT must be one of: {', '.join(sorted(valid_envs))}.")
+
         if self.environment != 'production':
             return self
 
@@ -73,6 +78,19 @@ class Settings(BaseSettings):
 
         if self.admin_password.lower() in {'change-me', 'password', 'admin'}:
             raise ValueError('ADMIN_PASSWORD must not use a default value in production.')
+
+        if self.database_url.startswith("sqlite"):
+            raise ValueError("DATABASE_URL must use a production-grade database engine in production.")
+
+        for origin in self.cors_allowed_origins:
+            low = origin.lower()
+            if "localhost" in low or low.startswith("http://"):
+                raise ValueError(
+                    "CORS_ALLOWED_ORIGINS must not contain localhost or non-HTTPS origins in production."
+                )
+
+        if not self.trusted_hosts or "*" in self.trusted_hosts:
+            raise ValueError("TRUSTED_HOSTS must be explicitly configured in production.")
 
         return self
 

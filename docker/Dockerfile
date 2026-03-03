@@ -9,6 +9,10 @@ RUN addgroup --system app && adduser --system --ingroup app app
 
 COPY requirements.lock .
 RUN pip install --no-cache-dir -r requirements.lock
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
 COPY . .
 
 RUN chown -R app:app /app

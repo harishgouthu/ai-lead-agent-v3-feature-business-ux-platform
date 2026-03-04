@@ -6,7 +6,11 @@ import pytest
 from fastapi import HTTPException
 
 from app.db.models import MessageRole, RoleEnum
-from app.routers.sessions import list_session_intent_decisions, list_session_messages
+from app.routers.sessions import (
+    list_session_intent_decisions,
+    list_session_lead_flow,
+    list_session_messages,
+)
 
 
 class _Result:
@@ -88,3 +92,57 @@ async def test_list_intent_decisions_returns_rows():
 
     assert out.total == 1
     assert out.items[0].intent == "INFO"
+
+
+@pytest.mark.asyncio
+async def test_list_session_lead_flow_redacts_field_value_for_owner():
+    session = SimpleNamespace(id="s1", client_id="tenant-1")
+    rows = [
+        SimpleNamespace(
+            id=10,
+            session_id="s1",
+            client_id="tenant-1",
+            lead_id=5,
+            event_type="field_collected",
+            from_state="COLLECTING",
+            to_state="COLLECTING",
+            field_name="phone",
+            field_value="+1234567890",
+            payload={},
+            created_at=datetime.now(),
+        )
+    ]
+    db = SimpleNamespace(execute=AsyncMock(side_effect=[_Result(scalar=session), _Result(scalar=1), _Result(rows=rows)]))
+    user = SimpleNamespace(role=RoleEnum.owner, client_id="tenant-1")
+
+    out = await list_session_lead_flow("s1", skip=0, limit=50, db=db, user=user)
+
+    assert out.total == 1
+    assert out.items[0].field_value is None
+
+
+@pytest.mark.asyncio
+async def test_list_session_lead_flow_keeps_field_value_for_admin():
+    session = SimpleNamespace(id="s1", client_id="tenant-1")
+    rows = [
+        SimpleNamespace(
+            id=10,
+            session_id="s1",
+            client_id="tenant-1",
+            lead_id=5,
+            event_type="field_collected",
+            from_state="COLLECTING",
+            to_state="COLLECTING",
+            field_name="phone",
+            field_value="****7890",
+            payload={},
+            created_at=datetime.now(),
+        )
+    ]
+    db = SimpleNamespace(execute=AsyncMock(side_effect=[_Result(scalar=session), _Result(scalar=1), _Result(rows=rows)]))
+    user = SimpleNamespace(role=RoleEnum.admin, client_id=None)
+
+    out = await list_session_lead_flow("s1", skip=0, limit=50, db=db, user=user)
+
+    assert out.total == 1
+    assert out.items[0].field_value == "****7890"

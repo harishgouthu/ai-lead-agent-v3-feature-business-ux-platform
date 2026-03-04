@@ -384,6 +384,29 @@ _INTENT_MAP: dict[str, str] = {
 }
 
 
+def _coerce_intent_result(classification: Any) -> tuple[str, float, str | None, float | None]:
+    """
+    Normalize classifier outputs into a canonical tuple:
+    (raw_intent, confidence, runner_up, runner_up_score)
+
+    Backward compatibility:
+    - legacy classifier may return only a string intent
+    - newer classifier may return tuple/list with 4 values
+    """
+    if isinstance(classification, str):
+        return classification, 1.0, None, None
+
+    if isinstance(classification, (tuple, list)) and len(classification) >= 4:
+        raw_intent = str(classification[0])
+        confidence = float(classification[1])
+        runner_up = str(classification[2]) if classification[2] is not None else None
+        runner_up_score = float(classification[3]) if classification[3] is not None else None
+        return raw_intent, confidence, runner_up, runner_up_score
+
+    logger.warning("Unexpected classify_intent result shape: %r", classification)
+    return "FALLBACK", 0.0, None, None
+
+
 def _normalize_intent(raw_intent: str) -> str:
     return _INTENT_MAP.get(raw_intent.upper(), "general")
 
@@ -671,7 +694,9 @@ async def process_chat_message(
 
     # ── 3. Classify intent ────────────────────────────────────────────────────
     classifier_started = time.perf_counter()
-    raw_intent, confidence, runner_up, runner_up_score = await classify_intent(message)
+    raw_intent, confidence, runner_up, runner_up_score = _coerce_intent_result(
+        await classify_intent(message)
+    )
     intent = _normalize_intent(raw_intent)
     classifier_ms = int((time.perf_counter() - classifier_started) * 1000)
 

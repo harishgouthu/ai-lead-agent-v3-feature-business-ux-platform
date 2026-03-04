@@ -46,6 +46,9 @@ class FakeDBSession:
         value = self._execute_values.pop(0) if self._execute_values else None
         return _Result(value)
 
+    def add(self, _obj):
+        return None
+
     async def commit(self):
         return None
 

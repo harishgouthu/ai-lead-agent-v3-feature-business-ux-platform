@@ -63,5 +63,5 @@ async def test_validate_client_api_key_requires_client_id_path_param():
     with pytest.raises(HTTPException) as exc:
         await validate_client_api_key(db=db, client_id=None, x_api_key="master")
 
-    assert exc.value.status_code == 400
-    assert "client_id path parameter is required" in exc.value.detail
+    assert exc.value.status_code == 404
+    assert exc.value.detail == "Client not found."

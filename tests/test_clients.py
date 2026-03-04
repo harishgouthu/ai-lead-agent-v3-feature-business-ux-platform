@@ -55,7 +55,7 @@ async def test_create_client_rejects_duplicate_slug_before_insert():
         await create_client(payload=payload, db=db, user=user)
 
     assert exc.value.status_code == 409
-    assert exc.value.detail == 'Client slug already exists.'
+    assert exc.value.detail == 'Client slug or owner email conflict.'
     db.add.assert_not_called()
     db.commit.assert_not_called()
 
@@ -77,7 +77,7 @@ async def test_create_client_rolls_back_when_duplicate_slug_race_happens():
         await create_client(payload=payload, db=db, user=user)
 
     assert exc.value.status_code == 409
-    assert exc.value.detail == 'Client slug already exists.'
+    assert exc.value.detail == 'Client slug or owner email conflict.'
     db.rollback.assert_awaited_once()
 
 

@@ -64,28 +64,14 @@ async def test_list_session_intent_decisions_denies_cross_client_owner():
 
 
 @pytest.mark.asyncio
-async def test_list_document_chunks_returns_chunks_for_admin():
-    doc = SimpleNamespace(id=10, client_id='c-1', deleted_at=None)
-    chunk = SimpleNamespace(
-        id=5,
-        document_id=10,
-        client_id='c-1',
-        chunk_index=0,
-        content_type='faq',
-        section_title=None,
-        page_number=None,
-        language='en',
-        token_count=12,
-        created_at='2024-01-01T00:00:00',
-        deleted_at=None,
-    )
-    db = SimpleNamespace(execute=AsyncMock(side_effect=[_ScalarResult(doc), _Rows([chunk]), _Rows([chunk])]))
+async def test_list_document_chunks_rejects_admin_without_explicit_tenant_scope():
+    db = SimpleNamespace(execute=AsyncMock())
     user = SimpleNamespace(role=RoleEnum.admin, client_id=None)
 
-    out = await list_document_chunks(document_id=10, skip=0, limit=50, db=db, user=user)
+    with pytest.raises(HTTPException) as exc:
+        await list_document_chunks(document_id=10, skip=0, limit=50, db=db, user=user)
 
-    assert out.total == 1
-    assert out.items[0].chunk_index == 0
+    assert exc.value.status_code == 400
 
 
 @pytest.mark.asyncio

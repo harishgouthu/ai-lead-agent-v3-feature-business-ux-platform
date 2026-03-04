@@ -11,6 +11,7 @@ class _Settings:
 
 @pytest.mark.asyncio
 async def test_generate_response_returns_none_when_api_key_missing(monkeypatch):
+    monkeypatch.setattr(llm, "_groq_client", None)
     monkeypatch.setattr(llm, "get_settings", lambda: _Settings(""))
 
     result = await llm.generate_response("hello", fallback_message="fallback")
@@ -44,6 +45,7 @@ async def test_generate_response_uses_groq_and_returns_content(monkeypatch):
             self.api_key = api_key
             self.chat = _Chat()
 
+    monkeypatch.setattr(llm, "_groq_client", None)
     monkeypatch.setattr(llm, "get_settings", lambda: _Settings("gsk_test"))
     monkeypatch.setattr(llm, "AsyncGroq", _Client)
 
@@ -75,6 +77,7 @@ async def test_generate_response_returns_none_on_empty_choice(monkeypatch):
         def __init__(self, api_key: str):
             self.chat = _Chat()
 
+    monkeypatch.setattr(llm, "_groq_client", None)
     monkeypatch.setattr(llm, "get_settings", lambda: _Settings("gsk_test"))
     monkeypatch.setattr(llm, "AsyncGroq", _Client)
 

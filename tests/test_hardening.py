@@ -7,7 +7,8 @@ from app.services.document_store import document_store
 @pytest.mark.asyncio
 async def test_document_store_sanitizes_filename():
     path = await document_store.save("tenant-a", "../../evil.txt", b"x")
-    assert path.name == "evil.txt"
+    assert path.name.startswith("evil")
+    assert path.name.endswith(".txt")
     assert ".." not in str(path)
 
 

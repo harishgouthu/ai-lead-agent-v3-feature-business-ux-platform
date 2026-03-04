@@ -1,102 +1,35 @@
 (venv) PS D:\ai-lead-agent> pytest -q
-.............FFF...........................................................                                                                   [100%]
+.....................................................F.....................................                                                   [100%]
 ===================================================================== FAILURES =====================================================================
-____________________________________________ test_validate_client_api_key_requires_client_id_path_param ____________________________________________
+______________________________________ test_list_document_chunks_rejects_admin_without_explicit_tenant_scope _______________________________________
 
+D:\ai-lead-agent\venv\Lib\site-packages\pygments\regexopt.py:78: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+  for group in groupby(strings, lambda s: s[0] == first[0])) \
+RuntimeWarning: Enable tracemalloc to get the object allocation traceback
     @pytest.mark.asyncio
-    async def test_validate_client_api_key_requires_client_id_path_param():
-        client = Client(
-            id="tenant-1",
-            name="Tenant",
-            slug="tenant",
-            api_key_hash=hash_api_key("master"),
-        )
-        db = FakeDBSession(client)
-    
-        # New enterprise behavior:
-        # Missing client_id should not authenticate.
-        # It may either:
-        # - return None
-        # - or raise standardized HTTPException
-        try:
-            result = await validate_client_api_key(
-                db=db,
-                client_id=None,
-                x_api_key="master",
-            )
-    
-            # If no exception raised → must not authenticate
->           assert result is None
-E           assert <app.db.models.Client object at 0x000001716C37C7D0> is None
-
-tests\test_chat_tokens.py:119: AssertionError
-_____________________________________________ test_create_client_rejects_duplicate_slug_before_insert ______________________________________________
-
-    @pytest.mark.asyncio
-    async def test_create_client_rejects_duplicate_slug_before_insert():
-        payload = ClientCreate(
-            name="Demo Clinic",
-            owner_email="owner@example.com",
-            slug="demo-clinic",
-        )
-    
-        db = SimpleNamespace(
-            execute=AsyncMock(return_value=_ScalarResult("existing-client-id")),
-            add=Mock(),
-            commit=AsyncMock(),
-            rollback=AsyncMock(),
-            refresh=AsyncMock(),
-            flush=AsyncMock(),
-        )
-    
-        user = SimpleNamespace(role=RoleEnum.admin)
+    async def test_list_document_chunks_rejects_admin_without_explicit_tenant_scope():
+        db = SimpleNamespace(execute=AsyncMock())
+        user = SimpleNamespace(role=RoleEnum.admin, client_id=None)
     
         with pytest.raises(HTTPException) as exc:
-            await create_client(payload=payload, db=db, user=user)
-    
-        assert exc.value.status_code == 409
->       assert "conflict" in exc.value.detail.lower()
-E       AssertionError: assert 'conflict' in 'client slug already exists.'
-E        +  where 'client slug already exists.' = <built-in method lower of str object at 0x000001716BCF5430>()
-E        +    where <built-in method lower of str object at 0x000001716BCF5430> = 'Client slug already exists.'.lower
-E        +      where 'Client slug already exists.' = HTTPException(status_code=409, detail='Client slug already exists.').detail
-E        +        where HTTPException(status_code=409, detail='Client slug already exists.') = <ExceptionInfo HTTPException(status_code=409, detail='Client slug already exists.') tblen=2>.value                                                                                                         
+>           await list_document_chunks(document_id=10, skip=0, limit=50, db=db, user=user)
 
-tests\test_clients.py:74: AssertionError
-__________________________________________ test_create_client_rolls_back_when_duplicate_slug_race_happens __________________________________________
+tests\test_observability_endpoints.py:72: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+app\routers\documents.py:209: in list_document_chunks
+    _enforce_document_scope(user, doc, scoped_client_id)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
 
-    @pytest.mark.asyncio
-    async def test_create_client_rolls_back_when_duplicate_slug_race_happens():
-        payload = ClientCreate(
-            name="Demo Clinic",
-            owner_email="owner@example.com",
-            slug="demo-clinic",
-        )
-    
-        db = SimpleNamespace(
-            execute=AsyncMock(return_value=_ScalarResult(None)),
-            add=Mock(),
-            commit=AsyncMock(
-                side_effect=IntegrityError("insert", {}, Exception("duplicate slug"))
-            ),
-            rollback=AsyncMock(),
-            refresh=AsyncMock(),
-            flush=AsyncMock(),
-        )
-    
-        user = SimpleNamespace(role=RoleEnum.admin)
-    
-        with pytest.raises(HTTPException) as exc:
-            await create_client(payload=payload, db=db, user=user)
-    
-        assert exc.value.status_code == 409
->       assert exc.value.detail == "Client slug already exists."
-E       AssertionError: assert 'Client slug ...ail conflict.' == 'Client slug already exists.'
-E         
-E         - Client slug already exists.
-E         + Client slug or owner email conflict.
+user = namespace(role=<RoleEnum.admin: 'admin'>, client_id=None), doc = <coroutine object AsyncMockMixin._execute_mock_call at 0x0000022AF9551F40>
+scoped_client_id = Query(None)
 
-tests\test_clients.py:104: AssertionError
+    def _enforce_document_scope(user: User, doc: Document, scoped_client_id: str | None) -> None:
+        if user.role == RoleEnum.admin:
+>           if scoped_client_id and doc.client_id != scoped_client_id:
+                                    ^^^^^^^^^^^^^
+E           AttributeError: 'coroutine' object has no attribute 'client_id'
+
+app\routers\documents.py:88: AttributeError
 ================================================================= warnings summary =================================================================
 <frozen importlib._bootstrap>:241
   <frozen importlib._bootstrap>:241: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute
@@ -107,9 +40,14 @@ tests\test_clients.py:104: AssertionError
 <frozen importlib._bootstrap>:241
   <frozen importlib._bootstrap>:241: DeprecationWarning: builtin type swigvarlink has no __module__ attribute
 
+tests/test_observability_endpoints.py::test_list_document_chunks_rejects_admin_without_explicit_tenant_scope
+  D:\ai-lead-agent\app\routers\documents.py:206: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    scoped_client_id = await _resolve_client_scope(db, user, client_id) if user.role == RoleEnum.admin else None
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
 ============================================================= short test summary info ==============================================================
-FAILED tests/test_chat_tokens.py::test_validate_client_api_key_requires_client_id_path_param - assert <app.db.models.Client object at 0x000001716C37C7D0> is None
-FAILED tests/test_clients.py::test_create_client_rejects_duplicate_slug_before_insert - AssertionError: assert 'conflict' in 'client slug already exists.'
-FAILED tests/test_clients.py::test_create_client_rolls_back_when_duplicate_slug_race_happens - AssertionError: assert 'Client slug ...ail conflict.' == 'Client slug already exists.'
-3 failed, 72 passed, 3 warnings in 11.09s
+FAILED tests/test_observability_endpoints.py::test_list_document_chunks_rejects_admin_without_explicit_tenant_scope - AttributeError: 'coroutine' object has no attribute 'client_id'
+1 failed, 90 passed, 4 warnings in 34.47s
+(venv) PS D:\ai-lead-agent> 

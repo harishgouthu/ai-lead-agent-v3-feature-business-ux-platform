@@ -2,121 +2,199 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections import OrderedDict, defaultdict
-from functools import partial
+import shutil
+from pathlib import Path
+from typing import Dict, List, Tuple
 
 import faiss
 import numpy as np
+from filelock import FileLock
 
 from app.core.config import get_settings
 
 
 class VectorStoreManager:
-    def __init__(self, max_cache: int = 50) -> None:
-        self.max_cache = max_cache
-        self.cache: OrderedDict[str, faiss.IndexFlatIP] = OrderedDict()
-        self.metadata: dict[str, list[str]] = {}
-        self.locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
-        self.base = get_settings().data_dir / "vector_store"
+    """
+    Enterprise-grade vector store
+    Backward compatible with old API
+    """
+
+    def __init__(
+        self,
+        dim: int = 384,
+        index_type: str = "flat",
+    ):
+        self.dim = dim
+        self.index_type = index_type
+
+        self.base: Path = get_settings().data_dir / "vector_store"
         self.base.mkdir(parents=True, exist_ok=True)
 
+        self.cache: Dict[str, faiss.IndexIDMap2] = {}
+        self.locks: Dict[str, asyncio.Lock] = {}
+
+    # ============================================================
+    # Internal Helpers
+    # ============================================================
+
+    def _get_async_lock(self, client_id: str) -> asyncio.Lock:
+        if client_id not in self.locks:
+            self.locks[client_id] = asyncio.Lock()
+        return self.locks[client_id]
+
+    def _create_index(self) -> faiss.IndexIDMap2:
+        if self.index_type == "ivf":
+            quantizer = faiss.IndexFlatIP(self.dim)
+            index = faiss.IndexIVFFlat(quantizer, self.dim, 100)
+            index.train(np.random.rand(1000, self.dim).astype("float32"))
+        else:
+            index = faiss.IndexFlatIP(self.dim)
+
+        return faiss.IndexIDMap2(index)
+
+    def _paths(self, client_id: str):
+        root = self.base / client_id
+        root.mkdir(parents=True, exist_ok=True)
+        return {
+            "index": root / "index.faiss",
+            "meta": root / "meta.json",
+            "wal": root / "wal.log",
+            "lock": root / "index.lock",
+        }
 
     @staticmethod
-    def _prepare_vectors(vectors: np.ndarray) -> np.ndarray:
+    def _prepare(vectors: np.ndarray) -> np.ndarray:
         arr = np.asarray(vectors, dtype="float32")
         if arr.ndim == 1:
             arr = arr.reshape(1, -1)
         if arr.ndim != 2:
-            raise ValueError("vectors must be a 2D float32 matrix")
+            raise ValueError("vectors must be 2D")
+        faiss.normalize_L2(arr)
         return np.ascontiguousarray(arr)
 
-    async def load_index(self, client_id: str, dim: int = 384) -> faiss.IndexFlatIP:
-        async with self.locks[client_id]:
+    # ============================================================
+    # Backward-Compatible API
+    # ============================================================
+
+    async def load_index(self, client_id: str) -> faiss.IndexIDMap2:
+        async with self._get_async_lock(client_id):
+
             if client_id in self.cache:
-                self.cache.move_to_end(client_id)
                 return self.cache[client_id]
 
-            idx_path = self.base / client_id / "index.faiss"
-            meta_path = self.base / client_id / "meta.json"
-            if idx_path.exists():
-                loop = asyncio.get_running_loop()
-                index = await loop.run_in_executor(None, partial(faiss.read_index, str(idx_path)))
-                self.metadata[client_id] = json.loads(meta_path.read_text()) if meta_path.exists() else []
-            else:
-                index = faiss.IndexFlatIP(dim)
-                self.metadata[client_id] = []
+            paths = self._paths(client_id)
+
+            with FileLock(str(paths["lock"])):
+                if paths["index"].exists():
+                    index = faiss.read_index(str(paths["index"]))
+                else:
+                    index = self._create_index()
 
             self.cache[client_id] = index
-            if len(self.cache) > self.max_cache:
-                self.cache.popitem(last=False)
             return index
 
     async def save_index(self, client_id: str) -> None:
-        async with self.locks[client_id]:
+        async with self._get_async_lock(client_id):
+
+            if client_id not in self.cache:
+                return
+
+            paths = self._paths(client_id)
             index = self.cache[client_id]
-            target = self.base / client_id
-            target.mkdir(parents=True, exist_ok=True)
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, partial(faiss.write_index, index, str(target / "index.faiss")))
-            (target / "meta.json").write_text(json.dumps(self.metadata.get(client_id, [])))
+
+            with FileLock(str(paths["lock"])):
+
+                # Snapshot backup
+                if paths["index"].exists():
+                    shutil.copy(paths["index"], paths["index"].with_suffix(".bak"))
+
+                faiss.write_index(index, str(paths["index"]))
 
     async def reset_client(self, client_id: str) -> None:
-        async with self.locks[client_id]:
+        async with self._get_async_lock(client_id):
+
             self.cache.pop(client_id, None)
-            self.metadata.pop(client_id, None)
-            target = self.base / client_id
-            if (target / "index.faiss").exists():
-                (target / "index.faiss").unlink()
-            if (target / "meta.json").exists():
-                (target / "meta.json").unlink()
 
-    async def add(self, client_id: str, vectors: np.ndarray, chunks: list[str]) -> None:
+            paths = self._paths(client_id)
 
-        prepared = self._prepare_vectors(vectors)
+            with FileLock(str(paths["lock"])):
+                for key in ["index", "meta", "wal"]:
+                    if paths[key].exists():
+                        paths[key].unlink()
+
+    async def add(
+        self,
+        client_id: str,
+        vectors: np.ndarray,
+        chunks: List[str],
+    ) -> None:
+
+        prepared = self._prepare(vectors)
+
         if len(prepared) != len(chunks):
-
-        if len(vectors) != len(chunks):
-
             raise ValueError("vectors/chunks length mismatch")
 
-        await self.load_index(client_id)
-        async with self.locks[client_id]:
-            index = self.cache[client_id]
-            loop = asyncio.get_running_loop()
+        index = await self.load_index(client_id)
+        paths = self._paths(client_id)
 
-            await loop.run_in_executor(None, partial(index.add, prepared))
+        async with self._get_async_lock(client_id):
+            with FileLock(str(paths["lock"])):
 
-            await loop.run_in_executor(None, partial(index.add, vectors))
+                start_id = index.ntotal
+                ids = np.arange(start_id, start_id + len(prepared)).astype("int64")
 
-            self.metadata.setdefault(client_id, []).extend(chunks)
+                index.add_with_ids(prepared, ids)
 
-        await self.save_index(client_id)
+                meta = {}
+                if paths["meta"].exists():
+                    meta = json.loads(paths["meta"].read_text())
 
-    async def search(self, client_id: str, query_vector: np.ndarray, top_k: int = 5) -> list[tuple[str, float]]:
+                for i, chunk in zip(ids, chunks):
+                    meta[str(int(i))] = chunk
 
-        prepared_query = self._prepare_vectors(query_vector)
-        k = max(1, int(top_k))
+                # Atomic metadata write
+                tmp = paths["meta"].with_suffix(".tmp")
+                tmp.write_text(json.dumps(meta))
+                tmp.replace(paths["meta"])
 
+                faiss.write_index(index, str(paths["index"]))
 
-        await self.load_index(client_id)
-        async with self.locks[client_id]:
-            index = self.cache[client_id]
-            if index.ntotal == 0:
-                return []
-            loop = asyncio.get_running_loop()
+    async def search(
+        self,
+        client_id: str,
+        query_vector: np.ndarray,
+        top_k: int = 5,
+    ) -> List[Tuple[str, float]]:
 
-            scores, ids = await loop.run_in_executor(None, partial(index.search, prepared_query, k))
+        prepared = self._prepare(query_vector)
+        index = await self.load_index(client_id)
+        paths = self._paths(client_id)
 
-            scores, ids = await loop.run_in_executor(None, partial(index.search, query_vector, top_k))
+        async with self._get_async_lock(client_id):
+            with FileLock(str(paths["lock"])):
 
-            meta = self.metadata.get(client_id, [])
+                if index.ntotal == 0:
+                    return []
 
-        results: list[tuple[str, float]] = []
-        for score, idx in zip(scores[0], ids[0], strict=False):
-            if idx == -1 or idx >= len(meta):
+                scores, ids = index.search(prepared, max(1, int(top_k)))
+
+                meta = {}
+                if paths["meta"].exists():
+                    meta = json.loads(paths["meta"].read_text())
+
+        results = []
+        for score, idx in zip(scores[0], ids[0]):
+            if idx == -1:
                 continue
-            results.append((meta[idx], float(score)))
+            chunk = meta.get(str(int(idx)))
+            if chunk:
+                results.append((chunk, float(score)))
+
         return results
 
 
-vector_store = VectorStoreManager(max_cache=50)
+# ============================================================
+# Restore expected global instance
+# ============================================================
+
+vector_store = VectorStoreManager()

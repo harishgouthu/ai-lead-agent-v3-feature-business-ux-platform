@@ -44,21 +44,48 @@ async def test_list_document_chunks_returns_paginated_chunks():
             deleted_at=None,
         )
     ]
-    db = SimpleNamespace(execute=AsyncMock(side_effect=[_Result(scalar=SimpleNamespace(id=1, client_id="tenant-1")), _Result(scalar=1), _Result(rows=chunks)]))
+
+    db = SimpleNamespace(
+        execute=AsyncMock(
+            side_effect=[
+                _Result(scalar=SimpleNamespace(id=1, client_id="tenant-1")),  # document
+                _Result(scalar=1),  # total count
+                _Result(rows=chunks),  # paginated rows
+            ]
+        )
+    )
+
     user = SimpleNamespace(role=RoleEnum.owner, client_id="tenant-1")
 
-    out = await list_document_chunks(1, db=db, user=user)
+    # ✅ Pass skip and limit explicitly (avoid Query object issue)
+    out = await list_document_chunks(
+        document_id=1,
+        skip=0,
+        limit=50,
+        db=db,
+        user=user,
+    )
 
     assert out.total == 1
+    assert len(out.items) == 1
     assert out.items[0].id == 11
 
 
 @pytest.mark.asyncio
 async def test_list_document_chunks_returns_404_for_missing_document():
-    db = SimpleNamespace(execute=AsyncMock(return_value=_Result(scalar=None)))
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=_Result(scalar=None))
+    )
+
     user = SimpleNamespace(role=RoleEnum.owner, client_id="tenant-1")
 
     with pytest.raises(HTTPException) as exc:
-        await list_document_chunks(99, db=db, user=user)
+        await list_document_chunks(
+            document_id=99,
+            skip=0,
+            limit=50,
+            db=db,
+            user=user,
+        )
 
     assert exc.value.status_code == 404

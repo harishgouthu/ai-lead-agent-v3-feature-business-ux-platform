@@ -5,7 +5,7 @@
 # import secrets
 # from datetime import datetime, timezone
 #
-# from fastapi import APIRouter, Depends, HTTPException, Response, status
+# from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 # from fastapi.params import Depends as DependsParam
 # from pydantic import BaseModel, ConfigDict
 # from sqlalchemy import select, update
@@ -368,7 +368,7 @@ import hashlib
 import secrets
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, EmailStr
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -392,7 +392,6 @@ from app.schemas.auth import (
     UserResponse,
 )
 from app.services.email import email_service
-from app.core.security import create_invite_token
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -656,10 +655,10 @@ async def invite_viewer(
     - Generates signed invite token (48hr expiry)
     - Sends invite email via Brevo
     """
-    if current_user.role not in (RoleEnum.admin, RoleEnum.owner):
+    if current_user.role != RoleEnum.owner:
         raise HTTPException(status_code=403, detail="Only owners can invite team members.")
 
-    if current_user.role == RoleEnum.owner and not current_user.client_id:
+    if not current_user.client_id:
         raise HTTPException(status_code=400, detail="Owner has no tenant assigned.")
 
     client_id = current_user.client_id
@@ -722,10 +721,6 @@ async def invite_viewer(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-from fastapi import Query
-from fastapi import Query, Body
-from pydantic import BaseModel
-
 class AcceptInvitePasswordRequest(BaseModel):
     password: str
 
@@ -753,6 +748,10 @@ async def accept_invite(
     except (TypeError, ValueError, KeyError):
         raise HTTPException(status_code=400, detail="Invalid token payload.")
 
+    token_client_id = token_payload.get("client_id")
+    if not token_client_id:
+        raise HTTPException(status_code=400, detail="Invalid token payload.")
+
     user = (
         await db.execute(select(User).where(User.id == user_id))
     ).scalar_one_or_none()
@@ -768,6 +767,9 @@ async def accept_invite(
                 "message": "Invite already accepted."
             },
         )
+
+    if str(user.client_id) != str(token_client_id):
+        raise HTTPException(status_code=403, detail="Invite token tenant mismatch.")
 
     user.hashed_password = await hash_password_async(body.password)
     user.is_active = True

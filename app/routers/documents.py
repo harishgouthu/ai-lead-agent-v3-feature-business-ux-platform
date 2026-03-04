@@ -10,6 +10,7 @@ Admin scope: requires explicit `client_id` query param.
 import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi.params import Param
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,6 +48,9 @@ async def _resolve_client_scope(
     client_id: str | None,
 ) -> str:
     """Resolve tenant scope for the request with explicit admin handling."""
+    if isinstance(client_id, Param):
+        client_id = client_id.default
+
     if user.role == RoleEnum.owner:
         if not user.client_id:
             raise HTTPException(status_code=400, detail="User has no tenant assigned.")

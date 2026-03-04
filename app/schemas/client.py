@@ -3,13 +3,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, EmailStr
 
 from app.db.models import LeadCaptureMode
 
 
 class ClientCreate(BaseModel):
     name: str
+    owner_email: EmailStr
     slug: str
     system_prompt: str = ""
     bot_tone: str = "professional"

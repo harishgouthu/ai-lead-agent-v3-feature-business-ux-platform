@@ -80,6 +80,7 @@ def _validate_date_range(date_from: datetime | None, date_to: datetime | None) -
 
 
 
+
 def _safe_csv_cell(value: str | int | None) -> str:
     text = "" if value is None else str(value)
     # Mitigate CSV formula injection in spreadsheet clients.
@@ -155,12 +156,14 @@ async def export_leads_csv(
             lead.id,
 
 
+
             lead.name,
             lead.phone,
             lead.email or "",
             lead.requirement,
             lead.source.value if hasattr(lead.source, "value") else str(lead.source),
             lead.status.value if hasattr(lead.status, "value") else str(lead.status),
+
 
 
             _safe_csv_cell(lead.name),

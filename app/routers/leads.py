@@ -298,6 +298,18 @@ def _build_lead_filters(
     return conditions
 
 
+def _validate_date_range(date_from: datetime | None, date_to: datetime | None) -> None:
+    """Reject invalid ranges where date_from is greater than date_to."""
+    if date_from is None or date_to is None:
+        return
+
+    left = date_from if date_from.tzinfo else date_from.replace(tzinfo=timezone.utc)
+    right = date_to if date_to.tzinfo else date_to.replace(tzinfo=timezone.utc)
+
+    if left > right:
+        raise HTTPException(status_code=400, detail="date_from must be less than or equal to date_to.")
+
+
 # ── List leads ─────────────────────────────────────────────────────────────────
 
 @router.get("/{client_id}", response_model=LeadListResponse)
@@ -316,6 +328,7 @@ async def list_leads(
     Supports filtering by status, date range, with pagination.
     """
     _enforce_client_scope(user, client_id)
+    _validate_date_range(date_from, date_to)
 
     where_clause = and_(*_build_lead_filters(client_id, status, date_from, date_to))
 
@@ -359,6 +372,7 @@ async def export_leads_csv(
     For full exports beyond the limit, use a background job.
     """
     _enforce_client_scope(user, client_id)
+    _validate_date_range(date_from, date_to)
 
     where_clause = and_(*_build_lead_filters(client_id, status, date_from, date_to))
 
@@ -385,8 +399,8 @@ async def export_leads_csv(
             lead.phone,
             lead.email or "",
             lead.requirement,
-            lead.source.value,
-            lead.status.value,
+            lead.source.value if hasattr(lead.source, "value") else str(lead.source),
+            lead.status.value if hasattr(lead.status, "value") else str(lead.status),
             lead.captured_at.isoformat(),
             lead.notes or "",
         ])

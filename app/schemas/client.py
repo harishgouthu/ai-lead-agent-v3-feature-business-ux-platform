@@ -11,7 +11,7 @@ from app.db.models import LeadCaptureMode
 class ClientCreate(BaseModel):
     name: str
     owner_email: EmailStr
-    slug: str
+    slug: str | None = None
     system_prompt: str = ""
     bot_tone: str = "professional"
     language: str = "en"
@@ -72,7 +72,7 @@ class ClientListResponse(BaseModel):
 class ClientOut(BaseModel):
     id: str
     name: str
-    slug: str
+    slug: str | None = None
     fallback_message: str
 
     model_config = ConfigDict(from_attributes=True)

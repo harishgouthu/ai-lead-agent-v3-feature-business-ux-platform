@@ -7,11 +7,8 @@ from dataclasses import dataclass, field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.prompts import LEAD_COMPLETE_MESSAGE
-from app.db.models import ChannelEnum, ChatSession, Lead
+from app.db.models import ChannelEnum, ChatSession, Lead, LeadFSMState
 from app.services.notification import notify_new_lead
-
-VALID_STATES = ["IDLE", "COLLECTING_NAME", "COLLECTING_PHONE", "COLLECTING_REQUIREMENT", "COMPLETE"]
-
 
 @dataclass
 class LeadFSM:
@@ -23,23 +20,25 @@ class LeadFSM:
     def transition(self, user_input: str) -> tuple[str, str | None]:
         """Apply FSM transition for the next user input."""
         text = user_input.strip()
-        if self.state not in VALID_STATES:
+        if self.state not in {"IDLE", "COLLECTING", "CONFIRMING", "CAPTURED"}:
             self.state = "IDLE"
 
         if self.state == "IDLE":
-            self.state = "COLLECTING_NAME"
-            return self.state, None
-        if self.state == "COLLECTING_NAME":
+            self.state = "COLLECTING"
+            self.data["_step"] = "name"
+            return self.state, "ask_name"
+        if self.state == "COLLECTING" and self.data.get("_step", "name") == "name":
             self.data["name"] = text
-            self.state = "COLLECTING_PHONE"
-            return self.state, None
-        if self.state == "COLLECTING_PHONE":
+            self.data["_step"] = "phone"
+            return self.state, "ask_phone"
+        if self.state == "COLLECTING" and self.data.get("_step") == "phone":
             self.data["phone"] = text
-            self.state = "COLLECTING_REQUIREMENT"
-            return self.state, None
-        if self.state == "COLLECTING_REQUIREMENT":
+            self.data["_step"] = "requirement"
+            return self.state, "ask_requirement"
+        if self.state == "COLLECTING" and self.data.get("_step") == "requirement":
             self.data["requirement"] = text
-            self.state = "COMPLETE"
+            self.state = "CAPTURED"
+            self.data.pop("_step", None)
             return self.state, "complete"
         return self.state, None
 
@@ -53,7 +52,7 @@ class LeadFSM:
     ) -> tuple[str, str | None, str | None]:
         """Transition, persist session state, and create lead on completion."""
         state, marker = self.transition(user_input)
-        session.lead_fsm_state = state
+        session.lead_fsm_state = LeadFSMState(state)
         session.context_data = self.data
 
         completion_message: str | None = None

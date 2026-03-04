@@ -66,7 +66,7 @@ def should_enter_lead_flow(lead_capture_mode: LeadCaptureMode, fsm_state: str, i
     """Determine whether this turn should use lead-capture FSM."""
     if lead_capture_mode == LeadCaptureMode.disabled:
         return False
-    if fsm_state not in {"IDLE", "COMPLETE"}:
+    if fsm_state not in {"IDLE", "CAPTURED"}:
         return True
     if lead_capture_mode == LeadCaptureMode.always:
         return True
@@ -171,8 +171,8 @@ async def orchestrate(
         fsm = LeadFSM(state=session.lead_fsm_state, data=session.context_data or {})
 
         if should_enter_lead_flow(client.lead_capture_mode, fsm.state, intent):
-            state, marker, done_reply = await fsm.transition_and_persist(db, session, message, client_id, channel)
-            reply = done_reply if marker == "complete" else LEAD_QUESTIONS.get(state, fallback)
+            _, marker, done_reply = await fsm.transition_and_persist(db, session, message, client_id, channel)
+            reply = done_reply if marker == "complete" else LEAD_QUESTIONS.get(marker or "", fallback)
         else:
             context_chunks = await retrieve_context(client_id, message, top_k=5, threshold=0.3)
             context_chunks = filter_context_by_intent(intent, context_chunks)

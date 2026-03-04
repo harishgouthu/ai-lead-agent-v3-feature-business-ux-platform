@@ -25,10 +25,17 @@ class _Result:
 
 
 class FakeDBSession:
-    def __init__(self, value):
+    def __init__(self, value, expected_client_id: str | None = None):
         self._value = value
+        self._expected_client_id = expected_client_id
 
-    async def execute(self, _query):
+    async def execute(self, query):
+        params = query.compile().params
+        query_client_id = params.get("id_1")
+
+        if self._expected_client_id is not None and query_client_id != self._expected_client_id:
+            return _Result(None)
+
         return _Result(self._value)
 
 
@@ -44,7 +51,7 @@ async def test_validate_client_api_key_accepts_short_lived_chat_token():
         slug="tenant",
         api_key_hash=hash_api_key("master"),
     )
-    db = FakeDBSession(client)
+    db = FakeDBSession(client, expected_client_id="tenant-1")
 
     token = create_chat_token(
         client_id="tenant-1",
@@ -72,7 +79,7 @@ async def test_validate_client_api_key_rejects_chat_token_for_wrong_tenant():
         slug="tenant",
         api_key_hash=hash_api_key("master"),
     )
-    db = FakeDBSession(client)
+    db = FakeDBSession(client, expected_client_id="tenant-1")
 
     token = create_chat_token(
         client_id="tenant-2",
@@ -101,23 +108,13 @@ async def test_validate_client_api_key_requires_client_id_path_param():
         slug="tenant",
         api_key_hash=hash_api_key("master"),
     )
-    db = FakeDBSession(client)
+    db = FakeDBSession(client, expected_client_id="tenant-1")
 
-    # New enterprise behavior:
-    # Missing client_id should not authenticate.
-    # It may either:
-    # - return None
-    # - or raise standardized HTTPException
-    try:
-        result = await validate_client_api_key(
+    with pytest.raises(HTTPException) as exc:
+        await validate_client_api_key(
             db=db,
             client_id=None,
             x_api_key="master",
         )
 
-        # If no exception raised → must not authenticate
-        assert result is None
-
-    except HTTPException as exc:
-        # If exception raised → must be auth-related
-        assert exc.status_code in (400, 401, 403, 404, 422)
+    assert exc.value.status_code == 404

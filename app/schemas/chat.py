@@ -49,6 +49,14 @@ class ChatRequest(BaseModel):
         return value
 
 
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("message is required")
+        return value
+
+
 class ChatMessageResponse(BaseModel):
     id: int
     session_id: str

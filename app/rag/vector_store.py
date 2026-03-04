@@ -71,22 +71,32 @@ class VectorStoreManager:
                 (target / "meta.json").unlink()
 
     async def add(self, client_id: str, vectors: np.ndarray, chunks: list[str]) -> None:
+
         prepared = self._prepare_vectors(vectors)
         if len(prepared) != len(chunks):
+
+        if len(vectors) != len(chunks):
+
             raise ValueError("vectors/chunks length mismatch")
 
         await self.load_index(client_id)
         async with self.locks[client_id]:
             index = self.cache[client_id]
             loop = asyncio.get_running_loop()
+
             await loop.run_in_executor(None, partial(index.add, prepared))
+
+            await loop.run_in_executor(None, partial(index.add, vectors))
+
             self.metadata.setdefault(client_id, []).extend(chunks)
 
         await self.save_index(client_id)
 
     async def search(self, client_id: str, query_vector: np.ndarray, top_k: int = 5) -> list[tuple[str, float]]:
+
         prepared_query = self._prepare_vectors(query_vector)
         k = max(1, int(top_k))
+
 
         await self.load_index(client_id)
         async with self.locks[client_id]:
@@ -94,7 +104,11 @@ class VectorStoreManager:
             if index.ntotal == 0:
                 return []
             loop = asyncio.get_running_loop()
+
             scores, ids = await loop.run_in_executor(None, partial(index.search, prepared_query, k))
+
+            scores, ids = await loop.run_in_executor(None, partial(index.search, query_vector, top_k))
+
             meta = self.metadata.get(client_id, [])
 
         results: list[tuple[str, float]] = []

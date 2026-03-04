@@ -257,20 +257,22 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Support both int and UUID string user IDs
+    # User.id is integer in this project; reject non-integer sub early.
     try:
-        user = (
-            await db.execute(
-                select(User).where(User.id == int(user_id))
-            )
-        ).scalar_one_or_none()
+        parsed_user_id = int(user_id)
     except (ValueError, TypeError):
-        # user_id is not an int — try string comparison (UUID)
-        user = (
-            await db.execute(
-                select(User).where(User.id == user_id)
-            )
-        ).scalar_one_or_none()
+        logger.warning("JWT sub is not a valid integer user id: sub=%s", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user = (
+        await db.execute(
+            select(User).where(User.id == parsed_user_id)
+        )
+    ).scalar_one_or_none()
 
     if user is None:
         logger.warning("JWT references non-existent user: sub=%s", user_id)

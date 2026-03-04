@@ -3,14 +3,14 @@
 # import time
 # from collections import defaultdict, deque
 #
-# from fastapi import APIRouter, Depends, HTTPException, Response
+# from fastapi import APIRouter, Depends, Header, HTTPException, Response
 # from redis.asyncio import Redis
 # from sqlalchemy import select
 # from sqlalchemy.ext.asyncio import AsyncSession
 #
 # from app.core.config import get_settings
 # from app.core.dependencies import get_current_user, validate_client_api_key
-# from app.core.security import create_chat_token
+# from app.core.security import create_chat_token, decode_token
 # from app.db.models import Client, RoleEnum, User
 # from app.db.session import get_db
 # from app.schemas.chat import ChatRequest, ChatResponse, ChatTokenRequest, ChatTokenResponse
@@ -116,14 +116,14 @@ import logging
 import time
 from collections import defaultdict, deque
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from redis.asyncio import Redis, ConnectionPool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.dependencies import get_current_user, validate_client_api_key
-from app.core.security import create_chat_token
+from app.core.security import create_chat_token, decode_token
 from app.db.models import Client, RoleEnum, User
 from app.db.session import get_db
 from app.schemas.chat import ChatRequest, ChatResponse, ChatTokenRequest, ChatTokenResponse
@@ -260,6 +260,7 @@ async def chat(
     response: Response,
     db: AsyncSession = Depends(get_db),
     client: Client = Depends(validate_client_api_key),
+    x_chat_token: str | None = Header(default=None),
 ) -> ChatResponse:
     """
     Process a visitor chat message.
@@ -273,6 +274,16 @@ async def chat(
 
     if not client.is_active:
         raise HTTPException(status_code=403, detail="Tenant is inactive.")
+
+    if x_chat_token:
+        try:
+            chat_payload = decode_token(x_chat_token)
+        except ValueError:
+            raise HTTPException(status_code=401, detail="Invalid or expired chat token.")
+
+        token_session = chat_payload.get("sid")
+        if token_session and token_session != payload.session_external_id:
+            raise HTTPException(status_code=403, detail="Chat token does not match the session.")
 
     if await _is_rate_limited(client_id):
         response.headers["Retry-After"] = str(_RATE_WINDOW_SECONDS)

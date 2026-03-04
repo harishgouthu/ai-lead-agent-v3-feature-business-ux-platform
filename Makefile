@@ -1,7 +1,11 @@
 PYTHON ?= python
 APP_HOST ?= http://127.0.0.1:8000
 
+
+.PHONY: test test-unit test-functional test-e2e test-performance test-coverage load-test lint typecheck deps-check security qa
+
 .PHONY: test test-unit test-functional test-e2e test-performance test-coverage load-test lint typecheck deps-check qa
+
 
 test:
 	pytest
@@ -39,3 +43,9 @@ qa: lint typecheck test-coverage
 
 deps-check:
 	diff -u requirements.txt requirements.lock
+
+
+security:
+	bandit -q -r app
+	pip-audit -r requirements.lock
+

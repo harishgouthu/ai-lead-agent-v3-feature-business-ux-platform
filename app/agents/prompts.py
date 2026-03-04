@@ -21,18 +21,15 @@ RAG_USER_PROMPT_TEMPLATE = (
     "Rules:\n"
 
     "1) For INFO intent, answer the user's asked topic first (services, pricing, timing, etc.) from context.\n"
-    "1b) Keep INFO answers concise and do NOT add legal/policy disclaimers unless user asks for them.\n"
-
-    "1) For INFO intent, prioritize service/policy information from context.\n"
-
-    "2) Ask lead-qualification questions only when intent is LEAD or the lead flow is active.\n"
-    "3) If context is insufficient, say so and offer human support."
+    "2) Keep INFO answers concise and do NOT add legal/policy disclaimers unless user asks for them.\n"
+    "3) Ask lead-qualification questions only when intent is LEAD or the lead flow is active.\n"
+    "4) If context is insufficient, say so and offer human support."
 )
 
 LEAD_QUESTIONS = {
-    "COLLECTING_NAME": "May I have your full name?",
-    "COLLECTING_PHONE": "Please share your phone number with country code.",
-    "COLLECTING_REQUIREMENT": "What requirement can we help you with?",
+    "ask_name": "May I have your full name?",
+    "ask_phone": "Please share your phone number with country code.",
+    "ask_requirement": "What requirement can we help you with?",
 }
 
 LEAD_COMPLETE_MESSAGE = "Thanks! Our team will contact you shortly."

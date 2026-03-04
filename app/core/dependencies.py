@@ -257,20 +257,22 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Support both int and UUID string user IDs
+    # User.id is integer in this project; reject non-integer sub early.
     try:
-        user = (
-            await db.execute(
-                select(User).where(User.id == int(user_id))
-            )
-        ).scalar_one_or_none()
+        parsed_user_id = int(user_id)
     except (ValueError, TypeError):
-        # user_id is not an int — try string comparison (UUID)
-        user = (
-            await db.execute(
-                select(User).where(User.id == user_id)
-            )
-        ).scalar_one_or_none()
+        logger.warning("JWT sub is not a valid integer user id: sub=%s", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user = (
+        await db.execute(
+            select(User).where(User.id == parsed_user_id)
+        )
+    ).scalar_one_or_none()
 
     if user is None:
         logger.warning("JWT references non-existent user: sub=%s", user_id)
@@ -366,11 +368,13 @@ async def validate_client_api_key(
 
     # ── Try API key first ──────────────────────────────────────────────────────
     if x_api_key:
-        if verify_api_key(x_api_key, client.api_key_hash):
+        normalized_api_key = x_api_key.strip()
+        if verify_api_key(normalized_api_key, client.api_key_hash):
             return client
         logger.warning(
-            "Invalid API key attempt: client_id=%s",
+            "Invalid API key attempt: client_id=%s provided_length=%s",
             client_id,
+            len(normalized_api_key),
         )
 
     # ── Try chat token ─────────────────────────────────────────────────────────

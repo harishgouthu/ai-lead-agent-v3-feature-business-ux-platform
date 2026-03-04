@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
-from app.db.models import ContentTypeEnum
+from app.db.models import ContentTypeEnum, RoleEnum
 from app.routers.documents import list_document_chunks
 
 
@@ -44,10 +44,10 @@ async def test_list_document_chunks_returns_paginated_chunks():
             deleted_at=None,
         )
     ]
-    db = SimpleNamespace(execute=AsyncMock(side_effect=[_Result(scalar=1), _Result(scalar=1), _Result(rows=chunks)]))
-    client = SimpleNamespace(id="tenant-1")
+    db = SimpleNamespace(execute=AsyncMock(side_effect=[_Result(scalar=SimpleNamespace(id=1, client_id="tenant-1")), _Result(scalar=1), _Result(rows=chunks)]))
+    user = SimpleNamespace(role=RoleEnum.owner, client_id="tenant-1")
 
-    out = await list_document_chunks(1, db=db, client=client)
+    out = await list_document_chunks(1, db=db, user=user)
 
     assert out.total == 1
     assert out.items[0].id == 11
@@ -56,9 +56,9 @@ async def test_list_document_chunks_returns_paginated_chunks():
 @pytest.mark.asyncio
 async def test_list_document_chunks_returns_404_for_missing_document():
     db = SimpleNamespace(execute=AsyncMock(return_value=_Result(scalar=None)))
-    client = SimpleNamespace(id="tenant-1")
+    user = SimpleNamespace(role=RoleEnum.owner, client_id="tenant-1")
 
     with pytest.raises(HTTPException) as exc:
-        await list_document_chunks(99, db=db, client=client)
+        await list_document_chunks(99, db=db, user=user)
 
     assert exc.value.status_code == 404

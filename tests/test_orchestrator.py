@@ -51,7 +51,7 @@ def test_should_enter_lead_flow_respects_mode_and_state():
     assert should_enter_lead_flow(LeadCaptureMode.intent, "IDLE", "INFO") is False
     assert should_enter_lead_flow(LeadCaptureMode.intent, "IDLE", "LEAD") is True
     assert should_enter_lead_flow(LeadCaptureMode.always, "IDLE", "INFO") is True
-    assert should_enter_lead_flow(LeadCaptureMode.intent, "COLLECTING_NAME", "INFO") is True
+    assert should_enter_lead_flow(LeadCaptureMode.intent, "COLLECTING", "INFO") is True
 
 
 

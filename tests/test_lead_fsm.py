@@ -3,9 +3,18 @@ from app.agents.lead_fsm import LeadFSM
 
 def test_fsm_flow():
     fsm = LeadFSM()
-    assert fsm.transition('hi')[0] == 'COLLECTING_NAME'
-    assert fsm.transition('John')[0] == 'COLLECTING_PHONE'
-    assert fsm.transition('123')[0] == 'COLLECTING_REQUIREMENT'
+    state, marker = fsm.transition('hi')
+    assert state == 'COLLECTING'
+    assert marker == 'ask_name'
+
+    state, marker = fsm.transition('John')
+    assert state == 'COLLECTING'
+    assert marker == 'ask_phone'
+
+    state, marker = fsm.transition('123')
+    assert state == 'COLLECTING'
+    assert marker == 'ask_requirement'
+
     state, marker = fsm.transition('need help')
-    assert state == 'COMPLETE'
+    assert state == 'CAPTURED'
     assert marker == 'complete'

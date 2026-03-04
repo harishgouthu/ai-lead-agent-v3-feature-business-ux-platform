@@ -17,7 +17,7 @@ class VectorStoreManager:
         self.cache: OrderedDict[str, faiss.IndexFlatIP] = OrderedDict()
         self.metadata: dict[str, list[str]] = {}
         self.locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
-        self.base = get_settings().data_dir / 'vector_store'
+        self.base = get_settings().data_dir / "vector_store"
         self.base.mkdir(parents=True, exist_ok=True)
 
     async def load_index(self, client_id: str, dim: int = 384) -> faiss.IndexFlatIP:
@@ -25,8 +25,9 @@ class VectorStoreManager:
             if client_id in self.cache:
                 self.cache.move_to_end(client_id)
                 return self.cache[client_id]
-            idx_path = self.base / client_id / 'index.faiss'
-            meta_path = self.base / client_id / 'meta.json'
+
+            idx_path = self.base / client_id / "index.faiss"
+            meta_path = self.base / client_id / "meta.json"
             if idx_path.exists():
                 loop = asyncio.get_running_loop()
                 index = await loop.run_in_executor(None, partial(faiss.read_index, str(idx_path)))
@@ -34,6 +35,7 @@ class VectorStoreManager:
             else:
                 index = faiss.IndexFlatIP(dim)
                 self.metadata[client_id] = []
+
             self.cache[client_id] = index
             if len(self.cache) > self.max_cache:
                 self.cache.popitem(last=False)
@@ -45,39 +47,47 @@ class VectorStoreManager:
             target = self.base / client_id
             target.mkdir(parents=True, exist_ok=True)
             loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, partial(faiss.write_index, index, str(target / 'index.faiss')))
-            (target / 'meta.json').write_text(json.dumps(self.metadata.get(client_id, [])))
-
+            await loop.run_in_executor(None, partial(faiss.write_index, index, str(target / "index.faiss")))
+            (target / "meta.json").write_text(json.dumps(self.metadata.get(client_id, [])))
 
     async def reset_client(self, client_id: str) -> None:
         async with self.locks[client_id]:
             self.cache.pop(client_id, None)
             self.metadata.pop(client_id, None)
             target = self.base / client_id
-            if (target / 'index.faiss').exists():
-                (target / 'index.faiss').unlink()
-            if (target / 'meta.json').exists():
-                (target / 'meta.json').unlink()
+            if (target / "index.faiss").exists():
+                (target / "index.faiss").unlink()
+            if (target / "meta.json").exists():
+                (target / "meta.json").unlink()
 
     async def add(self, client_id: str, vectors: np.ndarray, chunks: list[str]) -> None:
-        index = await self.load_index(client_id)
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, partial(index.add, vectors))
-        self.metadata.setdefault(client_id, []).extend(chunks)
+        if len(vectors) != len(chunks):
+            raise ValueError("vectors/chunks length mismatch")
+
+        await self.load_index(client_id)
+        async with self.locks[client_id]:
+            index = self.cache[client_id]
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, partial(index.add, vectors))
+            self.metadata.setdefault(client_id, []).extend(chunks)
+
         await self.save_index(client_id)
 
     async def search(self, client_id: str, query_vector: np.ndarray, top_k: int = 5) -> list[tuple[str, float]]:
-        index = await self.load_index(client_id)
-        if index.ntotal == 0:
-            return []
-        loop = asyncio.get_running_loop()
-        scores, ids = await loop.run_in_executor(None, partial(index.search, query_vector, top_k))
+        await self.load_index(client_id)
+        async with self.locks[client_id]:
+            index = self.cache[client_id]
+            if index.ntotal == 0:
+                return []
+            loop = asyncio.get_running_loop()
+            scores, ids = await loop.run_in_executor(None, partial(index.search, query_vector, top_k))
+            meta = self.metadata.get(client_id, [])
+
         results: list[tuple[str, float]] = []
         for score, idx in zip(scores[0], ids[0], strict=False):
-            if idx == -1:
+            if idx == -1 or idx >= len(meta):
                 continue
-            chunk = self.metadata.get(client_id, [])[idx]
-            results.append((chunk, float(score)))
+            results.append((meta[idx], float(score)))
         return results
 
 

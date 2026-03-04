@@ -230,6 +230,16 @@ async def _resolve_client(db: AsyncSession, value: dict) -> Client | None:
     return None
 
 
+def _is_duplicate_message_id(message_id: str, seen_message_ids: set[str]) -> bool:
+    normalized = message_id.strip()
+    if not normalized:
+        return False
+    if normalized in seen_message_ids:
+        return True
+    seen_message_ids.add(normalized)
+    return False
+
+
 # ── Inbound message handler ────────────────────────────────────────────────────
 
 @router.post("/whatsapp", status_code=status.HTTP_200_OK)
@@ -248,8 +258,9 @@ async def whatsapp_webhook(
       1. Verify HMAC signature
       2. Parse payload
       3. Resolve tenant by phone_number_id
-      4. Route to shared chat orchestrator
-      5. Commit per message (partial batch success preserved)
+      4. Skip duplicate message ids within the same webhook payload
+      5. Route to shared chat orchestrator
+      6. Commit per message (partial batch success preserved)
     """
     settings = get_settings()
 
@@ -283,6 +294,7 @@ async def whatsapp_webhook(
     # ── Process entries ───────────────────────────────────────────────────────
     processed = 0
     skipped = 0
+    seen_message_ids: set[str] = set()
 
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
@@ -309,6 +321,11 @@ async def whatsapp_webhook(
                         "message_id=%s",
                         message_id,
                     )
+                    skipped += 1
+                    continue
+
+                if _is_duplicate_message_id(message_id, seen_message_ids):
+                    logger.info("WhatsApp webhook duplicate skipped: message_id=%s", message_id)
                     skipped += 1
                     continue
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.db.models import ContentTypeEnum, DocumentStatus, IngestionStatus
 
@@ -11,6 +11,13 @@ class DocumentUploadRequest(BaseModel):
     client_id: str
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    @field_validator("client_id")
+    @classmethod
+    def validate_client_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("client_id is required")
+        return value
 
 
 class DocumentResponse(BaseModel):

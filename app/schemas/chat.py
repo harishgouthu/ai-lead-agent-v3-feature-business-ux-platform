@@ -27,9 +27,6 @@ class ChatTokenResponse(BaseModel):
     expires_in_seconds: int
 
 
-from pydantic import BaseModel, ConfigDict, field_validator
-
-
 class ChatRequest(BaseModel):
     message: str
     session_external_id: str
@@ -43,14 +40,14 @@ class ChatRequest(BaseModel):
     @field_validator("session_external_id")
     @classmethod
     def validate_session_external_id(cls, value: str) -> str:
-        if not value:
+        if not value.strip():
             raise ValueError("session_external_id is required")
         return value
 
     @field_validator("message")
     @classmethod
     def validate_message(cls, value: str) -> str:
-        if not value:
+        if not value.strip():
             raise ValueError("message is required")
         return value
 

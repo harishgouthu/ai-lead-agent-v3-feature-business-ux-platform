@@ -368,11 +368,13 @@ async def validate_client_api_key(
 
     # ── Try API key first ──────────────────────────────────────────────────────
     if x_api_key:
-        if verify_api_key(x_api_key, client.api_key_hash):
+        normalized_api_key = x_api_key.strip()
+        if verify_api_key(normalized_api_key, client.api_key_hash):
             return client
         logger.warning(
-            "Invalid API key attempt: client_id=%s",
+            "Invalid API key attempt: client_id=%s provided_length=%s",
             client_id,
+            len(normalized_api_key),
         )
 
     # ── Try chat token ─────────────────────────────────────────────────────────

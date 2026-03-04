@@ -173,26 +173,64 @@ logger = logging.getLogger(__name__)
 
 # ── SSL context ────────────────────────────────────────────────────────────────
 
+import ssl
+from urllib.parse import urlparse
+
+
 def _build_connect_args() -> dict:
     """
     Build driver-level connect_args based on database URL and environment.
 
     PostgreSQL production:
-      - SSL with CERT_REQUIRED + check_hostname
-      - Prepared statement cache disabled (prevents InvalidCachedStatementError
-        after schema changes or failover reconnects)
+      - SSL with CERT_REQUIRED + hostname validation
+      - Prepared statement cache disabled (prevents InvalidCachedStatementError)
 
     PostgreSQL development:
-      - SSL disabled (local connections)
-      - Prepared statement cache still disabled for consistency
+      - SSL disabled for localhost
+      - Prepared statement cache disabled for consistency
 
     SQLite:
       - No extra args needed
     """
     settings = get_settings()
+    database_url = settings.database_url
 
-    if "postgresql" not in settings.database_url:
+    # SQLite → no connect args
+    if not database_url.startswith("postgresql"):
         return {}
+
+    parsed = urlparse(database_url)
+    hostname = parsed.hostname
+
+    # Always disable prepared statement cache for asyncpg stability
+    base_args = {
+        "statement_cache_size": 0
+    }
+
+    # Hosted / production DB → enforce SSL
+    if settings.environment in {"production", "staging"}:
+        ssl_context = ssl.create_default_context()
+        ssl_context.check_hostname = True
+        ssl_context.verify_mode = ssl.CERT_REQUIRED
+
+        return {
+            **base_args,
+            "ssl": ssl_context,
+        }
+
+    # If hostname is not localhost → likely hosted DB
+    if hostname and hostname not in {"localhost", "127.0.0.1"}:
+        ssl_context = ssl.create_default_context()
+        ssl_context.check_hostname = True
+        ssl_context.verify_mode = ssl.CERT_REQUIRED
+
+        return {
+            **base_args,
+            "ssl": ssl_context,
+        }
+
+    # Local development (no SSL)
+    return base_args
 
     connect_args: dict = {
         # Disable asyncpg prepared statement cache.
@@ -218,24 +256,17 @@ def _build_connect_args() -> dict:
 # ── Engine factory ─────────────────────────────────────────────────────────────
 
 def _create_engine():
-    """
-    Create async SQLAlchemy engine from current settings.
-    Called lazily — not at module import time — so settings can be
-    patched in tests before the engine is created.
-    """
     settings = get_settings()
 
     return create_async_engine(
         settings.database_url,
         echo=settings.environment == "development",
-        future=True,
-        pool_pre_ping=True,                             # Validate connections before use
-        pool_recycle=300,                               # Recycle after 5 minutes
-        pool_size=getattr(settings, "db_pool_size", 10),          # Tunable via settings
-        max_overflow=getattr(settings, "db_max_overflow", 20),    # Burst connections
+        pool_pre_ping=True,
+        pool_recycle=300,
+        pool_size=getattr(settings, "db_pool_size", 10),
+        max_overflow=getattr(settings, "db_max_overflow", 20),
         connect_args=_build_connect_args(),
     )
-
 
 # ── Lazy engine + session factory ──────────────────────────────────────────────
 # Engine created on first access, not at import time.

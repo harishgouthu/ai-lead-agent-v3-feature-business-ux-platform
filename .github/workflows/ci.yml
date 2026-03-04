@@ -32,3 +32,12 @@ jobs:
         run: make test-performance
       - name: Coverage
         run: make test-coverage
+
+
+  docker-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Docker image build
+        run: docker build -f docker/Dockerfile .

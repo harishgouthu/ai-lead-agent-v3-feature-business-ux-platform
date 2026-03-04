@@ -65,6 +65,19 @@ def _build_lead_filters(
     return conditions
 
 
+
+def _validate_date_range(date_from: datetime | None, date_to: datetime | None) -> None:
+    """Reject invalid ranges where date_from is greater than date_to."""
+    if date_from is None or date_to is None:
+        return
+
+    left = date_from if date_from.tzinfo else date_from.replace(tzinfo=timezone.utc)
+    right = date_to if date_to.tzinfo else date_to.replace(tzinfo=timezone.utc)
+
+    if left > right:
+        raise HTTPException(status_code=400, detail="date_from must be less than or equal to date_to.")
+
+
 def _safe_csv_cell(value: str | int | None) -> str:
     text = "" if value is None else str(value)
     # Mitigate CSV formula injection in spreadsheet clients.
@@ -138,12 +151,21 @@ async def export_leads_csv(
     for lead in leads:
         writer.writerow([
             lead.id,
+
+            lead.name,
+            lead.phone,
+            lead.email or "",
+            lead.requirement,
+            lead.source.value if hasattr(lead.source, "value") else str(lead.source),
+            lead.status.value if hasattr(lead.status, "value") else str(lead.status),
+
             _safe_csv_cell(lead.name),
             _safe_csv_cell(lead.phone),
             _safe_csv_cell(lead.email or ""),
             _safe_csv_cell(lead.requirement),
             lead.source.value,
             lead.status.value,
+
             lead.captured_at.isoformat(),
             _safe_csv_cell(lead.notes or ""),
         ])

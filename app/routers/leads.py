@@ -66,6 +66,7 @@ def _build_lead_filters(
 
 
 
+
 def _validate_date_range(date_from: datetime | None, date_to: datetime | None) -> None:
     """Reject invalid ranges where date_from is greater than date_to."""
     if date_from is None or date_to is None:
@@ -76,6 +77,7 @@ def _validate_date_range(date_from: datetime | None, date_to: datetime | None) -
 
     if left > right:
         raise HTTPException(status_code=400, detail="date_from must be less than or equal to date_to.")
+
 
 
 def _safe_csv_cell(value: str | int | None) -> str:
@@ -152,12 +154,14 @@ async def export_leads_csv(
         writer.writerow([
             lead.id,
 
+
             lead.name,
             lead.phone,
             lead.email or "",
             lead.requirement,
             lead.source.value if hasattr(lead.source, "value") else str(lead.source),
             lead.status.value if hasattr(lead.status, "value") else str(lead.status),
+
 
             _safe_csv_cell(lead.name),
             _safe_csv_cell(lead.phone),

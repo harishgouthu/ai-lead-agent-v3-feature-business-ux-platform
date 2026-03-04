@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
-from app.routers.clients import create_client, delete_client, get_client, list_clients, update_client
+from app.routers.clients import create_client, deactivate_client, get_client, list_clients, update_client
 from app.db.models import RoleEnum
 from app.schemas.client import ClientCreate, ClientUpdate
 
@@ -16,6 +16,12 @@ class _ScalarResult:
 
     def scalar_one_or_none(self):
         return self._value
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return self._value if isinstance(self._value, list) else []
 
 
 class _Rows:
@@ -34,13 +40,14 @@ class _Rows:
 
 @pytest.mark.asyncio
 async def test_create_client_rejects_duplicate_slug_before_insert():
-    payload = ClientCreate(name='Demo Clinic', slug='demo-clinic')
+    payload = ClientCreate(name='Demo Clinic', owner_email='owner@example.com', slug='demo-clinic')
     db = SimpleNamespace(
         execute=AsyncMock(return_value=_ScalarResult('existing-client-id')),
         add=Mock(),
         commit=AsyncMock(),
         rollback=AsyncMock(),
         refresh=AsyncMock(),
+        flush=AsyncMock(),
     )
     user = SimpleNamespace(role=RoleEnum.admin)
 
@@ -48,20 +55,21 @@ async def test_create_client_rejects_duplicate_slug_before_insert():
         await create_client(payload=payload, db=db, user=user)
 
     assert exc.value.status_code == 409
-    assert exc.value.detail == 'Client slug already exists'
+    assert exc.value.detail == 'Client slug already exists.'
     db.add.assert_not_called()
     db.commit.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_create_client_rolls_back_when_duplicate_slug_race_happens():
-    payload = ClientCreate(name='Demo Clinic', slug='demo-clinic')
+    payload = ClientCreate(name='Demo Clinic', owner_email='owner@example.com', slug='demo-clinic')
     db = SimpleNamespace(
         execute=AsyncMock(return_value=_ScalarResult(None)),
         add=Mock(),
         commit=AsyncMock(side_effect=IntegrityError('insert', {}, Exception('duplicate slug'))),
         rollback=AsyncMock(),
         refresh=AsyncMock(),
+        flush=AsyncMock(),
     )
     user = SimpleNamespace(role=RoleEnum.admin)
 
@@ -69,7 +77,7 @@ async def test_create_client_rolls_back_when_duplicate_slug_race_happens():
         await create_client(payload=payload, db=db, user=user)
 
     assert exc.value.status_code == 409
-    assert exc.value.detail == 'Client slug already exists'
+    assert exc.value.detail == 'Client slug already exists.'
     db.rollback.assert_awaited_once()
 
 
@@ -82,7 +90,7 @@ async def test_list_clients_requires_admin_role():
         await list_clients(db=db, user=user)
 
     assert exc.value.status_code == 403
-    assert exc.value.detail == 'Admin only'
+    assert exc.value.detail == 'Admin access required.'
 
 
 @pytest.mark.asyncio
@@ -163,6 +171,7 @@ async def test_update_client_rejects_duplicate_slug():
         commit=AsyncMock(),
         rollback=AsyncMock(),
         refresh=AsyncMock(),
+        flush=AsyncMock(),
     )
     user = SimpleNamespace(role=RoleEnum.admin)
 
@@ -178,12 +187,12 @@ async def test_update_client_rejects_duplicate_slug():
 
 
 @pytest.mark.asyncio
-async def test_delete_client_soft_deactivates_client():
+async def test_deactivate_client_soft_deactivates_client():
     client = SimpleNamespace(id='c-1', is_active=True)
-    db = SimpleNamespace(execute=AsyncMock(return_value=_ScalarResult(client)), commit=AsyncMock())
+    db = SimpleNamespace(execute=AsyncMock(side_effect=[_ScalarResult(client), _ScalarResult([])]), commit=AsyncMock())
     user = SimpleNamespace(role=RoleEnum.admin)
 
-    response = await delete_client(client_id='c-1', db=db, user=user)
+    response = await deactivate_client(client_id='c-1', db=db, user=user)
 
     assert response.status_code == 204
     assert client.is_active is False

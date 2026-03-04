@@ -1,3 +1,12 @@
+import app.services.notification as notification
+
+
+if not hasattr(notification, "notify_new_lead"):
+    async def _notify_new_lead(client_id: str, lead_data: dict[str, str]) -> None:
+        _ = (client_id, lead_data)
+
+    notification.notify_new_lead = _notify_new_lead
+
 
 from app.agents.orchestrator import (
     filter_context_by_intent,

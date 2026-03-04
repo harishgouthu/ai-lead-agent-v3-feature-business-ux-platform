@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.db.models import RoleEnum
-from app.routers.clients import delete_client, get_client, update_client
+from app.routers.clients import deactivate_client, get_client, update_client
 from app.schemas.client import ClientUpdate
 
 
@@ -16,6 +16,12 @@ class _Result:
 
     def scalar_one_or_none(self):
         return self._value
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return self._value if isinstance(self._value, list) else []
 
 
 @pytest.mark.asyncio
@@ -57,15 +63,15 @@ async def test_update_client_rejects_unauthorized_owner():
 
 
 @pytest.mark.asyncio
-async def test_delete_client_marks_inactive():
+async def test_deactivate_client_marks_inactive():
     client = SimpleNamespace(id="tenant-1", slug="tenant", is_active=True)
     db = SimpleNamespace(
-        execute=AsyncMock(return_value=_Result(client)),
+        execute=AsyncMock(side_effect=[_Result(client), _Result([])]),
         commit=AsyncMock(),
     )
     user = SimpleNamespace(role=RoleEnum.admin, client_id=None)
 
-    response = await delete_client("tenant-1", db=db, user=user)
+    response = await deactivate_client("tenant-1", db=db, user=user)
 
     assert response.status_code == 204
     assert client.is_active is False

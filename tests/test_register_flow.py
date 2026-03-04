@@ -49,6 +49,12 @@ class FakeDBSession:
     def add(self, _obj):
         return None
 
+    async def flush(self):
+        return None
+
+    async def rollback(self):
+        return None
+
     async def commit(self):
         return None
 
@@ -184,3 +190,47 @@ async def test_logout_rejects_expired_stored_token(monkeypatch):
         await logout(payload=RefreshTokenRequest(refresh_token="expired-token"), db=db, current_user=current_user)
 
     assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_invite_rejects_admin_even_if_authenticated():
+    db = FakeDBSession()
+    current_user = User(
+        id=1,
+        email="admin@example.com",
+        hashed_password="unused",
+        role=RoleEnum.admin,
+        client_id=None,
+        is_active=True,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await auth.invite_viewer(payload=auth.InviteRequest(email="viewer@example.com"), db=db, current_user=current_user)
+
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_accept_invite_rejects_tenant_mismatch(monkeypatch):
+    db = FakeDBSession()
+    pending_user = User(
+        id=11,
+        email="viewer@example.com",
+        hashed_password="",
+        role=RoleEnum.viewer,
+        client_id="tenant-a",
+        is_active=False,
+    )
+    db.queue_execute_result(pending_user)
+
+    monkeypatch.setattr(auth, "decode_token", lambda _token: {"type": "invite", "sub": "11", "client_id": "tenant-b"})
+
+    with pytest.raises(HTTPException) as exc:
+        await auth.accept_invite(
+            token="invite-token",
+            body=auth.AcceptInvitePasswordRequest(password="new-pass-123"),
+            db=db,
+        )
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "Invite token tenant mismatch."

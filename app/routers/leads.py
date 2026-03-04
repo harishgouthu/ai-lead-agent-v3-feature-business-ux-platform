@@ -36,11 +36,6 @@ def _enforce_client_scope(user: User, client_id: str) -> None:
         raise HTTPException(status_code=403, detail="Not authorized for this client.")
 
 
-def _validate_date_range(date_from: datetime | None, date_to: datetime | None) -> None:
-    if date_from is not None and date_to is not None and date_from > date_to:
-        raise HTTPException(status_code=400, detail="date_from must be less than or equal to date_to.")
-
-
 def _build_lead_filters(
     client_id: str,
     status: LeadStatus | None,
@@ -65,8 +60,6 @@ def _build_lead_filters(
     return conditions
 
 
-
-
 def _validate_date_range(date_from: datetime | None, date_to: datetime | None) -> None:
     """Reject invalid ranges where date_from is greater than date_to."""
     if date_from is None or date_to is None:
@@ -79,14 +72,26 @@ def _validate_date_range(date_from: datetime | None, date_to: datetime | None) -
         raise HTTPException(status_code=400, detail="date_from must be less than or equal to date_to.")
 
 
-
-
 def _safe_csv_cell(value: str | int | None) -> str:
     text = "" if value is None else str(value)
     # Mitigate CSV formula injection in spreadsheet clients.
     if text.startswith(("=", "+", "-", "@")):
         return f"'{text}"
     return text
+
+
+def _lead_to_csv_row(lead: Lead) -> list[str | int]:
+    return [
+        lead.id,
+        _safe_csv_cell(lead.name),
+        _safe_csv_cell(lead.phone),
+        _safe_csv_cell(lead.email or ""),
+        _safe_csv_cell(lead.requirement),
+        lead.source.value if hasattr(lead.source, "value") else str(lead.source),
+        lead.status.value if hasattr(lead.status, "value") else str(lead.status),
+        lead.captured_at.isoformat(),
+        _safe_csv_cell(lead.notes or ""),
+    ]
 
 
 @router.get("/{client_id}", response_model=LeadListResponse)
@@ -152,30 +157,7 @@ async def export_leads_csv(
     writer.writerow(["id", "name", "phone", "email", "requirement", "source", "status", "captured_at", "notes"])
 
     for lead in leads:
-        writer.writerow([
-            lead.id,
-
-
-
-            lead.name,
-            lead.phone,
-            lead.email or "",
-            lead.requirement,
-            lead.source.value if hasattr(lead.source, "value") else str(lead.source),
-            lead.status.value if hasattr(lead.status, "value") else str(lead.status),
-
-
-
-            _safe_csv_cell(lead.name),
-            _safe_csv_cell(lead.phone),
-            _safe_csv_cell(lead.email or ""),
-            _safe_csv_cell(lead.requirement),
-            lead.source.value,
-            lead.status.value,
-
-            lead.captured_at.isoformat(),
-            _safe_csv_cell(lead.notes or ""),
-        ])
+        writer.writerow(_lead_to_csv_row(lead))
 
     headers = {"Content-Disposition": f'attachment; filename="leads-{client_id}.csv"'}
     if len(leads) == CSV_EXPORT_LIMIT:

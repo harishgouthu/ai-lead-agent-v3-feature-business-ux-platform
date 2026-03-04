@@ -20,6 +20,12 @@ class DocumentUploadRequest(BaseModel):
         return value
 
 
+class DocumentUploadResponse(BaseModel):
+    document_id: int
+    job_id: str
+    status: IngestionStatus
+
+
 class DocumentResponse(BaseModel):
     id: int
     client_id: str

@@ -40,12 +40,12 @@ class DocumentResponse(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-
 class DocumentChunkResponse(BaseModel):
     id: int
     document_id: int
     client_id: str
     chunk_index: int
+    content: str                    # ← ADD THIS
     content_type: ContentTypeEnum
     section_title: str | None
     page_number: int | None

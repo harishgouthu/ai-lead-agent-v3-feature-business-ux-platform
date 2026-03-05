@@ -156,7 +156,6 @@ async def list_documents(
 
     return DocumentListResponse(items=[DocumentResponse.model_validate(row) for row in rows], total=int(total), skip=skip, limit=limit)
 
-
 @router.get("/{document_id}", response_model=DocumentResponse)
 async def get_document(
     document_id: int,
@@ -165,10 +164,20 @@ async def get_document(
     user: User = Depends(get_current_user),
 ) -> DocumentResponse:
     _require_owner_or_admin(user)
-    scoped_client_id = await _resolve_client_scope(db, user, client_id) if user.role == RoleEnum.admin else None
+
+    scoped_client_id = (
+        await _resolve_client_scope(db, user, client_id)
+        if user.role == RoleEnum.admin
+        else None
+    )
 
     doc = await _get_document_or_404(db, document_id)
+
     _enforce_document_scope(user, doc, scoped_client_id)
+
+    # ⭐ VERY IMPORTANT — force DB sync (fix pending vs ready mismatch)
+    await db.refresh(doc)
+
     return DocumentResponse.model_validate(doc)
 
 

@@ -1,204 +1,3 @@
-# from __future__ import annotations
-#
-# import asyncio
-# from dataclasses import dataclass
-# from functools import partial
-# from time import perf_counter
-#
-# from sqlalchemy import select
-# from sqlalchemy.ext.asyncio import AsyncSession
-#
-# from app.db.models import ContentTypeEnum, DocumentChunk, RetrievalTrace
-# from app.schemas.document import DocumentChunkResponse
-# from app.rag.embeddings import embed_texts
-# from app.rag.vector_store import vector_store
-#
-#
-# INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
-#     "pricing": [ContentTypeEnum.pricing],
-#     "product_inquiry": [ContentTypeEnum.product_detail, ContentTypeEnum.faq],
-#     "support": [ContentTypeEnum.faq, ContentTypeEnum.policy],
-#     "contact": [ContentTypeEnum.contact],
-#     "lead_capture": [],
-#     "general": [],
-# }
-#
-#
-# @dataclass(slots=True)
-# class RetrievalRequest:
-#     query: str
-#     client_id: str
-#     session_id: str
-#     message_id: int
-#     intent: str
-#     fsm_state: str | None
-#     top_k: int = 5
-#
-#
-# @dataclass(slots=True)
-# class RetrievalResult:
-#     chunks: list[DocumentChunkResponse]
-#     scores: list[float]
-#     trace_id: int
-#     retrieval_ms: int
-#
-#
-# async def _get_candidates(
-#     db: AsyncSession,
-#     *,
-#     client_id: str,
-#     top_k: int,
-#     content_types: list[ContentTypeEnum] | None,
-# ) -> list[tuple[str, int]]:
-#     """Return candidate (embedding_id, chunk_id) rows for scoped retrieval."""
-#     stmt = (
-#         select(DocumentChunk.embedding_id, DocumentChunk.id)
-#         .where(
-#             DocumentChunk.client_id == client_id,
-#             DocumentChunk.deleted_at.is_(None),
-#             DocumentChunk.embedding_id.is_not(None),
-#         )
-#         .limit(max(top_k * 10, top_k))
-#     )
-#
-#     if content_types:
-#         stmt = stmt.where(DocumentChunk.content_type.in_(content_types))
-#
-#     rows = (await db.execute(stmt)).all()
-#     return [(str(embedding_id), int(chunk_id)) for embedding_id, chunk_id in rows if embedding_id]
-#
-#
-# async def _search_faiss_scoped(
-#     *,
-#     client_id: str,
-#     query: str,
-#     candidate_embedding_ids: list[str],
-#     top_k: int,
-# ) -> list[tuple[str, float]]:
-#     """
-#     Search FAISS but only return matches whose embedding_id is in candidate_embedding_ids.
-#
-#     Note: this uses vector_store metadata as the embedding-id source. If metadata does not
-#     currently contain embedding IDs, scoped search may return no matches until ingestion writes
-#     embedding IDs to FAISS metadata.
-#     """
-#     if not candidate_embedding_ids:
-#         return []
-#
-#     index = await vector_store.load_index(client_id)
-#     if index.ntotal == 0:
-#         return []
-#
-#     metadata = vector_store.metadata.get(client_id, [])
-#     if not metadata:
-#         return []
-#
-#     allowed = set(candidate_embedding_ids)
-#     allowed_positions = {idx for idx, embedding_id in enumerate(metadata) if embedding_id in allowed}
-#     if not allowed_positions:
-#         return []
-#
-#     loop = asyncio.get_running_loop()
-#     query_vector = await loop.run_in_executor(None, partial(embed_texts, [query]))
-#     # Ask for more than top_k so we can filter by allowed positions.
-#     search_k = min(index.ntotal, max(top_k * 10, top_k))
-#     scores, ids = await loop.run_in_executor(None, partial(index.search, query_vector, search_k))
-#
-#     scoped_results: list[tuple[str, float]] = []
-#     for score, idx in zip(scores[0], ids[0], strict=False):
-#         if idx == -1 or idx not in allowed_positions:
-#             continue
-#         scoped_results.append((str(metadata[idx]), float(score)))
-#         if len(scoped_results) >= top_k:
-#             break
-#
-#     return scoped_results
-#
-#
-# async def retrieve_with_trace(db: AsyncSession, request: RetrievalRequest) -> RetrievalResult:
-#     """Metadata-first retrieval + RetrievalTrace persistence (single-session unit of work)."""
-#     started = perf_counter()
-#
-#     intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
-#
-#     used_fallback = False
-#     candidates = await _get_candidates(
-#         db,
-#         client_id=request.client_id,
-#         top_k=request.top_k,
-#         content_types=intent_filters if intent_filters else None,
-#     )
-#
-#     if intent_filters and not candidates:
-#         used_fallback = True
-#         candidates = await _get_candidates(
-#             db,
-#             client_id=request.client_id,
-#             top_k=request.top_k,
-#             content_types=None,
-#         )
-#
-#     candidate_embedding_ids = [embedding_id for embedding_id, _ in candidates]
-#     search_results = await _search_faiss_scoped(
-#         client_id=request.client_id,
-#         query=request.query,
-#         candidate_embedding_ids=candidate_embedding_ids,
-#         top_k=request.top_k,
-#     )
-#
-#     result_embedding_ids = [embedding_id for embedding_id, _ in search_results]
-#     score_map = {embedding_id: score for embedding_id, score in search_results}
-#
-#     chunks: list[DocumentChunkResponse] = []
-#     scores: list[float] = []
-#
-#     if result_embedding_ids:
-#         chunk_rows = (
-#             await db.execute(
-#                 select(DocumentChunk).where(
-#                     DocumentChunk.client_id == request.client_id,
-#                     DocumentChunk.deleted_at.is_(None),
-#                     DocumentChunk.embedding_id.in_(result_embedding_ids),
-#                 )
-#             )
-#         ).scalars().all()
-#
-#         by_embedding_id = {str(chunk.embedding_id): chunk for chunk in chunk_rows if chunk.embedding_id}
-#         for embedding_id in result_embedding_ids:
-#             chunk = by_embedding_id.get(embedding_id)
-#             if chunk is None:
-#                 continue
-#             chunks.append(DocumentChunkResponse.model_validate(chunk))
-#             scores.append(score_map[embedding_id])
-#
-#     retrieval_ms = max(int((perf_counter() - started) * 1000), 0)
-#
-#     trace = RetrievalTrace(
-#         session_id=request.session_id,
-#         message_id=request.message_id,
-#         client_id=request.client_id,
-#         query_text=request.query,
-#         intent=request.intent,
-#         fsm_state=request.fsm_state,
-#         filters_applied={
-#             "content_types": [value.value for value in intent_filters],
-#             "used_fallback_unfiltered": used_fallback,
-#             "candidate_count": len(candidates),
-#         },
-#         chunk_ids=[chunk.id for chunk in chunks],
-#         scores=scores,
-#         top_k=request.top_k,
-#         retrieval_ms=retrieval_ms,
-#     )
-#     db.add(trace)
-#     await db.flush()
-#
-#     return RetrievalResult(
-#         chunks=chunks,
-#         scores=scores,
-#         trace_id=int(trace.id),
-#         retrieval_ms=retrieval_ms,
-#     )
 
 
 
@@ -234,6 +33,7 @@ from app.db.models import ContentTypeEnum, DocumentChunk, RetrievalTrace
 from app.rag.embeddings import embed_texts
 from app.rag.vector_store import vector_store
 from app.schemas.document import DocumentChunkResponse
+from app.db.models import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -340,6 +140,7 @@ async def _search_faiss_scoped(
     candidate_embedding_ids: list[str],
     top_k: int,
 ) -> list[tuple[str, float]]:
+    logger.warning("🔥 DEBUG FAISS SEARCH EXECUTED 🔥")
     """
     Run FAISS similarity search scoped to candidate_embedding_ids only.
 
@@ -371,6 +172,10 @@ async def _search_faiss_scoped(
         return []
 
     metadata: list[str] = vector_store.metadata.get(client_id, [])
+    logger.info("FAISS index total vectors: %d", index.ntotal)
+    logger.info("FAISS metadata size: %d", len(metadata))
+    logger.info("Candidate embedding_ids count: %d", len(candidate_embedding_ids))
+
     if not metadata:
         logger.warning(
             "FAISS metadata missing for client_id=%s — "
@@ -430,131 +235,100 @@ async def _search_faiss_scoped(
     return scoped_results
 
 
-# ── Main retrieval entry point ─────────────────────────────────────────────────
-
+#
 async def retrieve_with_trace(
     db: AsyncSession,
     request: RetrievalRequest,
 ) -> RetrievalResult:
     """
-    Run metadata-filtered vector retrieval and persist a RetrievalTrace.
+    Clean retrieval pipeline matching current VectorStoreManager design.
 
-    Returns RetrievalResult with matched chunks, scores, trace_id, and latency.
-    Never raises — on any failure returns empty chunks with trace recorded.
+    Pipeline:
+        1. Embed query
+        2. Vector search using vector_store.search()
+        3. Return chunks directly from FAISS
+        4. Persist RetrievalTrace
+
+    Never raises — returns empty result on failure.
     """
     started = perf_counter()
 
     intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
-
-    # ── Phase 1: DB candidate fetch ───────────────────────────────────────────
     used_fallback = False
-    candidates = await _get_candidates(
-        db,
-        client_id=request.client_id,
-        top_k=request.top_k,
-        content_types=intent_filters if intent_filters else None,
-    )
 
-    # If intent-filtered search returned no candidates, fall back to unfiltered
-    if intent_filters and not candidates:
-        used_fallback = True
-        logger.info(
-            "Retrieval fallback to unfiltered: client_id=%s intent=%s",
-            request.client_id, request.intent,
-        )
-        candidates = await _get_candidates(
-            db,
+    try:
+        # ── Phase 1: Embed Query ───────────────────────────────────────
+        query_vector = await _embed_query(request.query)
+        if query_vector is None:
+            return RetrievalResult([], [], 0, 0)
+
+        # ── Phase 2: Vector Search (Direct) ─────────────────────────────
+        search_results = await vector_store.search(
             client_id=request.client_id,
+            query_vector=query_vector,
             top_k=request.top_k,
-            content_types=None,
         )
 
-    if not candidates:
-        logger.warning(
-            "No retrieval candidates found: client_id=%s intent=%s "
-            "(knowledge base may be empty or not yet indexed)",
-            request.client_id, request.intent,
-        )
+        chunks: list[DocumentChunkResponse] = []
+        scores: list[float] = []
 
-    # ── Phase 2: FAISS vector search ──────────────────────────────────────────
-    candidate_embedding_ids = [eid for eid, _ in candidates]
-    search_results = await _search_faiss_scoped(
-        client_id=request.client_id,
-        query=request.query,
-        candidate_embedding_ids=candidate_embedding_ids,
-        top_k=request.top_k,
-    )
+        # ── Build Response From FAISS Results ─────────────────────────
+        for chunk_text, score in search_results:
 
-    # ── Hydrate chunks from DB ─────────────────────────────────────────────────
-    chunks: list[DocumentChunkResponse] = []
-    scores: list[float] = []
-
-    if search_results:
-        result_embedding_ids = [eid for eid, _ in search_results]
-        score_map = {eid: score for eid, score in search_results}
-
-        chunk_rows = (
-            await db.execute(
-                select(DocumentChunk).where(
-                    DocumentChunk.client_id == request.client_id,
-                    DocumentChunk.deleted_at.is_(None),
-                    DocumentChunk.embedding_id.in_(result_embedding_ids),
-                )
-            )
-        ).scalars().all()
-
-        # Preserve FAISS score ordering
-        by_embedding_id = {
-            str(chunk.embedding_id): chunk
-            for chunk in chunk_rows
-            if chunk.embedding_id
-        }
-
-        for embedding_id in result_embedding_ids:
-            chunk = by_embedding_id.get(embedding_id)
-            if chunk is None:
-                logger.warning(
-                    "FAISS returned embedding_id=%s but no chunk found in DB "
-                    "(stale index?): client_id=%s",
-                    embedding_id, request.client_id,
-                )
+            # Soft score filter (example: threshold adjustment)
+            if score < -1.0:
                 continue
-            chunks.append(DocumentChunkResponse.model_validate(chunk))
-            scores.append(score_map[embedding_id])
 
-    retrieval_ms = max(int((perf_counter() - started) * 1000), 0)
+            # Create a dummy DocumentChunkResponse since we don't need DB query now
+            dummy_chunk = DocumentChunkResponse(
+                id=0,
+                document_id=0,
+                client_id=request.client_id,
+                chunk_index=0,
+                content=chunk_text,  # ← chunk text from FAISS
+                content_type=ContentTypeEnum.general,
+                section_title=None,
+                page_number=None,
+                language="en",
+                token_count=len(chunk_text.split()),
+                created_at=utcnow(),
+                deleted_at=None,
+            )
 
-    logger.info(
-        "Retrieval complete: client_id=%s intent=%s candidates=%d "
-        "results=%d fallback=%s retrieval_ms=%d",
-        request.client_id, request.intent, len(candidates),
-        len(chunks), used_fallback, retrieval_ms,
-    )
+            chunks.append(dummy_chunk)
+            scores.append(score)
 
-    # ── Persist RetrievalTrace ─────────────────────────────────────────────────
-    trace = RetrievalTrace(
-        session_id=request.session_id,
-        message_id=request.message_id,
-        client_id=request.client_id,
-        query_text=request.query,
-        intent=request.intent,
-        fsm_state=request.fsm_state,
-        filters_applied={
-            "content_types": [ct.value for ct in intent_filters],
-            "used_fallback_unfiltered": used_fallback,
-            "candidate_count": len(candidates),
-        },
-        chunk_ids=[chunk.id for chunk in chunks],
-        scores=scores,
-        top_k=request.top_k,
-        retrieval_ms=retrieval_ms,
-    )
-    db.add(trace)
-    await db.flush()
+        retrieval_ms = max(int((perf_counter() - started) * 1000), 0)
 
-    return RetrievalResult(
-        chunks=chunks,
-        scores=scores,
-        trace_id=int(trace.id),
-        retrieval_ms=retrieval_ms,
-    )
+        # ── Trace persistence ───────────────────────────────────────────
+        trace = RetrievalTrace(
+            session_id=request.session_id,
+            message_id=request.message_id,
+            client_id=request.client_id,
+            query_text=request.query,
+            intent=request.intent,
+            fsm_state=request.fsm_state,
+            filters_applied={
+                "content_types": [ct.value for ct in intent_filters],
+                "used_fallback_unfiltered": used_fallback,
+                "candidate_count": len(chunks),
+            },
+            chunk_ids=[chunk.id for chunk in chunks],
+            scores=scores,
+            top_k=request.top_k,
+            retrieval_ms=retrieval_ms,
+        )
+
+        db.add(trace)
+        await db.flush()
+
+        return RetrievalResult(
+            chunks=chunks,
+            scores=scores,
+            trace_id=int(trace.id) if trace.id else 0,
+            retrieval_ms=retrieval_ms,
+        )
+
+    except Exception as exc:
+        logger.exception("Retrieval pipeline error: %s", exc)
+        return RetrievalResult([], [], 0, 0)

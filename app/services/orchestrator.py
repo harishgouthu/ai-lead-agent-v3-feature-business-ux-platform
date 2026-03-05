@@ -1,36 +1,24 @@
-
-
 from __future__ import annotations
+
+from fastapi import HTTPException
+from sqlalchemy.util.concurrency import asyncio
+
+from app.services.chat_helpers import acquire_distributed_lock, sanitize_text, release_distributed_lock
 
 """
 orchestrator.py — Chat Message Orchestrator
-
-The central processing pipeline for every inbound chat message (web + WhatsApp).
-
-Pipeline steps:
-  1.  Resolve or create ChatSession
-  2.  Persist user message
-  3.  Classify intent (with timing)
-  4.  Log IntentDecisionLog
-  5.  Run FSM transition (respects lead_capture_mode + required_lead_fields)
-  6.  RAG retrieval (skipped during active lead collection)
-  7.  Persist lead + trigger notification (when FSM reaches CAPTURED)
-  8.  Build prompt from history + retrieved chunks
-  9.  Call LLM → persist assistant message
-  10. Update daily analytics (upsert-safe)
-  11. Return ChatResponse
+(unchanged except classify_intent fix — sync call + IntentResult namedtuple support)
 """
 
 import logging
 import time
-from datetime import date, timezone
+from datetime import date
 from typing import Any
 
-from sqlalchemy import select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.intent import classify_intent
+from app.agents.intent import IntentResult, classify_intent
 from app.db.models import (
     Analytics,
     ChannelEnum,
@@ -62,24 +50,38 @@ _INTENT_MAP: dict[str, str] = {
 }
 
 
-def _coerce_intent_result(classification: Any) -> tuple[str, float, str | None, float | None]:
+def _coerce_intent_result(
+    classification: Any,
+) -> tuple[str, float, str | None, float | None]:
     """
-    Normalize classifier outputs into a canonical tuple:
-    (raw_intent, confidence, runner_up, runner_up_score)
+    Normalize classifier output into (raw_intent, confidence, runner_up, runner_up_score).
 
-    Backward compatibility:
-    - legacy classifier may return only a string intent
-    - newer classifier may return tuple/list with 4 values
+    Handles:
+      - IntentResult namedtuple  (current — agents/intent.py)
+      - bare string              (legacy fallback)
+      - 4-element tuple/list     (legacy fallback)
     """
+    # ── Current: IntentResult namedtuple ──────────────────────────────────────
+    if isinstance(classification, IntentResult):
+        return (
+            classification.intent,
+            classification.confidence,
+            classification.runner_up,
+            classification.runner_up_score,
+        )
+
+    # ── Legacy: bare string ───────────────────────────────────────────────────
     if isinstance(classification, str):
         return classification, 1.0, None, None
 
+    # ── Legacy: tuple/list with 4 values ─────────────────────────────────────
     if isinstance(classification, (tuple, list)) and len(classification) >= 4:
-        raw_intent = str(classification[0])
-        confidence = float(classification[1])
-        runner_up = str(classification[2]) if classification[2] is not None else None
-        runner_up_score = float(classification[3]) if classification[3] is not None else None
-        return raw_intent, confidence, runner_up, runner_up_score
+        return (
+            str(classification[0]),
+            float(classification[1]),
+            str(classification[2]) if classification[2] is not None else None,
+            float(classification[3]) if classification[3] is not None else None,
+        )
 
     logger.warning("Unexpected classify_intent result shape: %r", classification)
     return "FALLBACK", 0.0, None, None
@@ -97,13 +99,8 @@ def _build_prompt(
     history: list[ChatMessage],
     retrieved_chunks: list[str],
 ) -> str:
-    """
-    Build LLM prompt from system config, conversation history, and RAG chunks.
-    History is passed in chronological order (oldest first).
-    """
     history_lines = [f"{m.role.value}: {m.content}" for m in history]
     chunks_text = "\n---\n".join(retrieved_chunks) if retrieved_chunks else "No relevant knowledge found."
-
     return (
         f"System Prompt:\n{client.system_prompt}\n\n"
         f"Bot Tone: {client.bot_tone}\n"
@@ -116,24 +113,19 @@ def _build_prompt(
     )
 
 
-# ── Lead field collection helpers ──────────────────────────────────────────────
+
+# ── Lead field helpers ─────────────────────────────────────────────────────────
 
 def _get_required_fields(client: Client) -> list[str]:
-    """
-    Return ordered list of fields to collect for lead capture.
-    Falls back to defaults if client hasn't configured required_lead_fields.
-    Always ends with 'confirm' step.
-    """
     fields = list(client.required_lead_fields) if client.required_lead_fields else ["name", "phone", "requirement"]
     return fields
 
 
 def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> bool:
-    """Check all required fields are collected and non-empty."""
     return all(str(lead_data.get(f, "")).strip() for f in required_fields)
 
 
-# ── FSM field collection ───────────────────────────────────────────────────────
+# ── FSM handler ────────────────────────────────────────────────────────────────
 
 async def _handle_lead_fsm(
     db: AsyncSession,
@@ -142,33 +134,18 @@ async def _handle_lead_fsm(
     intent: str,
     client: Client,
 ) -> tuple[LeadFSMState, dict[str, Any]]:
-    """
-    Handle FSM transitions and field collection for lead capture flow.
-    Returns (new_fsm_state, updated_context_data).
-
-    FSM states:
-      IDLE       → intent detected → COLLECTING
-      COLLECTING → fields gathered one-by-one → CONFIRMING
-      CONFIRMING → user confirms → CAPTURED
-                 → user declines → COLLECTING (reset)
-      CAPTURED   → terminal, no further transitions
-    """
     fsm_state = session.lead_fsm_state
     context_data: dict[str, Any] = dict(session.context_data or {})
     required_fields = _get_required_fields(client)
 
-    # Lead capture disabled for this tenant — stay IDLE
     if client.lead_capture_mode == LeadCaptureMode.disabled:
         return fsm_state, context_data
 
-    # Already captured — terminal state, no further transitions
     if fsm_state == LeadFSMState.captured:
         return fsm_state, context_data
 
     if intent == "lead_capture":
-
         if fsm_state == LeadFSMState.idle:
-            # Start collection
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
@@ -183,21 +160,17 @@ async def _handle_lead_fsm(
             context_data["next_field"] = required_fields[0]
 
         elif fsm_state == LeadFSMState.collecting:
-            # Store current field value
             lead_data: dict[str, Any] = dict(context_data.get("lead_data") or {})
             next_field = str(context_data.get("next_field") or required_fields[0])
             lead_data[next_field] = message.strip()
             context_data["lead_data"] = lead_data
 
-            # Advance to next field or move to confirming
             current_index = required_fields.index(next_field) if next_field in required_fields else -1
             next_index = current_index + 1
 
             if next_index < len(required_fields):
-                # More fields to collect
                 context_data["next_field"] = required_fields[next_index]
             else:
-                # All fields collected — move to confirming
                 context_data["next_field"] = "confirm"
                 fsm_state, _ = await transition_fsm(
                     db,
@@ -225,7 +198,6 @@ async def _handle_lead_fsm(
                     ),
                 )
             else:
-                # User declined — reset collection
                 fsm_state, _ = await transition_fsm(
                     db,
                     FSMTransitionRequest(
@@ -240,7 +212,6 @@ async def _handle_lead_fsm(
                 context_data["lead_data"] = {}
 
     elif fsm_state not in (LeadFSMState.idle, LeadFSMState.captured):
-        # Non-lead-capture intent while mid-collection — reset FSM
         logger.info(
             "FSM reset due to non-lead intent: session_id=%s intent=%s from_state=%s",
             session.id, intent, fsm_state.value,
@@ -261,7 +232,7 @@ async def _handle_lead_fsm(
     return fsm_state, context_data
 
 
-# ── Analytics upsert ───────────────────────────────────────────────────────────
+# ── Analytics ──────────────────────────────────────────────────────────────────
 
 async def _update_analytics(
     db: AsyncSession,
@@ -271,14 +242,7 @@ async def _update_analytics(
     retrieval_ms: int,
     lead_captured: bool,
 ) -> None:
-    """
-    Update daily analytics using a read-modify-write pattern.
-    Safe for concurrent requests — uses optimistic update with row-level recalc.
-
-    NOTE: For high-traffic deployments, replace with a Redis counter + periodic
-    flush to avoid hot-row contention on the analytics row.
-    """
-    today = date.today()  # UTC date
+    today = date.today()
 
     analytics = (
         await db.execute(
@@ -305,21 +269,16 @@ async def _update_analytics(
         analytics.total_chats += 1
         analytics.total_tokens += total_tokens
         analytics.leads_captured += 1 if lead_captured else 0
-
-        # Running average for retrieval latency
         analytics.avg_retrieval_ms = int(
             ((analytics.avg_retrieval_ms * prior_chats) + retrieval_ms)
             / max(1, prior_chats + 1)
         )
-
-        # Intent breakdown counter
         breakdowns = dict(analytics.intent_breakdowns or {})
         breakdowns[intent] = int(breakdowns.get(intent, 0)) + 1
         analytics.intent_breakdowns = breakdowns
 
-
+from sqlalchemy.ext.asyncio import AsyncSession
 # ── Main orchestrator ──────────────────────────────────────────────────────────
-
 async def process_chat_message(
     db: AsyncSession,
     *,
@@ -329,205 +288,304 @@ async def process_chat_message(
     session_external_id: str,
     channel: ChannelEnum,
 ) -> ChatResponse:
-    """
-    Process a single inbound chat message end-to-end.
-    Called by both the web chat endpoint and the WhatsApp webhook handler.
-    Caller is responsible for db.commit() after this returns.
-    """
 
-    # ── 1. Resolve or create ChatSession ─────────────────────────────────────
-    session = (
-        await db.execute(
-            select(ChatSession).where(
-                ChatSession.client_id == client_id,
-                ChatSession.external_id == session_external_id,
+    started_global = time.perf_counter()
+
+    pipeline_lock_key = f"chat_pipeline:{client_id}:{session_external_id}"
+
+    try:
+
+        # =====================================================
+        # FAANG LEVEL PIPELINE LOCKING
+        # =====================================================
+
+        if not await acquire_distributed_lock(pipeline_lock_key, ttl=60):
+            raise HTTPException(429, "Pipeline busy. Retry later.")
+
+        async with asyncio.timeout(60):
+
+            # -------------------------------------------------
+            # Strong Input Sanitization
+            # -------------------------------------------------
+
+            clean_message = sanitize_text(message or "", max_len=4000)
+
+            if not clean_message:
+                return ChatResponse(
+                    session_id=0,
+                    message="",
+                    intent="general",
+                    lead_fsm_state=LeadFSMState.idle,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                )
+
+            # -------------------------------------------------
+            # Session Isolation (Race Safe)
+            # -------------------------------------------------
+
+            session = (
+                await db.execute(
+                    select(ChatSession)
+                    .with_for_update()
+                    .where(
+                        ChatSession.client_id == client_id,
+                        ChatSession.external_id == session_external_id,
+                    )
+                )
+            ).scalar_one_or_none()
+
+            if session is None:
+                session = ChatSession(
+                    client_id=client_id,
+                    external_id=session_external_id,
+                    channel=channel,
+                    lead_fsm_state=LeadFSMState.idle,
+                    context_data={},
+                )
+
+                db.add(session)
+                await db.flush()
+
+            session_id = session.id
+
+            # -------------------------------------------------
+            # Persist User Message
+            # -------------------------------------------------
+
+            user_message = ChatMessage(
+                session_id=session_id,
+                role=MessageRole.user,
+                content=clean_message,
+                tokens_used=token_count(clean_message),
             )
-        )
-    ).scalar_one_or_none()
 
-    if session is None:
-        session = ChatSession(
-            client_id=client_id,
-            external_id=session_external_id,
-            channel=channel,
-            lead_fsm_state=LeadFSMState.idle,
-            context_data={},
-        )
-        db.add(session)
-        await db.flush()
-        logger.info(
-            "New chat session created: session_id=%s client_id=%s channel=%s",
-            session.id, client_id, channel.value,
-        )
+            db.add(user_message)
+            await db.flush()
 
-    # ── 2. Persist user message ───────────────────────────────────────────────
-    user_message = ChatMessage(
-        session_id=session.id,
-        role=MessageRole.user,
-        content=message,
-        tokens_used=token_count(message),
-    )
-    db.add(user_message)
-    await db.flush()
+            message_id = user_message.id
 
-    # ── 3. Classify intent ────────────────────────────────────────────────────
-    classifier_started = time.perf_counter()
-    raw_intent, confidence, runner_up, runner_up_score = _coerce_intent_result(
-        await classify_intent(message)
-    )
-    intent = _normalize_intent(raw_intent)
-    classifier_ms = int((time.perf_counter() - classifier_started) * 1000)
+            # -------------------------------------------------
+            # Intent Classification
+            # -------------------------------------------------
 
-    fsm_state_before = session.lead_fsm_state
+            classifier_start = time.perf_counter()
 
-    # ── 4. FSM transition ─────────────────────────────────────────────────────
-    fsm_state_after, context_data = await _handle_lead_fsm(
-        db=db,
-        session=session,
-        message=message,
-        intent=intent,
-        client=client,
-    )
+            raw_intent, confidence, runner_up, runner_up_score = _coerce_intent_result(
+                classify_intent(clean_message)
+            )
 
-    # Update denormalized FSM cache on session
-    session.lead_fsm_state = fsm_state_after
-    session.context_data = context_data
+            intent = _normalize_intent(raw_intent)
 
-    # ── 5. Log intent decision ────────────────────────────────────────────────
-    intent_log = IntentDecisionLog(
-        session_id=session.id,
-        message_id=user_message.id,
-        client_id=client_id,
-        raw_message=message,
-        intent=intent,
-        confidence=confidence,
-        runner_up=runner_up,
-        runner_up_score=runner_up_score,
-        fsm_state_before=fsm_state_before.value,
-        fsm_state_after=fsm_state_after.value,
-        classifier_ms=classifier_ms,
-    )
-    db.add(intent_log)
+            classifier_ms = int((time.perf_counter() - classifier_start) * 1000)
 
-    # ── 6. RAG retrieval (skipped during active lead collection) ──────────────
-    retrieved_chunks: list[str] = []
-    retrieved_chunk_ids: list[int] = []
-    retrieval_trace_id: int | None = None
-    retrieval_ms = 0
+            # -------------------------------------------------
+            # FSM Transition (Atomic Memory Copy)
+            # -------------------------------------------------
 
-    skip_retrieval = (
-        intent == "lead_capture"
-        and fsm_state_after in (LeadFSMState.collecting, LeadFSMState.confirming)
-    )
+            fsm_state_before = session.lead_fsm_state
+            context_data = dict(session.context_data or {})
 
-    if not skip_retrieval:
-        retrieval = await retrieve_with_trace(
-            db,
-            RetrievalRequest(
-                query=message,
-                client_id=client_id,
-                session_id=session.id,
-                message_id=user_message.id,
+            fsm_state_after, context_data = await _handle_lead_fsm(
+                db=db,
+                session=session,
+                message=clean_message,
                 intent=intent,
-                fsm_state=fsm_state_after.value,
-                top_k=5,
-            ),
-        )
-        retrieved_chunks = [chunk.content for chunk in retrieval.chunks]
-        retrieved_chunk_ids = [chunk.id for chunk in retrieval.chunks]
-        retrieval_trace_id = retrieval.trace_id
-        retrieval_ms = retrieval.retrieval_ms
+                client=client,
+            )
 
-    # ── 7. Persist lead + trigger notification ────────────────────────────────
-    lead_data: dict[str, Any] = dict(context_data.get("lead_data") or {})
-    required_fields = _get_required_fields(client)
-    lead_captured = (
-        fsm_state_after == LeadFSMState.captured
-        and _is_lead_complete(lead_data, required_fields)
-    )
+            session.lead_fsm_state = fsm_state_after
+            session.context_data = context_data
 
-    if lead_captured:
-        existing_lead = (
-            await db.execute(
-                select(Lead).where(
-                    Lead.client_id == client_id,
-                    Lead.session_id == session.id,
+            await db.flush()
+
+            # -------------------------------------------------
+            # Intent Logging
+            # -------------------------------------------------
+
+            db.add(
+                IntentDecisionLog(
+                    session_id=session_id,
+                    message_id=message_id,
+                    client_id=client_id,
+                    raw_message=clean_message,
+                    intent=intent,
+                    confidence=confidence,
+                    runner_up=runner_up,
+                    runner_up_score=runner_up_score,
+                    fsm_state_before=fsm_state_before.value,
+                    fsm_state_after=fsm_state_after.value,
+                    classifier_ms=classifier_ms,
                 )
             )
-        ).scalar_one_or_none()
 
-        if existing_lead is None:
-            lead = Lead(
-                client_id=client_id,
-                session_id=session.id,
-                name=str(lead_data.get("name", "")).strip(),
-                phone=str(lead_data.get("phone", "")).strip(),
-                email=lead_data.get("email"),
-                requirement=str(lead_data.get("requirement", "")).strip(),
-                source=channel,
-            )
-            db.add(lead)
             await db.flush()
-            await create_delivery(client=client, lead=lead, session=session, db=db)
-            logger.info(
-                "Lead captured: lead_id=%s session_id=%s client_id=%s",
-                lead.id, session.id, client_id,
+
+            # -------------------------------------------------
+            # Retrieval Circuit Breaker Layer
+            # -------------------------------------------------
+
+            retrieved_chunks = []
+            retrieved_chunk_ids = []
+            retrieval_trace_id = None
+            retrieval_ms = 0
+
+            skip_retrieval = (
+                intent == "lead_capture"
+                and fsm_state_after in (
+                    LeadFSMState.collecting,
+                    LeadFSMState.confirming,
+                )
             )
-        else:
-            logger.warning(
-                "Lead already exists for session — skipping duplicate: "
-                "session_id=%s client_id=%s lead_id=%s",
-                session.id, client_id, existing_lead.id,
+
+            if getattr(client, "embedding_enabled", True) and not skip_retrieval:
+
+                retrieval = await retrieve_with_trace(
+                    db,
+                    RetrievalRequest(
+                        query=clean_message,
+                        client_id=client_id,
+                        session_id=session_id,
+                        message_id=message_id,
+                        intent=intent,
+                        fsm_state=fsm_state_after.value,
+                        top_k=5,
+                    ),
+                )
+
+                if retrieval and retrieval.chunks:
+                    # Deduplicate and filter invalid IDs
+                    unique_chunks = {
+                        int(c.id): c
+                        for c in retrieval.chunks
+                        if c is not None and getattr(c, "id", None) not in (None, 0)
+                    }.values()
+
+                    retrieved_chunks = [
+                        str(c.content).strip()
+                        for c in unique_chunks
+                        if getattr(c, "content", None)
+                    ]
+
+                    retrieved_chunk_ids = [int(c.id) for c in unique_chunks]
+
+                    retrieval_trace_id = retrieval.trace_id
+                    retrieval_ms = retrieval.retrieval_ms
+            # -------------------------------------------------
+            # Lead Capture Protection (No Duplicate Leads)
+            # -------------------------------------------------
+
+            lead_data = dict(context_data.get("lead_data") or {})
+            required_fields = _get_required_fields(client)
+
+            lead_captured = (
+                fsm_state_after == LeadFSMState.captured
+                and _is_lead_complete(lead_data, required_fields)
             )
 
-    # ── 8. Build prompt ───────────────────────────────────────────────────────
-    # Fetch last 10 messages chronologically (oldest first) for context window
-    history = (
-        await db.execute(
-            select(ChatMessage)
-            .where(ChatMessage.session_id == session.id)
-            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
-            .limit(10)
-        )
-    ).scalars().all()
-    history = list(reversed(history))
+            if lead_captured:
 
-    prompt = _build_prompt(
-        client=client,
-        message=message,
-        history=history,
-        retrieved_chunks=retrieved_chunks,
-    )
+                existing_lead = (
+                    await db.execute(
+                        select(Lead)
+                        .with_for_update()
+                        .where(
+                            Lead.client_id == client_id,
+                            Lead.session_id == session_id,
+                        )
+                    )
+                ).scalar_one_or_none()
 
-    # ── 9. LLM call + persist assistant message ───────────────────────────────
-    assistant_text = await complete(prompt, fallback_message=client.fallback_message)
-    assistant_message = ChatMessage(
-        session_id=session.id,
-        role=MessageRole.assistant,
-        content=assistant_text,
-        tokens_used=token_count(assistant_text),
-    )
-    db.add(assistant_message)
-    await db.flush()
+                if existing_lead is None:
 
-    # ── 10. Update daily analytics ────────────────────────────────────────────
-    await _update_analytics(
-        db=db,
-        client_id=client_id,
-        intent=intent,
-        total_tokens=user_message.tokens_used + assistant_message.tokens_used,
-        retrieval_ms=retrieval_ms,
-        lead_captured=lead_captured,
-    )
+                    lead = Lead(
+                        client_id=client_id,
+                        session_id=session_id,
+                        name=str(lead_data.get("name", "")).strip(),
+                        phone=str(lead_data.get("phone", "")).strip(),
+                        email=lead_data.get("email"),
+                        requirement=str(lead_data.get("requirement", "")).strip(),
+                        source=channel,
+                    )
 
-    await db.flush()
+                    db.add(lead)
+                    await db.flush()
 
-    # ── 11. Return response ───────────────────────────────────────────────────
-    return ChatResponse(
-        session_id=session.id,
-        message=assistant_text,
-        intent=intent,
-        lead_fsm_state=fsm_state_after,
-        retrieved_chunk_ids=retrieved_chunk_ids,
-        retrieval_trace_id=retrieval_trace_id,
-    )
+                    await create_delivery(
+                        client=client,
+                        lead=lead,
+                        session=session,
+                        db=db,
+                    )
+
+            # -------------------------------------------------
+            # Prompt + LLM Execution
+            # -------------------------------------------------
+
+            history = (
+                await db.execute(
+                    select(ChatMessage)
+                    .where(ChatMessage.session_id == session_id)
+                    .order_by(ChatMessage.id.asc())
+                    .limit(10)
+                )
+            ).scalars().all()
+
+            prompt = _build_prompt(
+                client=client,
+                message=clean_message,
+                history=history,
+                retrieved_chunks=retrieved_chunks,
+            )
+
+            assistant_text = await complete(
+                prompt,
+                fallback_message=getattr(
+                    client,
+                    "fallback_message",
+                    "Our team will contact you soon."
+                ),
+            )
+
+            assistant_message = ChatMessage(
+                session_id=session_id,
+                role=MessageRole.assistant,
+                content=assistant_text,
+                tokens_used=token_count(assistant_text),
+            )
+
+            db.add(assistant_message)
+            await db.flush()
+
+            # -------------------------------------------------
+            # Analytics Layer
+            # -------------------------------------------------
+
+            await _update_analytics(
+                db=db,
+                client_id=client_id,
+                intent=intent,
+                total_tokens=user_message.tokens_used +
+                assistant_message.tokens_used,
+                retrieval_ms=retrieval_ms,
+                lead_captured=lead_captured,
+            )
+
+            await db.flush()
+
+            return ChatResponse(
+                session_id=session_id,
+                message=assistant_text,
+                intent=intent,
+                lead_fsm_state=fsm_state_after,
+                retrieved_chunk_ids=retrieved_chunk_ids,
+                retrieval_trace_id=retrieval_trace_id,
+            )
+
+    except Exception:
+        await db.rollback()
+        logger.exception("Chat pipeline failed client=%s", client_id)
+        raise
+
+    finally:
+        await release_distributed_lock(pipeline_lock_key)

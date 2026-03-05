@@ -1,13 +1,24 @@
-"""Conversation orchestration for chat flows."""
-
 from __future__ import annotations
 
-import structlog
+"""
+agents/orchestrator.py — Conversation Orchestration
+
+Routes each inbound message through the correct flow:
+  LEAD flow  — FSM-driven lead capture (name → phone → requirement)
+  INFO flow  — RAG retrieval + LLM response generation
+
+Entry points:
+  orchestrate()    — primary
+  process_chat()   — backward-compatible alias
+"""
+
+import logging
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.intent import classify_intent
-from app.agents.lead_fsm import LeadFSM
+from app.agents.lead_fsm import LeadFSM, transition_and_persist
 from app.agents.prompts import LEAD_QUESTIONS, RAG_USER_PROMPT_TEMPLATE
 from app.db.models import (
     ChannelEnum,
@@ -16,36 +27,27 @@ from app.db.models import (
     Client,
     LeadCaptureMode,
     MessageRole,
+    utcnow,
 )
 from app.rag.retriever import retrieve_context
 from app.services.llm import generate_response, token_count
 
-logger = structlog.get_logger(__name__)
+logger = logging.getLogger(__name__)
 
-
-# -------------------------------------------------------------------
-# MARKERS & STOPWORDS
-# -------------------------------------------------------------------
+_MAX_PROMPT_TOKENS = 6_000
+_RAG_TOP_K = 5
+_RAG_THRESHOLD = 0.3
+_INFO_CONTEXT_LIMIT = 3
 
 LEAD_CHUNK_MARKERS = (
-    "may i have your",
-    "please share your",
-    "full name",
-    "phone number",
-    "contact number",
-    "callback",
-    "call back",
-    "contact me",
-    "lead",
+    "may i have your", "please share your", "full name",
+    "phone number", "contact number", "callback",
+    "call back", "contact me", "lead",
 )
 
 INFO_POLICY_MARKERS = (
-    "legal",
-    "tax advice",
-    "certified professionals",
-    "promotions",
-    "campaign validity",
-    "dynamic and may change",
+    "legal", "tax advice", "certified professionals",
+    "promotions", "campaign validity", "dynamic and may change",
 )
 
 INFO_STOPWORDS = {
@@ -55,16 +57,13 @@ INFO_STOPWORDS = {
 }
 
 
-# -------------------------------------------------------------------
-# FLOW DECISION HELPERS
-# -------------------------------------------------------------------
+# ── Flow decision ──────────────────────────────────────────────────────────────
 
 def should_enter_lead_flow(
     lead_capture_mode: LeadCaptureMode,
     fsm_state: str,
     intent: str,
 ) -> bool:
-    """Determine whether this turn should use lead-capture FSM."""
     if lead_capture_mode == LeadCaptureMode.disabled:
         return False
     if fsm_state not in {"IDLE", "CAPTURED"}:
@@ -74,97 +73,78 @@ def should_enter_lead_flow(
     return intent == "LEAD"
 
 
+# ── Context filtering ──────────────────────────────────────────────────────────
+
 def filter_context_by_intent(intent: str, chunks: list[str]) -> list[str]:
-    """Prevent lead-qualification snippets from overriding info answers."""
     if intent != "INFO":
         return chunks
-
-    filtered: list[str] = []
-    for chunk in chunks:
-        normalized = chunk.lower()
-        if any(marker in normalized for marker in LEAD_CHUNK_MARKERS):
-            continue
-        filtered.append(chunk)
-
-    return filtered or chunks  # fail-open
+    filtered = [c for c in chunks if not any(m in c.lower() for m in LEAD_CHUNK_MARKERS)]
+    return filtered or chunks
 
 
 def _tokens(text: str) -> set[str]:
     return {
-        token.strip(".,!?;:()[]{}\"'`).-_")
-        for token in text.lower().split()
-        if token.strip(".,!?;:()[]{}\"'`).-_")
-        and token.strip(".,!?;:()[]{}\"'`).-_") not in INFO_STOPWORDS
+        t for raw in text.lower().split()
+        if (t := raw.strip(".,!?;:()[]{}\"'`).-_")) and t not in INFO_STOPWORDS
     }
 
 
-def prioritize_info_context(
-    question: str,
-    chunks: list[str],
-    limit: int = 3,
-) -> list[str]:
-    """Rank INFO chunks by lexical relevance and down-rank policy/disclaimer text."""
+def prioritize_info_context(question: str, chunks: list[str], limit: int = _INFO_CONTEXT_LIMIT) -> list[str]:
     if not chunks:
         return chunks
-
     q_tokens = _tokens(question)
     if not q_tokens:
         return chunks[:limit]
 
-    scored: list[tuple[int, int, str]] = []
+    scored = []
+    for i, chunk in enumerate(chunks):
+        overlap = len(q_tokens & _tokens(chunk))
+        penalty = -2 if any(m in chunk.lower() for m in INFO_POLICY_MARKERS) else 0
+        scored.append((overlap + penalty, -i, chunk))
+    scored.sort(reverse=True)
 
-    for index, chunk in enumerate(chunks):
-        c_tokens = _tokens(chunk)
-        overlap = len(q_tokens & c_tokens)
-        penalty = -2 if any(marker in chunk.lower() for marker in INFO_POLICY_MARKERS) else 0
-        scored.append((overlap + penalty, -index, chunk))
-
-    ranked = sorted(scored, reverse=True)
-    picked = [chunk for score, _, chunk in ranked if score > 0]
-
-    if len(picked) >= limit:
-        return picked[:limit]
-
-    for _, _, chunk in ranked:
-        if chunk in picked:
-            continue
-        picked.append(chunk)
+    picked: list[str] = []
+    for score, _, chunk in scored:
+        if score > 0:
+            picked.append(chunk)
+        if len(picked) >= limit:
+            return picked
+    for _, _, chunk in scored:
+        if chunk not in picked:
+            picked.append(chunk)
         if len(picked) >= limit:
             break
-
     return picked or chunks[:limit]
 
 
-# -------------------------------------------------------------------
-# DATABASE HELPERS
-# -------------------------------------------------------------------
+# ── DB helpers ─────────────────────────────────────────────────────────────────
 
-async def load_active_client(
-    db: AsyncSession,
-    client_id: str,
-) -> Client | None:
-    result = await db.execute(
-        select(Client).where(
-            Client.id == client_id,
-            Client.is_active.is_(True),
+def _fsm_state_str(session: ChatSession) -> str:
+    """Safely extract FSM state string from session regardless of enum vs str."""
+    raw = session.lead_fsm_state
+    return raw.value if hasattr(raw, "value") else (raw or "IDLE")
+
+
+async def _load_active_client(db: AsyncSession, client_id: str) -> Client | None:
+    return (
+        await db.execute(
+            select(Client).where(Client.id == client_id, Client.is_active.is_(True))
         )
-    )
-    return result.scalar_one_or_none()
+    ).scalar_one_or_none()
 
 
-async def get_or_create_session(
-    db: AsyncSession,
-    client_id: str,
-    external_id: str,
-    channel: str,
+async def _get_or_create_session(
+    db: AsyncSession, client_id: str, external_id: str, channel: str
 ) -> ChatSession:
-    result = await db.execute(
-        select(ChatSession).where(
-            ChatSession.client_id == client_id,
-            ChatSession.external_id == external_id,
+    session = (
+        await db.execute(
+            select(ChatSession).where(
+                ChatSession.client_id == client_id,
+                ChatSession.external_id == external_id,
+                ChatSession.deleted_at.is_(None),
+            )
         )
-    )
-    session = result.scalar_one_or_none()
+    ).scalar_one_or_none()
 
     if session is None:
         session = ChatSession(
@@ -174,94 +154,72 @@ async def get_or_create_session(
         )
         db.add(session)
         await db.flush()
+        logger.info(
+            "New session created: session_id=%s client_id=%s channel=%s",
+            session.id, client_id, channel,
+        )
 
+    session.last_active_at = utcnow()
     return session
 
 
-async def persist_user_message(
-    db: AsyncSession,
-    session_id: str,
-    message: str,
+async def _persist_message(
+    db: AsyncSession, session_id: str, role: MessageRole, content: str
 ) -> None:
-    db.add(
-        ChatMessage(
-            session_id=session_id,
-            role=MessageRole.user,
-            content=message,
-        )
-    )
-
-
-async def persist_assistant_message(
-    db: AsyncSession,
-    session_id: str,
-    reply: str,
-) -> None:
-    db.add(
-        ChatMessage(
-            session_id=session_id,
-            role=MessageRole.assistant,
-            content=reply,
-        )
-    )
+    db.add(ChatMessage(session_id=session_id, role=role, content=content))
     await db.flush()
 
 
-# -------------------------------------------------------------------
-# FLOW HANDLERS
-# -------------------------------------------------------------------
+# ── Flow handlers ──────────────────────────────────────────────────────────────
 
-async def handle_lead_flow(
+async def _handle_lead_flow(
     db: AsyncSession,
     session: ChatSession,
     client: Client,
     message: str,
-    intent: str,
     channel: str,
 ) -> str:
-    fsm = LeadFSM(
-        state=session.lead_fsm_state,
-        data=session.context_data or {},
+    """Advance FSM one step and return the reply template or completion message."""
+    fsm_state = _fsm_state_str(session)
+    context = session.context_data or {}
+
+    # Restore full FSM including internal _step from persisted context
+    fsm = LeadFSM.from_dict({**context, "fsm_state": fsm_state})
+
+    state, marker, completion_reply = await transition_and_persist(
+        fsm=fsm,
+        db=db,
+        session=session,
+        user_input=message,
+        client_id=client.id,
+        channel=channel,
     )
 
-    _, marker, done_reply = await fsm.transition_and_persist(
-        db,
-        session,
-        message,
-        client.id,
-        channel,
+    logger.info(
+        "Lead FSM transition: session_id=%s state=%s marker=%s",
+        session.id, state, marker,
     )
 
-    if marker == "complete":
-        return done_reply
+    if marker == "complete" and completion_reply:
+        return completion_reply
 
-    return LEAD_QUESTIONS.get(marker or "", client.fallback_message)
+    return LEAD_QUESTIONS.get(marker or "", client.fallback_message or "")
 
 
-async def handle_info_flow(
-    client: Client,
-    intent: str,
-    message: str,
-) -> str:
-    fallback = client.fallback_message
+async def _handle_info_flow(client: Client, intent: str, message: str) -> str:
+    """Retrieve RAG context and generate LLM response."""
+    fallback = client.fallback_message or "I'm sorry, I couldn't find an answer to that."
 
     context_chunks = await retrieve_context(
-        client.id,
-        message,
-        top_k=5,
-        threshold=0.3,
+        client_id=client.id, query=message, top_k=_RAG_TOP_K, threshold=_RAG_THRESHOLD
     )
-
     context_chunks = filter_context_by_intent(intent, context_chunks)
 
     if intent == "INFO":
-        context_chunks = prioritize_info_context(
-            message,
-            context_chunks,
-            limit=3,
-        )
+        context_chunks = prioritize_info_context(message, context_chunks, limit=_INFO_CONTEXT_LIMIT)
 
     if not context_chunks:
+        logger.info("No RAG context: client_id=%s intent=%s", client.id, intent)
         return fallback
 
     prompt = RAG_USER_PROMPT_TEMPLATE.format(
@@ -270,20 +228,16 @@ async def handle_info_flow(
         question=message,
     )
 
-    if token_count(prompt) > 6000:
+    if token_count(prompt) > _MAX_PROMPT_TOKENS:
+        logger.warning(
+            "Prompt token overflow: client_id=%s tokens>%d", client.id, _MAX_PROMPT_TOKENS
+        )
         return fallback
 
-    llm_response = await generate_response(
-        prompt,
-        fallback_message=fallback,
-    )
-
-    return llm_response or fallback
+    return await generate_response(prompt, fallback_message=fallback) or fallback
 
 
-# -------------------------------------------------------------------
-# MAIN ENTRYPOINT
-# -------------------------------------------------------------------
+# ── Main entrypoint ────────────────────────────────────────────────────────────
 
 async def orchestrate(
     db: AsyncSession,
@@ -292,54 +246,52 @@ async def orchestrate(
     channel: str,
     message: str,
 ) -> str:
-    """Main orchestration entrypoint."""
+    """
+    Main orchestration entrypoint. Never raises.
 
-    client = await load_active_client(db, client_id)
+    Steps:
+      1. Load client (404 → static error string)
+      2. Get/create session, update last_active_at
+      3. Persist user message
+      4. Classify intent (sync — IntentResult namedtuple)
+      5. Route: lead flow or info flow
+      6. Persist assistant reply
+      7. Return reply
+    """
+    client = await _load_active_client(db, client_id)
     if client is None:
-        return "Client not found"
+        logger.warning("orchestrate: client not found: client_id=%s", client_id)
+        return "Service unavailable. Please try again later."
 
-    session = await get_or_create_session(
-        db,
-        client_id,
-        external_id,
-        channel,
-    )
-
-    await persist_user_message(db, session.id, message)
+    session = await _get_or_create_session(db, client_id, external_id, channel)
+    await _persist_message(db, session.id, MessageRole.user, message)
 
     try:
-        intent = await classify_intent(message)
+        # classify_intent is synchronous — returns IntentResult namedtuple
+        intent_result = classify_intent(message)
+        intent = intent_result.intent
 
-        if should_enter_lead_flow(
-            client.lead_capture_mode,
-            session.lead_fsm_state,
-            intent,
-        ):
-            reply = await handle_lead_flow(
-                db,
-                session,
-                client,
-                message,
-                intent,
-                channel,
+        logger.info(
+            "Intent: session_id=%s intent=%s confidence=%.2f runner_up=%s(%.2f)",
+            session.id, intent, intent_result.confidence,
+            intent_result.runner_up, intent_result.runner_up_score,
+        )
+
+        if should_enter_lead_flow(client.lead_capture_mode, _fsm_state_str(session), intent):
+            reply = await _handle_lead_flow(
+                db=db, session=session, client=client, message=message, channel=channel
             )
         else:
-            reply = await handle_info_flow(
-                client,
-                intent,
-                message,
-            )
+            reply = await _handle_info_flow(client=client, intent=intent, message=message)
 
-    except Exception:
+    except Exception as exc:
         logger.exception(
-            "orchestration_failed",
-            client_id=client_id,
-            session_id=session.id,
+            "Orchestration error — fallback: client_id=%s session_id=%s error=%s",
+            client_id, session.id, exc,
         )
-        reply = client.fallback_message
+        reply = client.fallback_message or "Something went wrong. Please try again."
 
-    await persist_assistant_message(db, session.id, reply)
-
+    await _persist_message(db, session.id, MessageRole.assistant, reply)
     return reply
 
 
@@ -350,11 +302,8 @@ async def process_chat(
     channel: str,
     message: str,
 ) -> str:
-    """Backward-compatible wrapper."""
+    """Backward-compatible alias for orchestrate()."""
     return await orchestrate(
-        db,
-        client_id,
-        external_id,
-        channel,
-        message,
+        db=db, client_id=client_id, external_id=external_id,
+        channel=channel, message=message,
     )

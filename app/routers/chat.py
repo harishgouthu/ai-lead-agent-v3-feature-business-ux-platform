@@ -24,10 +24,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.dependencies import get_current_user, validate_client_api_key
 from app.core.security import create_chat_token, decode_token
-from app.db.models import Client, RoleEnum, User
+from app.db.models import RoleEnum, User,Client, LeadFSMState
 from app.db.session import get_db
 from app.schemas.chat import ChatRequest, ChatResponse, ChatTokenRequest, ChatTokenResponse
 from app.services.orchestrator import process_chat_message
+from app.services.chat_helpers import (
+    acquire_distributed_lock,
+    release_distributed_lock,
+    sanitize_text,
+    is_lead_captured,
+    record_metrics,
+)
+
+
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +161,80 @@ async def create_public_chat_token(
         expires_in_seconds=settings.chat_token_expire_minutes * 60,
     )
 
+#
+# @router.post("/{client_id}", response_model=ChatResponse)
+# async def chat(
+#     client_id: str,
+#     payload: ChatRequest,
+#     response: Response,
+#     db: AsyncSession = Depends(get_db),
+#     client: Client = Depends(validate_client_api_key),
+#     x_chat_token: str | None = Header(default=None),
+# ) -> ChatResponse:
+#
+#     # ---------------- Rate Limit (First Layer Defense) ----------------
+#
+#     if await _is_rate_limited(client_id):
+#         response.headers["Retry-After"] = str(_RATE_WINDOW_SECONDS)
+#         raise HTTPException(
+#             status_code=429,
+#             detail="Rate limit exceeded. Please slow down."
+#         )
+#
+#     # ---------------- Tenant Validation ----------------
+#
+#     if client.id != client_id:
+#         raise HTTPException(
+#             status_code=403,
+#             detail="API key does not match the requested tenant."
+#         )
+#
+#     if not client.is_active:
+#         raise HTTPException(
+#             status_code=403,
+#             detail="Tenant is inactive."
+#         )
+#
+#     # ---------------- Optional Chat Token Session Guard ----------------
+#
+#     if x_chat_token:
+#         try:
+#             chat_payload = decode_token(x_chat_token)
+#         except ValueError:
+#             raise HTTPException(
+#                 status_code=401,
+#                 detail="Invalid or expired chat token."
+#             )
+#
+#         token_session = chat_payload.get("sid")
+#
+#         if token_session and token_session != payload.session_external_id:
+#             raise HTTPException(
+#                 status_code=403,
+#                 detail="Chat token does not match the session."
+#             )
+#
+#     # ---------------- Pipeline Execution ----------------
+#
+#     try:
+#
+#         result = await process_chat_message(
+#             db,
+#             client=client,
+#             client_id=client_id,
+#             message=payload.message,
+#             session_external_id=payload.session_external_id,
+#             channel=payload.channel,
+#         )
+#
+#         await db.commit()
+#
+#         return result
+#
+#     except Exception:
+#         await db.rollback()
+#         raise
+
 
 @router.post("/{client_id}", response_model=ChatResponse)
 async def chat(
@@ -163,40 +246,98 @@ async def chat(
     x_chat_token: str | None = Header(default=None),
 ) -> ChatResponse:
     """
-    Process a visitor chat message.
+    Main chat endpoint: handles incoming visitor messages.
 
-    Authentication: tenant API key via validate_client_api_key dependency.
-    The client_id in the path must match the API key's tenant — prevents
-    one tenant's key being used against another tenant's endpoint.
+    Features:
+      - Rate limiting (Redis fallback)
+      - Tenant verification
+      - Optional token-based session validation
+      - Distributed lock per session to prevent race conditions
+      - Sanitization of incoming messages
+      - Calls orchestrator to process chat and handle FSM, LLM, and retrieval
+      - Metrics and logging
     """
-    if client.id != client_id:
-        raise HTTPException(status_code=403, detail="API key does not match the requested tenant.")
+    start_time = time.perf_counter()
+    session_key = f"chat_lock:{client_id}:{payload.session_external_id}"
 
-    if not client.is_active:
-        raise HTTPException(status_code=403, detail="Tenant is inactive.")
+    # ---------------- Distributed Lock ----------------
+    lock_acquired = await acquire_distributed_lock(session_key, ttl=30)
+    if not lock_acquired:
+        raise HTTPException(429, "System busy, try again shortly.")
 
-    if x_chat_token:
-        try:
-            chat_payload = decode_token(x_chat_token)
-        except ValueError:
-            raise HTTPException(status_code=401, detail="Invalid or expired chat token.")
+    try:
+        # ---------------- Rate Limiting ----------------
+        if await _is_rate_limited(client_id):
+            response.headers["Retry-After"] = str(_RATE_WINDOW_SECONDS)
+            raise HTTPException(429, "Rate limit exceeded.")
 
-        token_session = chat_payload.get("sid")
-        if token_session and token_session != payload.session_external_id:
-            raise HTTPException(status_code=403, detail="Chat token does not match the session.")
+        # ---------------- Tenant Verification ----------------
+        if str(client.id) != str(client_id):
+            raise HTTPException(403, "Tenant mismatch.")
+        if not client.is_active:
+            raise HTTPException(403, "Tenant inactive.")
 
-    if await _is_rate_limited(client_id):
-        response.headers["Retry-After"] = str(_RATE_WINDOW_SECONDS)
-        raise HTTPException(status_code=429, detail="Rate limit exceeded. Please slow down.")
+        # ---------------- Optional Token Replay Protection ----------------
+        if x_chat_token:
+            try:
+                chat_payload = decode_token(x_chat_token)
+            except Exception:
+                raise HTTPException(401, "Invalid chat session token.")
+            if chat_payload.get("sid") != payload.session_external_id:
+                raise HTTPException(403, "Session token mismatch.")
 
-    result = await process_chat_message(
-        db,
-        client=client,
-        client_id=client_id,
-        message=payload.message,
-        session_external_id=payload.session_external_id,
-        channel=payload.channel,
-    )
+        # ---------------- Input Validation & Sanitization ----------------
+        clean_message = sanitize_text(payload.message or "", max_len=4000)
+        if not clean_message:
+            return ChatResponse(
+                session_id=0,
+                message="",
+                intent="general",
+                lead_fsm_state=LeadFSMState.idle,
+                retrieved_chunk_ids=[],
+                retrieval_trace_id=None,
+            )
 
-    await db.commit()
-    return result
+        # ---------------- Process Chat Message (Atomic, Race Safe) ----------------
+        result = await process_chat_message(
+            db=db,
+            client=client,
+            client_id=client_id,
+            message=clean_message,
+            session_external_id=payload.session_external_id,
+            channel=payload.channel,
+        )
+
+        await db.commit()
+
+        # ---------------- Observability & Metrics ----------------
+        latency_ms = int((time.perf_counter() - start_time) * 1000)
+        logger.info(
+            "Chat processed: client=%s session=%s latency_ms=%d",
+            client_id,
+            payload.session_external_id,
+            latency_ms,
+        )
+
+        record_metrics(
+            client_id=client_id,
+            session_id=payload.session_external_id,
+            latency_ms=latency_ms,
+            message_length=len(clean_message),
+            intent=result.intent,
+            lead_captured=is_lead_captured(result.lead_fsm_state),
+        )
+
+        return result
+
+    except Exception as e:
+        await db.rollback()
+        logger.exception(
+            "Chat pipeline fatal error: client=%s session=%s",
+            client_id,
+            payload.session_external_id,
+        )
+        raise HTTPException(500, "Internal server error") from e
+
+    finally:
+        await release_distributed_lock(session_key)

@@ -52,8 +52,14 @@ def _metrics_response_text() -> str:
     return "\n".join(lines) + "\n"
 
 
-def _error_payload(detail: str, code: str) -> dict[str, str]:
-    return {"detail": detail, "code": code}
+def _error_payload(message: str, code: str, details: dict | None = None) -> dict[str, object]:
+    # Keep `detail` for backward compatibility while exposing unified `message`.
+    return {
+        "code": code,
+        "message": message,
+        "detail": message,
+        "details": details or {},
+    }
 
 def _alembic_head_revision() -> str:
     repo_root = Path(__file__).resolve().parents[1]
@@ -208,11 +214,17 @@ def create_app() -> FastAPI:
     async def http_exception_handler(_: Request, exc: HTTPException):
         detail = exc.detail
         if isinstance(detail, dict):
+            message = str(detail.get("message") or detail.get("detail") or "Request failed")
             return JSONResponse(status_code=exc.status_code, content={
-                "detail": str(detail.get("message") or detail.get("detail") or "Request failed"),
                 "code": str(detail.get("code") or "HTTP_ERROR"),
+                "message": message,
+                "detail": message,
+                "details": detail.get("details") or {},
             })
-        return JSONResponse(status_code=exc.status_code, content=_error_payload(str(detail), "HTTP_ERROR"))
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=_error_payload(str(detail), "HTTP_ERROR"),
+        )
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):

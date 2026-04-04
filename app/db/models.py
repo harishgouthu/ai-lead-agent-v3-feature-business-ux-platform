@@ -419,6 +419,15 @@ class ChatSession(Base):
         back_populates="session", cascade="all, delete-orphan", passive_deletes=True
     )
 
+    __table_args__ = (
+        UniqueConstraint(
+            "client_id",
+            "channel",
+            "external_id",
+            name="uq_chat_sessions_client_channel_external",
+        ),
+    )
+
 
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
@@ -475,6 +484,10 @@ class Lead(Base):
     client:                  Mapped["Client"]                     = relationship(back_populates="leads", passive_deletes=True)
     flow_events:             Mapped[list["LeadFlowEvent"]]         = relationship(back_populates="lead")
     notification_deliveries: Mapped[list["NotificationDelivery"]]  = relationship(back_populates="lead")
+
+    __table_args__ = (
+        UniqueConstraint("client_id", "session_id", name="uq_leads_client_session"),
+    )
 
 
 class LeadFlowEvent(Base):

@@ -16,7 +16,7 @@ import logging
 import time
 from collections import defaultdict, deque
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from redis.asyncio import Redis, ConnectionPool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -240,6 +240,7 @@ async def create_public_chat_token(
 async def chat(
     client_id: str,
     payload: ChatRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
     client: Client = Depends(validate_client_api_key),
@@ -330,14 +331,26 @@ async def chat(
 
         return result
 
+    except HTTPException:
+        await db.rollback()
+        raise
     except Exception as e:
         await db.rollback()
         logger.exception(
-            "Chat pipeline fatal error: client=%s session=%s",
+            "Chat pipeline fatal error: request_id=%s client_id=%s session=%s error=%s",
+            request.headers.get("X-Request-ID"),
             client_id,
             payload.session_external_id,
+            e,
         )
-        raise HTTPException(500, "Internal server error") from e
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "code": "INTERNAL_SERVER_ERROR",
+                "message": "Internal server error",
+                "details": {},
+            },
+        ) from e
 
     finally:
         await release_distributed_lock(session_key)

@@ -187,9 +187,8 @@ async def _resolve_client(db: AsyncSession, value: dict) -> Client | None:
       2. Match phone_number_id from notification_config
       3. Match display_phone_number from notification_config
 
-    NOTE: Step 2/3 queries all active clients. For large deployments (100+ tenants)
-    this should be replaced with a dedicated index table:
-      whatsapp_phone_numbers(phone_number_id, client_id)
+    Step 2/3 uses direct lookup against JSON fields in clients.notification_config.
+    An expression index is added in Alembic to keep this O(1)-like lookup behavior.
     """
     metadata = value.get("metadata", {})
 
@@ -207,24 +206,35 @@ async def _resolve_client(db: AsyncSession, value: dict) -> Client | None:
         if client:
             return client
 
-    # ── 2 & 3. Match by phone identifiers ────────────────────────────────────
+    # ── 2 & 3. Match by phone identifiers via indexed JSON expression lookup ─
     phone_number_id = metadata.get("phone_number_id")
     display_phone_number = metadata.get("display_phone_number")
 
     if not phone_number_id and not display_phone_number:
         return None
 
-    # Load active clients and match against their notification_config
-    # TODO: Replace with indexed lookup table when tenant count exceeds ~100
-    clients = (
-        await db.execute(select(Client).where(Client.is_active.is_(True)))
-    ).scalars().all()
-
-    for client in clients:
-        config = client.notification_config or {}
-        if phone_number_id and config.get("whatsapp_phone_number_id") == phone_number_id:
+    if phone_number_id:
+        client = (
+            await db.execute(
+                select(Client).where(
+                    Client.is_active.is_(True),
+                    Client.notification_config["whatsapp_phone_number_id"].as_string() == phone_number_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if client:
             return client
-        if display_phone_number and config.get("display_phone_number") == display_phone_number:
+
+    if display_phone_number:
+        client = (
+            await db.execute(
+                select(Client).where(
+                    Client.is_active.is_(True),
+                    Client.notification_config["display_phone_number"].as_string() == display_phone_number,
+                )
+            )
+        ).scalar_one_or_none()
+        if client:
             return client
 
     return None
@@ -356,7 +366,8 @@ async def whatsapp_webhook(
                     skipped += 1
 
     logger.info(
-        "WhatsApp webhook processed: processed=%d skipped=%d",
+        "WhatsApp webhook processed: request_id=%s processed=%d skipped=%d",
+        request.headers.get("X-Request-ID"),
         processed,
         skipped,
     )

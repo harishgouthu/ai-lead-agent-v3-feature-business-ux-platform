@@ -140,7 +140,7 @@ async def _search_faiss_scoped(
     candidate_embedding_ids: list[str],
     top_k: int,
 ) -> list[tuple[str, float]]:
-    logger.warning("🔥 DEBUG FAISS SEARCH EXECUTED 🔥")
+    logger.debug("FAISS search started for client_id=%s", client_id)
     """
     Run FAISS similarity search scoped to candidate_embedding_ids only.
 
@@ -172,9 +172,9 @@ async def _search_faiss_scoped(
         return []
 
     metadata: list[str] = vector_store.metadata.get(client_id, [])
-    logger.info("FAISS index total vectors: %d", index.ntotal)
-    logger.info("FAISS metadata size: %d", len(metadata))
-    logger.info("Candidate embedding_ids count: %d", len(candidate_embedding_ids))
+    logger.debug("FAISS index total vectors: %d", index.ntotal)
+    logger.debug("FAISS metadata size: %d", len(metadata))
+    logger.debug("Candidate embedding_ids count: %d", len(candidate_embedding_ids))
 
     if not metadata:
         logger.warning(

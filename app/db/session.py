@@ -25,37 +25,50 @@ logger = logging.getLogger(__name__)
 
 # ── SSL / connect args ─────────────────────────────────────────────────────────
 
+# def _build_connect_args() -> dict:
+#     """Build driver connect args from DB URL + environment."""
+#     settings = get_settings()
+#     database_url = settings.database_url
+#
+#     if not database_url.startswith("postgresql"):
+#         return {}
+#
+#     parsed = urlparse(database_url)
+#     hostname = parsed.hostname
+#
+#     connect_args: dict = {
+#         # Disable asyncpg statement cache to avoid stale cached statements
+#         # during schema changes/deploys.
+#         "statement_cache_size": 0,
+#     }
+#
+#     require_ssl = (
+#         settings.environment in {"production", "staging"}
+#         or (hostname is not None and hostname not in {"localhost", "127.0.0.1"})
+#     )
+#
+#     if require_ssl:
+#         ssl_context = ssl.create_default_context()
+#         ssl_context.check_hostname = True
+#         ssl_context.verify_mode = ssl.CERT_REQUIRED
+#         connect_args["ssl"] = ssl_context
+#
+#     return connect_args
+
 def _build_connect_args() -> dict:
     """Build driver connect args from DB URL + environment."""
     settings = get_settings()
     database_url = settings.database_url
 
+    # Only apply for PostgreSQL
     if not database_url.startswith("postgresql"):
         return {}
 
-    parsed = urlparse(database_url)
-    hostname = parsed.hostname
-
-    connect_args: dict = {
-        # Disable asyncpg statement cache to avoid stale cached statements
-        # during schema changes/deploys.
+    # Minimal safe config for asyncpg
+    return {
+        # Disable asyncpg statement cache to avoid stale queries
         "statement_cache_size": 0,
     }
-
-    require_ssl = (
-        settings.environment in {"production", "staging"}
-        or (hostname is not None and hostname not in {"localhost", "127.0.0.1"})
-    )
-
-    if require_ssl:
-        ssl_context = ssl.create_default_context()
-        ssl_context.check_hostname = True
-        ssl_context.verify_mode = ssl.CERT_REQUIRED
-        connect_args["ssl"] = ssl_context
-
-    return connect_args
-
-
 # ── Engine / session factory (lazy) ───────────────────────────────────────────
 
 _engine = None

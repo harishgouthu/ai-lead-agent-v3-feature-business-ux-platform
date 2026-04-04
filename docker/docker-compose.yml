@@ -1,16 +1,44 @@
-version: "3.9"
 services:
   app:
+    container_name: ai-lead-app
     build:
       context: ..
       dockerfile: docker/Dockerfile
+
     env_file:
-      - ../.env.example
+      - ../.env
+
     ports:
       - "8000:8000"
+
     volumes:
+      # persist data folder
       - ../data:/app/data
+
+      # 🔥 DEV MODE: live code reload (optional but recommended)
+      - ../app:/app/app
+
+    depends_on:
+      - redis
+
+    restart: unless-stopped
+
+    # optional but good for debugging
+    stdin_open: true
+    tty: true
+
   redis:
     image: redis:7-alpine
+    container_name: ai-lead-redis
+
     ports:
       - "6379:6379"
+
+    volumes:
+      - redis_data:/data
+
+    restart: unless-stopped
+
+# persist redis data
+volumes:
+  redis_data:

@@ -88,7 +88,7 @@ async def lifespan(app: FastAPI):
 
     active_client_ids: list[str] = []
     try:
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(10):
             async with sessionmanager.session() as session:
                 await session.execute(text("SELECT 1"))
                 active_client_ids = (
@@ -98,8 +98,8 @@ async def lifespan(app: FastAPI):
                         .limit(25)
                     )
                 ).scalars().all()
-    except Exception as exc:
-        logger.warning("startup_db_check_failed", error=str(exc))
+    except Exception:
+        logger.exception("startup_db_check_failed")
 
 
     if settings.environment == "production":

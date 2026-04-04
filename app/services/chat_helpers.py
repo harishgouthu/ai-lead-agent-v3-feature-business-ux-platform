@@ -1,37 +1,85 @@
 # app/services/chat_helpers.py
 from __future__ import annotations
-import asyncio
+import contextvars
 import re
 import logging
+import secrets
 from typing import Optional
 
+from redis.asyncio import Redis
+
+from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 # ── Distributed Locks ──────────────────────────────────────────────────────────
 # Prevent concurrent processing for the same session.
 
-_distributed_locks: dict[str, asyncio.Lock] = {}
+_lock_tokens_ctx: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "distributed_lock_tokens",
+    default=None,
+)
+_redis_client: Redis | None = None
+_LOCK_RELEASE_SCRIPT = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+    return redis.call("DEL", KEYS[1])
+else
+    return 0
+end
+"""
+
+
+def _get_redis_client() -> Redis:
+    global _redis_client
+    if _redis_client is None:
+        _redis_client = Redis.from_url(
+            get_settings().redis_url,
+            encoding="utf-8",
+            decode_responses=True,
+        )
+    return _redis_client
+
+
+def _get_lock_tokens() -> dict[str, str]:
+    tokens = _lock_tokens_ctx.get()
+    return dict(tokens) if tokens else {}
 
 
 async def acquire_distributed_lock(key: str, ttl: int = 30) -> bool:
     """
-    Acquire a lock for a specific key. Returns True if lock acquired, False otherwise.
-    TTL is not enforced in this simple in-memory version; for distributed Redis locks, implement TTL there.
+    Acquire a Redis distributed lock using SET key value NX PX <ttl>.
+    Returns True if lock acquired, False otherwise.
     """
-    if key not in _distributed_locks:
-        _distributed_locks[key] = asyncio.Lock()
-    lock = _distributed_locks[key]
-    result = await lock.acquire()
-    return result
+    lock_token = secrets.token_hex(16)
+    ttl_ms = max(1, ttl) * 1000
+    try:
+        acquired = await _get_redis_client().set(key, lock_token, nx=True, px=ttl_ms)
+    except Exception as exc:
+        logger.error("redis_lock_acquire_failed key=%s error=%s", key, exc)
+        return False
+
+    if acquired:
+        tokens = _get_lock_tokens()
+        tokens[key] = lock_token
+        _lock_tokens_ctx.set(tokens)
+        return True
+    return False
 
 
 async def release_distributed_lock(key: str):
     """
-    Release a previously acquired lock. Safe to call even if lock is not acquired.
+    Release lock safely only if caller owns it.
     """
-    lock = _distributed_locks.get(key)
-    if lock and lock.locked():
-        lock.release()
+    tokens = _get_lock_tokens()
+    lock_token = tokens.get(key)
+    if not lock_token:
+        return
+    try:
+        await _get_redis_client().eval(_LOCK_RELEASE_SCRIPT, 1, key, lock_token)
+    except Exception as exc:
+        logger.error("redis_lock_release_failed key=%s error=%s", key, exc)
+    finally:
+        tokens.pop(key, None)
+        _lock_tokens_ctx.set(tokens)
 
 
 # ── Input Sanitization ─────────────────────────────────────────────────────────

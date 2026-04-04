@@ -1,432 +1,468 @@
-# Backend API System Documentation (Full Route + Flow Analysis)
+# Complete Integration-Focused API Documentation
 
-## Scope and method
-This document is derived from live router/service/model code under `app/` and reflects implemented behavior (not aspirational docs).
+This document maps the **entire active backend API surface** from the implemented FastAPI routers and app entrypoint.
+
+Base URL prefix for versioned APIs: `/api/v1`.
 
 ---
 
-## STEP 1) Full API inventory (all active endpoints)
-
-### Core health/ops
-| Endpoint | Method | Module |
-|---|---|---|
-| `/health` | GET | Platform Health |
-| `/ready` | GET | Platform Readiness |
-| `/metrics` | GET | Observability |
+## STEP 1) List all APIs (grouped by module)
 
 ### Auth
-| Endpoint | Method | Module |
-|---|---|---|
-| `/api/v1/auth/login` | POST | Auth |
-| `/api/v1/auth/refresh` | POST | Auth |
-| `/api/v1/auth/logout` | POST | Auth |
-| `/api/v1/auth/logout-all` | POST | Auth |
-| `/api/v1/auth/me` | GET | Auth |
-| `/api/v1/auth/invite` | POST | Auth |
-| `/api/v1/auth/accept-invite` | POST | Auth |
-| `/api/v1/auth/{user_id}/deactivate` | PATCH | Auth |
+1. `POST /api/v1/auth/login`
+2. `POST /api/v1/auth/refresh`
+3. `POST /api/v1/auth/logout`
+4. `POST /api/v1/auth/logout-all`
+5. `GET /api/v1/auth/me`
+6. `POST /api/v1/auth/invite`
+7. `POST /api/v1/auth/accept-invite`
+8. `PATCH /api/v1/auth/{user_id}/deactivate`
 
 ### Chat
-| Endpoint | Method | Module |
-|---|---|---|
-| `/api/v1/chat/{client_id}/token` | POST | Chat |
-| `/api/v1/chat/{client_id}` | POST | Chat |
+1. `POST /api/v1/chat/{client_id}/token`
+2. `POST /api/v1/chat/{client_id}`
 
 ### Clients (tenants)
-| Endpoint | Method | Module |
-|---|---|---|
-| `/api/v1/clients` | POST | Clients |
-| `/api/v1/clients` | GET | Clients |
-| `/api/v1/clients/{client_id}` | GET | Clients |
-| `/api/v1/clients/{client_id}` | PATCH | Clients |
-| `/api/v1/clients/{client_id}/rotate-key` | POST | Clients |
-| `/api/v1/clients/{client_id}/deactivate` | PATCH | Clients |
+1. `POST /api/v1/clients`
+2. `GET /api/v1/clients`
+3. `GET /api/v1/clients/{client_id}`
+4. `PATCH /api/v1/clients/{client_id}`
+5. `POST /api/v1/clients/{client_id}/rotate-key`
+6. `PATCH /api/v1/clients/{client_id}/deactivate`
 
 ### Documents
-| Endpoint | Method | Module |
-|---|---|---|
-| `/api/v1/documents/upload` | POST | Documents |
-| `/api/v1/documents` | GET | Documents |
-| `/api/v1/documents/{document_id}` | GET | Documents |
-| `/api/v1/documents/{document_id}` | DELETE | Documents |
-| `/api/v1/documents/{document_id}/chunks` | GET | Documents |
-| `/api/v1/documents/{document_id}/ingest/status` | GET | Documents |
-| `/api/v1/documents/{document_id}/ingest/retry` | POST | Documents |
+1. `POST /api/v1/documents/upload`
+2. `GET /api/v1/documents`
+3. `GET /api/v1/documents/{document_id}`
+4. `DELETE /api/v1/documents/{document_id}`
+5. `GET /api/v1/documents/{document_id}/chunks`
+6. `GET /api/v1/documents/{document_id}/ingest/status`
+7. `POST /api/v1/documents/{document_id}/ingest/retry`
 
 ### Leads
-| Endpoint | Method | Module |
-|---|---|---|
-| `/api/v1/leads/{client_id}` | GET | Leads |
-| `/api/v1/leads/{client_id}/export` | GET | Leads |
-| `/api/v1/leads/{client_id}/{lead_id}/status` | PATCH | Leads |
-| `/api/v1/leads/{client_id}/{lead_id}/flow` | GET | Leads |
+1. `GET /api/v1/leads/{client_id}`
+2. `GET /api/v1/leads/{client_id}/export`
+3. `PATCH /api/v1/leads/{client_id}/{lead_id}/status`
+4. `GET /api/v1/leads/{client_id}/{lead_id}/flow`
 
 ### Analytics
-| Endpoint | Method | Module |
-|---|---|---|
-| `/api/v1/analytics/{client_id}` | GET | Analytics |
-| `/api/v1/analytics/{client_id}/intent-breakdown` | GET | Analytics |
-| `/api/v1/analytics/{client_id}/summary` | GET | Analytics |
+1. `GET /api/v1/analytics/{client_id}`
+2. `GET /api/v1/analytics/{client_id}/intent-breakdown`
+3. `GET /api/v1/analytics/{client_id}/summary`
 
 ### Notifications
-| Endpoint | Method | Module |
-|---|---|---|
-| `/api/v1/notifications/{client_id}` | GET | Notifications |
-| `/api/v1/notifications/{delivery_id}/retry` | POST | Notifications |
+1. `GET /api/v1/notifications/{client_id}`
+2. `POST /api/v1/notifications/{delivery_id}/retry`
 
 ### Sessions / Observability
-| Endpoint | Method | Module |
-|---|---|---|
-| `/api/v1/sessions/{session_id}/messages` | GET | Sessions |
-| `/api/v1/sessions/{session_id}/traces` | GET | Sessions |
-| `/api/v1/sessions/{session_id}/lead-flow` | GET | Sessions |
-| `/api/v1/sessions/{session_id}/intent-decisions` | GET | Sessions |
+1. `GET /health`
+2. `GET /ready`
+3. `GET /metrics`
+4. `GET /api/v1/sessions/{session_id}/messages`
+5. `GET /api/v1/sessions/{session_id}/traces`
+6. `GET /api/v1/sessions/{session_id}/lead-flow`
+7. `GET /api/v1/sessions/{session_id}/intent-decisions`
 
 ### Webhooks
-| Endpoint | Method | Module |
-|---|---|---|
-| `/api/v1/webhooks/whatsapp` | GET | Webhooks |
-| `/api/v1/webhooks/whatsapp` | POST | Webhooks |
+1. `GET /api/v1/webhooks/whatsapp`
+2. `POST /api/v1/webhooks/whatsapp`
 
 ---
 
-## STEP 2–7) Endpoint-by-endpoint purpose, flow, features, examples, dependencies, and errors
+## STEP 2) Purpose of each API + feature + core/optional
 
-> Legend used below:
-> - **Used by**: admin / owner(client admin) / viewer / public chat user / webhook provider
-> - **Security**: JWT bearer, X-API-Key, X-Chat-Token, HMAC
+> Legend: **Core** = required for core product behavior, **Support** = operational/insight support, **Optional** = advanced/non-critical.
 
-### A) Core health/ops
+### Auth
+- **/auth/login**: user sign-in (admin/owner/viewer), returns access+refresh JWTs. Enables dashboard auth. **Core**.
+- **/auth/refresh**: rotate refresh token and issue new token pair. Enables long-lived sessions. **Core**.
+- **/auth/logout**: revoke one refresh token (single device). Enables secure sign-out. **Core**.
+- **/auth/logout-all**: revoke all refresh tokens for user. Enables account-wide sign-out. **Support**.
+- **/auth/me**: fetch current user + scoped client metadata. Enables dashboard bootstrapping/role-aware UI. **Core**.
+- **/auth/invite**: owner invites viewer user via email. Enables team collaboration. **Optional**.
+- **/auth/accept-invite**: invited viewer sets password + activates account. Enables invite onboarding. **Optional**.
+- **/auth/{user_id}/deactivate**: admin/owner deactivates user and revokes sessions. Enables user lifecycle control. **Support**.
 
-#### `GET /health`
-- **Purpose/problem**: liveness probe for deployment and load balancers.
-- **Used by**: infra/public.
-- **Flow**: no body → no DB → returns `{status:"ok"}`.
-- **Features/security**: unauthenticated.
-- **Dependencies**: none.
-- **Errors**: none expected (200 only).
-- **Example response**: `{ "status": "ok" }`.
+### Chat
+- **/chat/{client_id}/token**: issue short-lived widget chat token (session-bound). Enables secure browser chat without exposing API key. **Core**.
+- **/chat/{client_id}**: primary chat runtime endpoint; performs orchestration, FSM lead capture, retrieval, LLM, analytics, notification enqueue. **Core**.
 
-#### `GET /ready`
-- **Purpose/problem**: readiness gate that verifies DB connectivity (and migration head in production).
-- **Used by**: infra.
-- **Flow**: DB `SELECT 1` + optional alembic head check.
-- **Features/security**: unauthenticated.
-- **Dependencies**: DB + alembic metadata.
-- **Errors**: `503 NOT_READY` when DB/schema not ready.
+### Clients
+- **POST /clients**: create tenant + owner bootstrap + API key. Enables tenant provisioning. **Core (SaaS)**.
+- **GET /clients**: list tenants. Enables platform admin management. **Support**.
+- **GET /clients/{id}**: fetch tenant config. Enables settings pages. **Core (dashboard)**.
+- **PATCH /clients/{id}**: update tenant config (prompt, capture mode, origins, notifications). Enables customization. **Core**.
+- **POST /clients/{id}/rotate-key**: rotate tenant API key. Enables credential hygiene. **Support**.
+- **PATCH /clients/{id}/deactivate**: disable tenant and revoke sessions. Enables lifecycle and security controls. **Support**.
 
-#### `GET /metrics`
-- **Purpose/problem**: exposes request counters for scraping.
-- **Used by**: observability stack.
-- **Flow**: returns text/plain counters from in-process metric counter.
-- **Errors**: none expected.
+### Documents
+- **/documents/upload**: upload knowledge file and queue ingestion job. Enables RAG setup. **Core (if knowledge-grounded chat)**.
+- **GET /documents**: list tenant docs. Enables document management UI. **Support**.
+- **GET /documents/{id}**: document metadata. Enables doc details/status. **Support**.
+- **DELETE /documents/{id}**: soft-delete doc and chunks. Enables cleanup. **Support**.
+- **GET /documents/{id}/chunks**: inspect chunked content. Enables QA/debug of ingestion. **Optional**.
+- **GET /documents/{id}/ingest/status**: ingestion job progress/outcome. Enables polling UX. **Core (for upload UX)**.
+- **POST /documents/{id}/ingest/retry**: retry failed ingestion jobs. Enables recovery tooling. **Support**.
 
-### B) Auth
+### Leads
+- **GET /leads/{client_id}**: list/filter leads. Enables CRM-like lead table. **Core (business flow)**.
+- **GET /leads/{client_id}/export**: CSV export for leads. Enables ops reporting. **Optional**.
+- **PATCH /leads/{client_id}/{lead_id}/status**: update lead status + notes. Enables sales pipeline workflow. **Support**.
+- **GET /leads/{client_id}/{lead_id}/flow**: FSM history per lead. Enables auditability/troubleshooting. **Optional**.
 
-#### `POST /api/v1/auth/login`
-- **Purpose**: unified login for admin/owner/viewer.
-- **Used by**: dashboard users.
-- **Input**: `email`, `password`, optional `client_slug`.
-- **Validation**: email normalized; admin path requires no slug, owner/viewer path requires tenant lookup; password verify.
-- **Business logic/DB**: lookup `users`, `clients`; create `access` + `refresh`; persist hashed refresh token into `refresh_tokens`.
-- **Response**: token pair.
-- **Security**: password + JWT issuance.
-- **Errors**: `401 invalid credentials`, `403 deactivated`.
+### Analytics
+- **GET /analytics/{client_id}**: daily analytics rows. Enables trend charts. **Support**.
+- **GET /analytics/{client_id}/intent-breakdown**: daily intent distribution + confidence. Enables conversation analytics. **Optional**.
+- **GET /analytics/{client_id}/summary**: KPI rollup for period. Enables dashboard cards. **Support**.
 
-#### `POST /api/v1/auth/refresh`
-- **Purpose**: rotate refresh token.
-- **Used by**: logged-in dashboards.
-- **Flow**: decode refresh token → verify token type/sub → verify stored hash not revoked/expired → revoke old row → issue new pair.
-- **Tables**: `refresh_tokens`, `users`.
-- **Errors**: `401` for invalid/expired/revoked payload.
+### Notifications
+- **GET /notifications/{client_id}**: list delivery records and statuses. Enables notification monitoring. **Support**.
+- **POST /notifications/{delivery_id}/retry**: retry failed/bounced delivery. Enables operational recovery. **Support**.
 
-#### `POST /api/v1/auth/logout`
-- **Purpose**: revoke one refresh token.
-- **Security**: JWT access token + ownership check on refresh token.
-- **Output**: `204`.
-- **Errors**: `401` invalid/revoked token.
+### Sessions / Observability
+- **GET /health**: liveness probe. **Core (ops)**.
+- **GET /ready**: readiness probe (DB + migration head in production). **Core (ops)**.
+- **GET /metrics**: Prometheus-style request counters. **Support**.
+- **GET /sessions/{id}/messages**: chat transcript by session. **Support**.
+- **GET /sessions/{id}/traces**: retrieval traces by session. **Optional**.
+- **GET /sessions/{id}/lead-flow**: FSM transition trail by session. **Optional**.
+- **GET /sessions/{id}/intent-decisions**: intent classifier logs by session. **Optional**.
 
-#### `POST /api/v1/auth/logout-all`
-- **Purpose**: revoke all refresh tokens for caller.
-- **DB**: bulk update `refresh_tokens.revoked=true` by `user_id`.
-- **Output**: `204`.
-
-#### `GET /api/v1/auth/me`
-- **Purpose**: current user profile + tenant summary.
-- **Security**: JWT.
-- **DB**: read `users` and optionally `clients`.
-- **Output**: `{ user, client|null }`.
-
-#### `POST /api/v1/auth/invite`
-- **Purpose/problem**: owner invites tenant viewer.
-- **Used by**: owner.
-- **Flow**: create inactive viewer user → create invite JWT → send email invite.
-- **Tables/services**: `users`, `clients`, `email_service`.
-- **Errors**: `403 only owner`, `404 tenant`, `409 USER_ALREADY_EXISTS`.
-
-#### `POST /api/v1/auth/accept-invite?token=...`
-- **Purpose**: activate invited viewer and set password.
-- **Flow**: validate invite token type/client match → set hashed password, `is_active=true` → issue access/refresh.
-- **Tables**: `users`, `refresh_tokens`.
-- **Errors**: `400 invalid token`, `403 tenant mismatch`, `404 user`, `409 already accepted`.
-
-#### `PATCH /api/v1/auth/{user_id}/deactivate`
-- **Purpose**: disable user and revoke sessions.
-- **Used by**: admin or owner (owner only viewer in same tenant).
-- **Flow**: authorization matrix check → set user inactive → revoke all refresh tokens.
-- **Errors**: `400 self-deactivate`, `403 scope/role`, `404 user`.
-
-### C) Chat
-
-#### `POST /api/v1/chat/{client_id}/token`
-- **Purpose**: issue short-lived chat JWT for widget sessions.
-- **Used by**: admin/owner backend.
-- **Flow**: role check + tenant scope check + active client existence → mint chat token with session_external_id.
-- **Errors**: `403 role/scope`, `404 client`.
-
-#### `POST /api/v1/chat/{client_id}`
-- **Purpose/problem**: core conversational endpoint powering lead capture.
-- **Used by**: public chat widget/API.
-- **Headers**: `X-API-Key` or `X-Chat-Token`; optional `X-Chat-Token` replay check.
-- **Input**: `{message, session_external_id, channel}`.
-- **Validation/security**:
-  - API key or chat token validation.
-  - per-tenant rate limit (Redis; fallback in-memory).
-  - distributed lock for session and pipeline lock in orchestrator.
-  - message sanitization and empty-message early return.
-- **Business logic**:
-  1) load/create chat session,
-  2) persist user message,
-  3) classify intent,
-  4) run lead FSM transitions,
-  5) log intent decision,
-  6) run retrieval with trace (except lead collection/confirm short-circuit),
-  7) create `leads` row when FSM captured and required fields complete,
-  8) create notification delivery row,
-  9) build prompt from system prompt + history + RAG chunks,
-  10) call LLM for assistant message,
-  11) persist assistant message,
-  12) aggregate daily analytics.
-- **External integrations**: Redis, retriever/vector store, LLM.
-- **Tables**: `chat_sessions`, `chat_messages`, `intent_decision_logs`, `retrieval_traces`, `lead_flow_events`, `leads`, `notification_deliveries`, `analytics`.
-- **Errors**: `401` auth token/key invalid, `403` tenant/session mismatch, `429` rate limit/lock busy, `500` pipeline failure.
-- **Sample request**:
-  ```json
-  {"message":"I need braces pricing","session_external_id":"web-abc-1","channel":"web"}
-  ```
-- **Sample response**:
-  ```json
-  {"session_id":"...","message":"...assistant text...","intent":"general","lead_fsm_state":"IDLE","retrieved_chunk_ids":[101,102],"retrieval_trace_id":55}
-  ```
-
-### D) Clients (tenants)
-
-#### `POST /api/v1/clients`
-- **Purpose**: create tenant + owner bootstrap invite + API key.
-- **Used by**: admin.
-- **Flow**: validate slug uniqueness and owner uniqueness → create client with hashed API key → create inactive owner user → commit → send owner invite.
-- **Returns**: `client`, one-time plaintext `api_key`, owner identity.
-- **Errors**: `403`, `409 slug/email conflicts`.
-
-#### `GET /api/v1/clients`
-- **Purpose**: paginated tenant list.
-- **Used by**: admin.
-- **DB**: `count + select order by created_at desc`.
-
-#### `GET /api/v1/clients/{client_id}`
-- **Purpose**: tenant details.
-- **Used by**: admin or scoped owner.
-- **Errors**: `403`, `404`.
-
-#### `PATCH /api/v1/clients/{client_id}`
-- **Purpose**: tenant config update (prompt, lead settings, notification config, origins, etc.).
-- **Security**: admin/scoped owner.
-- **Errors**: `404`, `409 slug conflict`.
-
-#### `POST /api/v1/clients/{client_id}/rotate-key`
-- **Purpose**: rotate tenant API key (old key invalid immediately).
-- **Returns**: new one-time plaintext key.
-
-#### `PATCH /api/v1/clients/{client_id}/deactivate`
-- **Purpose**: soft deactivate tenant and revoke all tenant refresh sessions.
-- **Used by**: admin only.
-- **Errors**: `404`, `409 already deactivated`.
-
-### E) Documents
-
-#### `POST /api/v1/documents/upload`
-- **Purpose/problem**: ingest knowledge docs for RAG.
-- **Used by**: owner/admin.
-- **Input**: multipart file (`pdf|txt|html`), optional `client_id` for admin scope.
-- **Validation**: extension allowlist, filename presence, non-empty, max 10MB.
-- **Flow**: save file → insert `documents(pending)` → create and enqueue `ingestion_jobs(queued)` via ARQ Redis.
-- **Response**: `202` with `document_id`, `job_id`, status.
-- **Errors**: `400` validation, `403` scope, `404` client.
-
-#### `GET /api/v1/documents`
-- **Purpose**: list non-deleted docs per tenant.
-- **Used by**: owner/admin.
-
-#### `GET /api/v1/documents/{document_id}`
-- **Purpose**: document details and processing state.
-- **Feature**: explicit DB refresh before returning to avoid stale status mismatch.
-
-#### `DELETE /api/v1/documents/{document_id}`
-- **Purpose**: soft-delete document and soft-delete its chunks.
-- **DB**: set `deleted_at` on `documents` + `document_chunks`.
-
-#### `GET /api/v1/documents/{document_id}/chunks`
-- **Purpose**: inspect parsed chunks for QA/observability.
-
-#### `GET /api/v1/documents/{document_id}/ingest/status`
-- **Purpose**: latest ingestion job state (queued/chunking/embedding/indexing/done/failed).
-
-#### `POST /api/v1/documents/{document_id}/ingest/retry`
-- **Purpose**: re-queue ingestion only if latest job failed (or none).
-- **Errors**: `409 INGESTION_NOT_FAILED` when retry not allowed.
-
-### F) Leads
-
-#### `GET /api/v1/leads/{client_id}`
-- **Purpose**: paginated lead list with optional status/date filters.
-- **Used by**: owner/admin.
-- **Validation**: `date_from <= date_to`.
-
-#### `GET /api/v1/leads/{client_id}/export`
-- **Purpose**: CSV export for CRM use.
-- **Special behavior**: CSV formula-injection mitigation and export truncation headers at 10k rows.
-
-#### `PATCH /api/v1/leads/{client_id}/{lead_id}/status`
-- **Purpose**: operational lifecycle updates (`new/contacted/converted/rejected`) + notes.
-
-#### `GET /api/v1/leads/{client_id}/{lead_id}/flow`
-- **Purpose**: return append-only FSM transition history for this lead.
-
-### G) Analytics
-
-#### `GET /api/v1/analytics/{client_id}`
-- **Purpose**: daily KPI rollups (`total_chats`, `leads_captured`, token usage, retrieval latency) with optional date range.
-
-#### `GET /api/v1/analytics/{client_id}/intent-breakdown`
-- **Purpose**: grouped classifier distribution by day + avg confidence.
-
-#### `GET /api/v1/analytics/{client_id}/summary`
-- **Purpose**: aggregated KPI cards over lookback window.
-
-### H) Notifications
-
-#### `GET /api/v1/notifications/{client_id}`
-- **Purpose**: monitor delivery outcomes (`pending/sent/failed/bounced`).
-
-#### `POST /api/v1/notifications/{delivery_id}/retry`
-- **Purpose**: manual retry for failed/bounced deliveries.
-- **Rules**: cannot retry sent/pending/non-retryable or max-attempt exceeded.
-- **Dependencies**: `notification.retry_delivery -> send_delivery -> email/http webhook/whatsapp`.
-- **Errors**: `404`, multiple `409` codes (`ALREADY_DELIVERED`, `DELIVERY_PENDING`, `MAX_RETRIES_REACHED`, `NOT_RETRYABLE`).
-
-### I) Sessions / Observability
-
-#### `GET /api/v1/sessions/{session_id}/messages`
-- **Purpose**: transcript view.
-
-#### `GET /api/v1/sessions/{session_id}/traces`
-- **Purpose**: RAG retrieval trace audit (filters, chunk ids/scores, latency).
-
-#### `GET /api/v1/sessions/{session_id}/lead-flow`
-- **Purpose**: FSM transition timeline; field value masking maintained for owner (admin can see raw stored value).
-
-#### `GET /api/v1/sessions/{session_id}/intent-decisions`
-- **Purpose**: intent classifier decision audit trail.
-
-### J) Webhooks
-
-#### `GET /api/v1/webhooks/whatsapp`
-- **Purpose**: Meta verification handshake.
-- **Errors**: `403` token mismatch.
-
-#### `POST /api/v1/webhooks/whatsapp`
-- **Purpose/problem**: process inbound WhatsApp texts through same orchestrator as web chat.
-- **Security**: HMAC SHA-256 signature verification (`X-Hub-Signature-256`).
-- **Flow**: verify signature → parse payload → resolve client from metadata/phone mapping → dedup message IDs within payload → call chat orchestrator per message → commit per message.
-- **Special behavior**: always returns HTTP 200 to avoid provider retry storms; individual message failures are logged and skipped.
-- **Errors**: `503` missing secret, `401` invalid signature; malformed JSON returns `{status:"ok"}`.
+### Webhooks
+- **GET /webhooks/whatsapp**: Meta webhook verification handshake. **Core (WhatsApp integration)**.
+- **POST /webhooks/whatsapp**: receives inbound WhatsApp messages, verifies HMAC, pushes through same chat orchestration path. **Core (if WhatsApp channel enabled)**.
 
 ---
 
-## STEP 8) Critical APIs (core business path)
-1. **`POST /api/v1/chat/{client_id}`**: central revenue path (intent + FSM + lead capture + notification enqueue + analytics update).
-2. **`POST /api/v1/webhooks/whatsapp`**: alternative ingress that reuses same chat pipeline.
-3. **`GET/PATCH /api/v1/leads/...`**: post-capture operations and conversion tracking.
-4. **`GET/POST /api/v1/notifications/...`**: delivery reliability and recovery loop.
-5. **`POST /api/v1/documents/upload` + ingestion status/retry**: quality of RAG knowledge directly affects conversion quality.
+## STEP 3) Who uses each API
+
+- **Admin panel (dashboard)**: all Auth (except accept-invite UI link), Clients, Documents, Leads, Analytics, Notifications, Sessions/Observability.
+- **Public user (chat widget)**: `POST /chat/{client_id}` (and indirectly uses token minted by dashboard/backend).
+- **Internal system**: `/health`, `/ready`, `/metrics`; background worker ecosystem relies on jobs created by documents/chat paths.
+- **External system (webhook)**: `GET/POST /webhooks/whatsapp` by Meta WhatsApp platform.
 
 ---
 
-## STEP 9) End-to-end system flow (User → Chat → Lead → Notification → Analytics)
-1. Visitor sends message to `POST /api/v1/chat/{client_id}` with API key/chat token.
-2. Router enforces auth, rate limit, lock, sanitization.
-3. Orchestrator loads/creates session and writes user message.
-4. Intent classifier predicts intent and logs decision.
-5. FSM transitions state and records `lead_flow_events`.
-6. Retriever fetches tenant chunks and logs `retrieval_traces` (unless skipped for lead field collection).
-7. If FSM reaches captured + required fields complete, `leads` row is created.
-8. Notification delivery row is created; sender pipeline dispatches via email/webhook/WhatsApp.
-9. Prompt assembled (system prompt + history + retrieved chunks), LLM generates assistant answer, assistant message persisted.
-10. Daily `analytics` rollup increments totals and latency/token counters.
-11. Ops teams inspect through leads, notifications, analytics, and session-observability APIs.
+## STEP 4) Authentication & authorization matrix
+
+| API | Auth Required | Auth Type | Role Restriction |
+|---|---|---|---|
+| `/health`, `/ready`, `/metrics` | NO | None | None |
+| `/api/v1/auth/login` | NO | None | Any valid user credentials |
+| `/api/v1/auth/refresh` | NO | Refresh token in body | Token must be valid refresh |
+| `/api/v1/auth/logout` | YES | JWT Bearer + refresh token body | Current authenticated user only |
+| `/api/v1/auth/logout-all` | YES | JWT Bearer | Current authenticated user |
+| `/api/v1/auth/me` | YES | JWT Bearer | Any authenticated user |
+| `/api/v1/auth/invite` | YES | JWT Bearer | Owner only |
+| `/api/v1/auth/accept-invite` | NO | Invite token query param | Invite token must match user/client |
+| `/api/v1/auth/{user_id}/deactivate` | YES | JWT Bearer | Admin, or owner (viewer in own tenant only) |
+| `/api/v1/chat/{client_id}/token` | YES | JWT Bearer | Admin any tenant, owner own tenant |
+| `/api/v1/chat/{client_id}` | YES | `X-API-Key` or `X-Chat-Token` | Client must match path + active |
+| `/api/v1/clients*` | YES | JWT Bearer | Admin only for create/list/deactivate; admin or scoped owner for get/update/rotate-key |
+| `/api/v1/documents*` | YES | JWT Bearer | Admin or owner, with scope rules |
+| `/api/v1/leads*` | YES | JWT Bearer | Admin any tenant, owner own tenant |
+| `/api/v1/analytics*` | YES | JWT Bearer | Admin any tenant, owner own tenant |
+| `/api/v1/notifications*` | YES | JWT Bearer | Admin any tenant, owner own tenant |
+| `/api/v1/sessions*` | YES | JWT Bearer | Admin any tenant, owner own tenant |
+| `/api/v1/webhooks/whatsapp` GET | NO | Verify token query params | Meta handshake logic |
+| `/api/v1/webhooks/whatsapp` POST | YES (integration-level) | `X-Hub-Signature-256` HMAC | Valid signature + resolvable active client |
 
 ---
 
-## STEP 10) Summary table
+## STEP 5) Frontend integration mapping (when/trigger)
 
-| API | Method | Purpose | Used By | Key Features |
-|---|---|---|---|---|
-| `/health` | GET | liveness | infra/public | simple heartbeat |
-| `/ready` | GET | readiness | infra | DB + migration-head gate |
-| `/metrics` | GET | scrape counters | observability | Prometheus text format |
-| `/api/v1/auth/login` | POST | authenticate users | admin/owner/viewer | tenant-aware login, refresh issuance |
-| `/api/v1/auth/refresh` | POST | rotate refresh | dashboard users | revocation-safe rotation |
-| `/api/v1/auth/logout` | POST | revoke one session | dashboard users | ownership-enforced token revoke |
-| `/api/v1/auth/logout-all` | POST | revoke all sessions | dashboard users | bulk revoke |
-| `/api/v1/auth/me` | GET | profile bootstrap | dashboard users | user+tenant payload |
-| `/api/v1/auth/invite` | POST | invite viewer | owner | invite token + email |
-| `/api/v1/auth/accept-invite` | POST | activate invited user | invited viewer | token validation + password set |
-| `/api/v1/auth/{user_id}/deactivate` | PATCH | disable account | admin/owner | role matrix + token revocation |
-| `/api/v1/chat/{client_id}/token` | POST | mint chat token | admin/owner | short-lived widget token |
-| `/api/v1/chat/{client_id}` | POST | process conversation | public user/widget | rate-limit, lock, FSM, RAG, LLM, lead+analytics |
-| `/api/v1/clients` | POST | create tenant | admin | tenant+owner bootstrap |
-| `/api/v1/clients` | GET | list tenants | admin | pagination |
-| `/api/v1/clients/{client_id}` | GET | tenant details | admin/owner | scoped auth |
-| `/api/v1/clients/{client_id}` | PATCH | tenant config update | admin/owner | slug conflict checks |
-| `/api/v1/clients/{client_id}/rotate-key` | POST | rotate API key | admin/owner | immediate key invalidation |
-| `/api/v1/clients/{client_id}/deactivate` | PATCH | disable tenant | admin | session revocation |
-| `/api/v1/documents/upload` | POST | upload KB file | admin/owner | validation + async ingestion job |
-| `/api/v1/documents` | GET | list docs | admin/owner | tenant-scoped filtering |
-| `/api/v1/documents/{document_id}` | GET | document details | admin/owner | fresh DB refresh |
-| `/api/v1/documents/{document_id}` | DELETE | soft-delete doc | admin/owner | cascading chunk soft-delete |
-| `/api/v1/documents/{document_id}/chunks` | GET | inspect chunks | admin/owner | chunk observability |
-| `/api/v1/documents/{document_id}/ingest/status` | GET | check ingestion | admin/owner | queued→done/failed state |
-| `/api/v1/documents/{document_id}/ingest/retry` | POST | retry failed ingest | admin/owner | status-guarded retry |
-| `/api/v1/leads/{client_id}` | GET | list leads | admin/owner | status/date filters |
-| `/api/v1/leads/{client_id}/export` | GET | CSV export | admin/owner | injection-safe, truncation headers |
-| `/api/v1/leads/{client_id}/{lead_id}/status` | PATCH | lifecycle updates | admin/owner | status + notes |
-| `/api/v1/leads/{client_id}/{lead_id}/flow` | GET | FSM history | admin/owner | append-only event audit |
-| `/api/v1/analytics/{client_id}` | GET | daily KPIs | admin/owner | date filtering |
-| `/api/v1/analytics/{client_id}/intent-breakdown` | GET | intent distribution | admin/owner | classifier drift visibility |
-| `/api/v1/analytics/{client_id}/summary` | GET | KPI totals | admin/owner | lookback aggregation |
-| `/api/v1/notifications/{client_id}` | GET | list deliveries | admin/owner | delivery health tracking |
-| `/api/v1/notifications/{delivery_id}/retry` | POST | retry failed delivery | admin/owner | retry policy checks |
-| `/api/v1/sessions/{session_id}/messages` | GET | transcript | admin/owner | ordered chat timeline |
-| `/api/v1/sessions/{session_id}/traces` | GET | RAG trace audit | admin/owner | filters/chunk scores/latency |
-| `/api/v1/sessions/{session_id}/lead-flow` | GET | FSM audit | admin/owner | state transition history |
-| `/api/v1/sessions/{session_id}/intent-decisions` | GET | intent audit | admin/owner | confidence + runner-up logs |
-| `/api/v1/webhooks/whatsapp` | GET | webhook verification | webhook provider | token handshake |
-| `/api/v1/webhooks/whatsapp` | POST | inbound WhatsApp chat | webhook provider | HMAC verify, dedup, shared orchestrator |
+### Login page
+- `POST /auth/login` on submit.
+- If token expiry occurs, interceptor triggers `POST /auth/refresh`.
+- On app bootstrap after login, call `GET /auth/me` to resolve role/client scope.
+
+### Dashboard shell
+- `GET /auth/me` at initial page load and on hard refresh.
+- `POST /auth/logout` or `POST /auth/logout-all` from user menu security actions.
+
+### Client (tenant) settings pages
+- Admin tenant list: `GET /clients`.
+- Tenant creation wizard: `POST /clients`.
+- Tenant detail/settings: `GET /clients/{client_id}` then `PATCH /clients/{client_id}`.
+- Security action in settings: `POST /clients/{client_id}/rotate-key`.
+- Admin tenant disable action: `PATCH /clients/{client_id}/deactivate`.
+
+### Chat widget integration
+- Dashboard generates short-lived token for embed init: `POST /chat/{client_id}/token`.
+- Widget sends each user message to `POST /chat/{client_id}`.
+- Trigger: send button/enter key; includes `session_external_id` persisted in browser.
+
+### Leads pages
+- Leads table load + filters: `GET /leads/{client_id}`.
+- Export action: `GET /leads/{client_id}/export` (download).
+- Status dropdown change: `PATCH /leads/{client_id}/{lead_id}/status`.
+- Lead detail timeline drawer: `GET /leads/{client_id}/{lead_id}/flow`.
+
+### Analytics page
+- Main chart: `GET /analytics/{client_id}`.
+- Intent chart tab: `GET /analytics/{client_id}/intent-breakdown`.
+- KPI cards: `GET /analytics/{client_id}/summary`.
+
+### Document upload/knowledge base page
+- Upload button → `POST /documents/upload` multipart.
+- Post-upload polling → `GET /documents/{document_id}/ingest/status` until complete.
+- List view → `GET /documents`.
+- Detail/chunks inspect pane → `GET /documents/{id}`, `GET /documents/{id}/chunks`.
+- Retry button when failed → `POST /documents/{id}/ingest/retry`.
+- Delete button → `DELETE /documents/{id}`.
+
+### Notification monitoring page
+- Grid load/filter: `GET /notifications/{client_id}`.
+- Retry CTA on failed/bounced: `POST /notifications/{delivery_id}/retry`.
+
+### Session observability/debug page
+- Transcript tab: `GET /sessions/{session_id}/messages`.
+- Retrieval tab: `GET /sessions/{session_id}/traces`.
+- FSM tab: `GET /sessions/{session_id}/lead-flow`.
+- Intent tab: `GET /sessions/{session_id}/intent-decisions`.
 
 ---
 
-## Request/response/header quick reference (cross-cutting)
-- **Dashboard secured APIs**: `Authorization: Bearer <access_token>`.
-- **Public chat API**: `X-API-Key: <tenant key>` or `X-Chat-Token: <chat jwt>`.
-- **Webhook API**: `X-Hub-Signature-256: sha256=...`.
-- **Common error format**: `{ code, message, detail, details }` via global exception handlers.
+## STEP 6) Request/response structure (integration examples)
+
+### Auth examples
+- **POST /api/v1/auth/login**
+  - Headers: `Content-Type: application/json`
+  - Request: `{ "email": "owner@acme.com", "password": "Secret123!", "client_slug": "acme" }`
+  - Response 200: `{ "access_token": "...", "refresh_token": "...", "token_type": "bearer" }`
+
+- **POST /api/v1/auth/refresh**
+  - Request: `{ "refresh_token": "..." }`
+  - Response 200: token pair object (same shape as login).
+
+- **GET /api/v1/auth/me**
+  - Headers: `Authorization: Bearer <access_token>`
+  - Response 200:
+    `{ "user": { "id": 12, "email": "owner@acme.com", "role": "owner", "client_id": "..." }, "client": { "id": "...", "name": "Acme" } }`
+
+### Chat examples
+- **POST /api/v1/chat/{client_id}/token**
+  - Headers: `Authorization: Bearer <access_token>`
+  - Request: `{ "session_external_id": "widget-9f3" }`
+  - Response 200: `{ "chat_token": "...", "token_type": "chat", "expires_in_seconds": 900 }`
+
+- **POST /api/v1/chat/{client_id}**
+  - Headers: `X-Chat-Token: <chat_token>` **or** `X-API-Key: <tenant_api_key>`
+  - Request: `{ "message": "Need pricing", "session_external_id": "widget-9f3", "channel": "web" }`
+  - Response 200: `{ "session_id": "...", "message": "...", "intent": "pricing", "lead_fsm_state": "collecting", "retrieved_chunk_ids": [1,2], "retrieval_trace_id": 55 }`
+
+### Clients examples
+- **POST /api/v1/clients**
+  - Headers: `Authorization: Bearer <admin_token>`
+  - Request: `{ "name": "Acme", "owner_email": "owner@acme.com", "allowed_origins": ["https://acme.com"] }`
+  - Response 201: `{ "client": {...}, "api_key": "<shown-once>", "owner_id": 77, "owner_email": "owner@acme.com" }`
+
+- **PATCH /api/v1/clients/{client_id}**
+  - Headers: `Authorization: Bearer <owner_or_admin_token>`
+  - Request: `{ "system_prompt": "You are a dental assistant bot.", "required_lead_fields": ["name", "phone"] }`
+  - Response 200: updated `ClientResponse` object.
+
+### Documents examples
+- **POST /api/v1/documents/upload**
+  - Headers: `Authorization: Bearer <token>`, `Content-Type: multipart/form-data`
+  - Request form-data: `file=@faq.pdf`, optional query `client_id=<id>` for admin context.
+  - Response 202: `{ "document_id": 123, "job_id": "...", "status": "queued" }`
+
+- **GET /api/v1/documents/{document_id}/ingest/status**
+  - Headers: `Authorization: Bearer <token>`
+  - Response 200: `{ "id": "...", "status": "processing", "total_chunks": 0, "processed_chunks": 0, ... }`
+
+### Leads examples
+- **GET /api/v1/leads/{client_id}?status=new&skip=0&limit=50**
+  - Headers: `Authorization: Bearer <token>`
+  - Response 200: paginated `LeadListResponse`.
+
+- **PATCH /api/v1/leads/{client_id}/{lead_id}/status**
+  - Request: `{ "status": "contacted", "notes": "Called on Monday" }`
+  - Response 200: updated `LeadResponse`.
+
+### Analytics examples
+- **GET /api/v1/analytics/{client_id}?date_from=2026-03-01&date_to=2026-03-31**
+  - Headers: `Authorization: Bearer <token>`
+  - Response 200: `{ "items": [{ "date": "2026-03-31", "total_chats": 30, ... }], "total": 31, "skip": 0, "limit": 50 }`
+
+- **GET /api/v1/analytics/{client_id}/summary?days=30**
+  - Response 200: `{ "total_chats": 502, "total_leads": 72, "total_tokens": 188320, "avg_retrieval_ms": 132.5, "days_active": 29, "date_from": "2026-03-05", "date_to": "2026-04-04", "window_days": 30 }`
+
+### Notifications examples
+- **GET /api/v1/notifications/{client_id}?status=failed**
+  - Headers: `Authorization: Bearer <token>`
+  - Response 200: paginated notification deliveries.
+
+- **POST /api/v1/notifications/{delivery_id}/retry**
+  - Headers: `Authorization: Bearer <token>`
+  - Response 202: updated `NotificationDeliveryResponse`.
+
+### Sessions/observability examples
+- **GET /api/v1/sessions/{session_id}/messages**
+  - Headers: `Authorization: Bearer <token>`
+  - Response 200: paginated chat messages.
+
+- **GET /api/v1/sessions/{session_id}/traces**
+  - Headers: `Authorization: Bearer <token>`
+  - Response 200: paginated retrieval traces.
+
+### Webhook examples
+- **GET /api/v1/webhooks/whatsapp?hub_mode=subscribe&hub_verify_token=...&hub_challenge=...**
+  - Response 200: plain text `hub_challenge` on success.
+
+- **POST /api/v1/webhooks/whatsapp**
+  - Headers: `X-Hub-Signature-256: sha256=<digest>`
+  - Body: Meta WhatsApp webhook JSON payload.
+  - Response 200: `{ "status": "ok" }` (always after validation/parsing path design).
+
+---
+
+## STEP 7) Core vs support vs optional APIs
+
+### CORE APIs (must-have)
+- Auth: login, refresh, logout, me
+- Chat: token issuance + chat runtime endpoint
+- Client provisioning/config update endpoints (for SaaS onboarding)
+- Document upload + ingestion status (for RAG-enabled deployments)
+- Leads list endpoint (business output)
+- Health/readiness for deploy stability
+- WhatsApp webhook endpoints (only if WhatsApp channel is part of go-live scope)
+
+### SUPPORT APIs
+- logout-all, deactivate user/client, rotate key
+- list clients, document list/get/delete/retry
+- lead status update
+- analytics summary/daily
+- notifications list/retry
+- session messages endpoint
+- metrics
+
+### OPTIONAL APIs
+- invites/accept-invite (if multi-user tenant teams required)
+- leads CSV export
+- lead flow audit endpoint
+- intent breakdown analytics
+- session traces / lead-flow / intent-decisions deep observability
+
+---
+
+## STEP 8) End-to-end flows
+
+### A) Visitor Chat → Lead pipeline (primary system flow)
+1. Widget is initialized for tenant and obtains `session_external_id`.
+2. (Recommended) backend/dashboard issues short-lived chat token via `POST /chat/{client_id}/token`.
+3. Widget sends message to `POST /chat/{client_id}` with `X-Chat-Token` (or `X-API-Key`).
+4. Chat pipeline validates tenant + rate limit + session constraints.
+5. Orchestrator classifies intent and updates lead FSM state.
+6. If enough required lead fields are captured, lead record is created/updated.
+7. Notification delivery records are queued/logged.
+8. Retrieval + LLM response is generated and returned to widget.
+9. Analytics aggregates are updated for reporting.
+
+**Simplified chain:**
+`User -> Chat Widget -> Chat API -> FSM -> Lead -> Notification -> Analytics`
+
+### B) Admin dashboard flow
+1. Admin logs in (`/auth/login`) and hydrates session (`/auth/me`).
+2. Admin provisions tenant (`POST /clients`) and configures behavior (`PATCH /clients/{id}`).
+3. Admin/owner monitors leads (`/leads/*`), notifications (`/notifications/*`), analytics (`/analytics/*`).
+4. Admin audits sessions with observability endpoints (`/sessions/*`).
+5. Admin maintains security with key rotation/deactivation endpoints.
+
+### C) Document ingestion flow
+1. Owner/admin uploads file (`POST /documents/upload`).
+2. System stores file and creates ingestion job.
+3. Frontend polls (`GET /documents/{id}/ingest/status`).
+4. On success, chunks are available for retrieval (inspect via `/chunks` if needed).
+5. On failure, operator retries (`POST /documents/{id}/ingest/retry`).
+
+---
+
+## STEP 9) Summary integration table
+
+| API | Method | Purpose | Used By | Auth Type | Frontend Usage | Core/Optional |
+|---|---|---|---|---|---|---|
+| `/health` | GET | Liveness | Internal system | None | Infra probe | Core |
+| `/ready` | GET | Readiness | Internal system | None | Infra probe | Core |
+| `/metrics` | GET | Prom metrics | Internal system | None | Ops monitoring | Support |
+| `/api/v1/auth/login` | POST | Sign in | Admin panel | None | Login form submit | Core |
+| `/api/v1/auth/refresh` | POST | Refresh JWTs | Admin panel | Refresh token | Token interceptor | Core |
+| `/api/v1/auth/logout` | POST | Logout device | Admin panel | JWT Bearer | Profile menu | Core |
+| `/api/v1/auth/logout-all` | POST | Logout all sessions | Admin panel | JWT Bearer | Security settings | Support |
+| `/api/v1/auth/me` | GET | Current user/context | Admin panel | JWT Bearer | App bootstrap | Core |
+| `/api/v1/auth/invite` | POST | Invite viewer | Admin panel | JWT Bearer | Team management | Optional |
+| `/api/v1/auth/accept-invite` | POST | Activate invite user | Public user | Invite token | Invite acceptance page | Optional |
+| `/api/v1/auth/{user_id}/deactivate` | PATCH | Disable user | Admin panel | JWT Bearer | User admin | Support |
+| `/api/v1/chat/{client_id}/token` | POST | Mint widget token | Admin panel/internal | JWT Bearer | Embed/session init | Core |
+| `/api/v1/chat/{client_id}` | POST | Main chat processing | Public user/widget | API Key or Chat token | Each user message | Core |
+| `/api/v1/clients` | POST | Create tenant | Admin panel | JWT Bearer | Tenant onboarding | Core |
+| `/api/v1/clients` | GET | List tenants | Admin panel | JWT Bearer | Tenant list page | Support |
+| `/api/v1/clients/{client_id}` | GET | Tenant detail | Admin panel | JWT Bearer | Settings load | Core |
+| `/api/v1/clients/{client_id}` | PATCH | Update tenant | Admin panel | JWT Bearer | Settings save | Core |
+| `/api/v1/clients/{client_id}/rotate-key` | POST | Rotate API key | Admin panel | JWT Bearer | Security action | Support |
+| `/api/v1/clients/{client_id}/deactivate` | PATCH | Deactivate tenant | Admin panel | JWT Bearer | Tenant admin action | Support |
+| `/api/v1/documents/upload` | POST | Upload + queue ingestion | Admin panel | JWT Bearer | Document upload | Core |
+| `/api/v1/documents` | GET | List docs | Admin panel | JWT Bearer | Document list | Support |
+| `/api/v1/documents/{document_id}` | GET | Doc detail | Admin panel | JWT Bearer | Document details | Support |
+| `/api/v1/documents/{document_id}` | DELETE | Soft-delete doc | Admin panel | JWT Bearer | Delete action | Support |
+| `/api/v1/documents/{document_id}/chunks` | GET | Inspect chunks | Admin panel | JWT Bearer | Debug/QA | Optional |
+| `/api/v1/documents/{document_id}/ingest/status` | GET | Job status | Admin panel | JWT Bearer | Polling progress | Core |
+| `/api/v1/documents/{document_id}/ingest/retry` | POST | Retry ingestion | Admin panel | JWT Bearer | Retry button | Support |
+| `/api/v1/leads/{client_id}` | GET | List leads | Admin panel | JWT Bearer | Leads table | Core |
+| `/api/v1/leads/{client_id}/export` | GET | CSV export | Admin panel | JWT Bearer | Export button | Optional |
+| `/api/v1/leads/{client_id}/{lead_id}/status` | PATCH | Update lead stage | Admin panel | JWT Bearer | Status update | Support |
+| `/api/v1/leads/{client_id}/{lead_id}/flow` | GET | Lead FSM audit | Admin panel | JWT Bearer | Lead timeline | Optional |
+| `/api/v1/analytics/{client_id}` | GET | Daily analytics | Admin panel | JWT Bearer | Trend charts | Support |
+| `/api/v1/analytics/{client_id}/intent-breakdown` | GET | Intent analytics | Admin panel | JWT Bearer | Intent chart | Optional |
+| `/api/v1/analytics/{client_id}/summary` | GET | KPI totals | Admin panel | JWT Bearer | KPI cards | Support |
+| `/api/v1/notifications/{client_id}` | GET | Delivery logs | Admin panel | JWT Bearer | Notification log view | Support |
+| `/api/v1/notifications/{delivery_id}/retry` | POST | Retry failed delivery | Admin panel | JWT Bearer | Retry action | Support |
+| `/api/v1/sessions/{session_id}/messages` | GET | Session transcript | Admin panel | JWT Bearer | Session viewer | Support |
+| `/api/v1/sessions/{session_id}/traces` | GET | Retrieval traces | Admin panel | JWT Bearer | Debug panel | Optional |
+| `/api/v1/sessions/{session_id}/lead-flow` | GET | FSM events | Admin panel | JWT Bearer | Debug panel | Optional |
+| `/api/v1/sessions/{session_id}/intent-decisions` | GET | Intent logs | Admin panel | JWT Bearer | Debug panel | Optional |
+| `/api/v1/webhooks/whatsapp` | GET | Meta verify webhook | External system | None (verify params) | Not frontend | Core* |
+| `/api/v1/webhooks/whatsapp` | POST | Inbound WhatsApp messages | External system | HMAC signature | Not frontend | Core* |
+
+`*` Core for WhatsApp-enabled deployments.
+
+---
+
+## STEP 10) Priority list for integration
+
+### 1) APIs needed to build Chat Widget (minimum viable)
+1. `POST /api/v1/chat/{client_id}` (mandatory)
+2. `POST /api/v1/chat/{client_id}/token` (recommended secure mode)
+3. `GET /health` (basic availability checks)
+
+If backend-owned token refresh/session strategy is used, also integrate auth/token issuance in admin service layer.
+
+### 2) APIs needed to build Admin Dashboard
+1. Auth: `/auth/login`, `/auth/refresh`, `/auth/me`, `/auth/logout`
+2. Tenant config: `/clients`, `/clients/{id}` (GET/PATCH), rotate key
+3. Leads: `/leads/{client_id}`, status update, optional export/flow
+4. Documents: upload, list, details, ingest status, retry, delete
+5. Analytics: daily + summary (+ intent breakdown optional)
+6. Notifications: list + retry
+7. Session observability: messages (+ traces/flow/intent optional)
+
+### 3) APIs needed for full SaaS system (complete)
+- All dashboard APIs above
+- Tenant lifecycle APIs: create/deactivate tenant, invite/accept-invite, deactivate user
+- Operational endpoints: health/ready/metrics
+- Webhooks endpoints for WhatsApp channel
+- Full observability endpoints for support/debug operations
+
+---
+
+## Integration notes for frontend engineers
+
+1. **Token model is split**:
+   - Dashboard uses **JWT Bearer**.
+   - Public chat uses **X-Chat-Token** (or fallback X-API-Key).
+2. **Tenant scoping is strict**: owners can only access their own tenant resources.
+3. **Polling pattern**: document ingestion is asynchronous; implement status polling.
+4. **Pagination defaults**: most list endpoints support `skip`/`limit` and reasonable max caps.
+5. **Error handling**: handle 401/403/409/429 explicitly in UI.
+6. **Webhook endpoints are not browser APIs**: they are for Meta server-to-server integration.

@@ -96,6 +96,76 @@ async def _issue_tokens_for_user(db: AsyncSession, user: User) -> AccessRefreshT
 
 
 # ── login ──────────────────────────────────────────────────────────────────────
+#
+# @router.post("/login", response_model=AccessRefreshTokenResponse)
+# async def login(
+#     payload: LoginRequest,
+#     db: AsyncSession = Depends(get_db),
+# ) -> AccessRefreshTokenResponse:
+#     """
+#     Unified login for all roles.
+#
+#     - admin  → email only (no client_slug needed)
+#     - owner  → email + client_slug
+#     - viewer → email + client_slug
+#
+#     Always return the same 401 for wrong credentials to prevent user enumeration.
+#     """
+#     normalized_email = _normalize_email(payload.email)
+#     INVALID_CREDENTIALS = HTTPException(status_code=401, detail="Invalid email or password.")
+#
+#     if payload.client_slug:
+#         # Tenant-scoped login (owner or viewer)
+#         client = (
+#             await db.execute(
+#                 select(Client).where(
+#                     Client.slug == payload.client_slug,
+#                     Client.is_active.is_(True),
+#                 )
+#             )
+#         ).scalar_one_or_none()
+#
+#         # Return same error — don't reveal whether slug exists
+#         if client is None:
+#             raise INVALID_CREDENTIALS
+#
+#         user = (
+#             await db.execute(
+#                 select(User).where(
+#                     User.email == normalized_email,
+#                     User.client_id == client.id,
+#                     User.is_active.is_(True),
+#                 )
+#             )
+#         ).scalar_one_or_none()
+#
+#     else:
+#         # Platform admin login only — no slug required
+#         user = (
+#             await db.execute(
+#                 select(User).where(
+#                     User.email == normalized_email,
+#                     User.role == RoleEnum.admin,
+#                     User.client_id.is_(None),
+#                     User.is_active.is_(True),
+#                 )
+#             )
+#         ).scalar_one_or_none()
+#
+#         if user is None:
+#             # Prevent leaking "you need a slug" — just invalid credentials
+#             raise INVALID_CREDENTIALS
+#
+#     if user is None or not await verify_password_async(payload.password, user.hashed_password):
+#         raise INVALID_CREDENTIALS
+#
+#     if not user.is_active:
+#         raise HTTPException(status_code=403, detail="Account is deactivated.")
+#
+#     token_pair = await _issue_tokens_for_user(db, user)
+#     await db.commit()
+#     return token_pair
+
 
 @router.post("/login", response_model=AccessRefreshTokenResponse)
 async def login(
@@ -103,69 +173,45 @@ async def login(
     db: AsyncSession = Depends(get_db),
 ) -> AccessRefreshTokenResponse:
     """
-    Unified login for all roles.
+    Unified login for all roles (NO client_slug required).
 
-    - admin  → email only (no client_slug needed)
-    - owner  → email + client_slug
-    - viewer → email + client_slug
+    - admin  → platform user (client_id = None)
+    - owner  → client user
+    - viewer → client user
 
-    Always return the same 401 for wrong credentials to prevent user enumeration.
+    Always return same 401 for invalid credentials.
     """
+
     normalized_email = _normalize_email(payload.email)
     INVALID_CREDENTIALS = HTTPException(status_code=401, detail="Invalid email or password.")
 
-    if payload.client_slug:
-        # Tenant-scoped login (owner or viewer)
-        client = (
-            await db.execute(
-                select(Client).where(
-                    Client.slug == payload.client_slug,
-                    Client.is_active.is_(True),
-                )
+    # 🔥 Find user ONLY by email
+    user = (
+        await db.execute(
+            select(User).where(
+                User.email == normalized_email,
+                User.is_active.is_(True),
             )
-        ).scalar_one_or_none()
+        )
+    ).scalar_one_or_none()
 
-        # Return same error — don't reveal whether slug exists
-        if client is None:
-            raise INVALID_CREDENTIALS
+    # ❌ Do NOT reveal if user exists
+    if user is None:
+        raise INVALID_CREDENTIALS
 
-        user = (
-            await db.execute(
-                select(User).where(
-                    User.email == normalized_email,
-                    User.client_id == client.id,
-                    User.is_active.is_(True),
-                )
-            )
-        ).scalar_one_or_none()
-
-    else:
-        # Platform admin login only — no slug required
-        user = (
-            await db.execute(
-                select(User).where(
-                    User.email == normalized_email,
-                    User.role == RoleEnum.admin,
-                    User.client_id.is_(None),
-                    User.is_active.is_(True),
-                )
-            )
-        ).scalar_one_or_none()
-
-        if user is None:
-            # Prevent leaking "you need a slug" — just invalid credentials
-            raise INVALID_CREDENTIALS
-
-    if user is None or not await verify_password_async(payload.password, user.hashed_password):
+    # 🔐 Verify password
+    if not await verify_password_async(payload.password, user.hashed_password):
         raise INVALID_CREDENTIALS
 
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is deactivated.")
 
+    # 🔥 Issue tokens (client_id already part of user)
     token_pair = await _issue_tokens_for_user(db, user)
-    await db.commit()
-    return token_pair
 
+    await db.commit()
+
+    return token_pair
 
 # ── token lifecycle ────────────────────────────────────────────────────────────
 

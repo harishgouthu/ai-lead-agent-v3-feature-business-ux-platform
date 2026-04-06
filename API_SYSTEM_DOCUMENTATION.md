@@ -1,468 +1,2205 @@
-# Complete Integration-Focused API Documentation
+# AI Lead Agent — Complete Backend API Documentation
 
-This document maps the **entire active backend API surface** from the implemented FastAPI routers and app entrypoint.
-
-Base URL prefix for versioned APIs: `/api/v1`.
-
----
-
-## STEP 1) List all APIs (grouped by module)
-
-### Auth
-1. `POST /api/v1/auth/login`
-2. `POST /api/v1/auth/refresh`
-3. `POST /api/v1/auth/logout`
-4. `POST /api/v1/auth/logout-all`
-5. `GET /api/v1/auth/me`
-6. `POST /api/v1/auth/invite`
-7. `POST /api/v1/auth/accept-invite`
-8. `PATCH /api/v1/auth/{user_id}/deactivate`
-
-### Chat
-1. `POST /api/v1/chat/{client_id}/token`
-2. `POST /api/v1/chat/{client_id}`
-
-### Clients (tenants)
-1. `POST /api/v1/clients`
-2. `GET /api/v1/clients`
-3. `GET /api/v1/clients/{client_id}`
-4. `PATCH /api/v1/clients/{client_id}`
-5. `POST /api/v1/clients/{client_id}/rotate-key`
-6. `PATCH /api/v1/clients/{client_id}/deactivate`
-
-### Documents
-1. `POST /api/v1/documents/upload`
-2. `GET /api/v1/documents`
-3. `GET /api/v1/documents/{document_id}`
-4. `DELETE /api/v1/documents/{document_id}`
-5. `GET /api/v1/documents/{document_id}/chunks`
-6. `GET /api/v1/documents/{document_id}/ingest/status`
-7. `POST /api/v1/documents/{document_id}/ingest/retry`
-
-### Leads
-1. `GET /api/v1/leads/{client_id}`
-2. `GET /api/v1/leads/{client_id}/export`
-3. `PATCH /api/v1/leads/{client_id}/{lead_id}/status`
-4. `GET /api/v1/leads/{client_id}/{lead_id}/flow`
-
-### Analytics
-1. `GET /api/v1/analytics/{client_id}`
-2. `GET /api/v1/analytics/{client_id}/intent-breakdown`
-3. `GET /api/v1/analytics/{client_id}/summary`
-
-### Notifications
-1. `GET /api/v1/notifications/{client_id}`
-2. `POST /api/v1/notifications/{delivery_id}/retry`
-
-### Sessions / Observability
-1. `GET /health`
-2. `GET /ready`
-3. `GET /metrics`
-4. `GET /api/v1/sessions/{session_id}/messages`
-5. `GET /api/v1/sessions/{session_id}/traces`
-6. `GET /api/v1/sessions/{session_id}/lead-flow`
-7. `GET /api/v1/sessions/{session_id}/intent-decisions`
-
-### Webhooks
-1. `GET /api/v1/webhooks/whatsapp`
-2. `POST /api/v1/webhooks/whatsapp`
+Source of truth: route implementations in `app/main.py` and all files under `app/routers/`.
+Versioned base path: `/api/v1`.
 
 ---
 
-## STEP 2) Purpose of each API + feature + core/optional
+## 🔐 AUTH APIs
 
-> Legend: **Core** = required for core product behavior, **Support** = operational/insight support, **Optional** = advanced/non-critical.
+### 🔹 Endpoint Name
+Login
 
-### Auth
-- **/auth/login**: user sign-in (admin/owner/viewer), returns access+refresh JWTs. Enables dashboard auth. **Core**.
-- **/auth/refresh**: rotate refresh token and issue new token pair. Enables long-lived sessions. **Core**.
-- **/auth/logout**: revoke one refresh token (single device). Enables secure sign-out. **Core**.
-- **/auth/logout-all**: revoke all refresh tokens for user. Enables account-wide sign-out. **Support**.
-- **/auth/me**: fetch current user + scoped client metadata. Enables dashboard bootstrapping/role-aware UI. **Core**.
-- **/auth/invite**: owner invites viewer user via email. Enables team collaboration. **Optional**.
-- **/auth/accept-invite**: invited viewer sets password + activates account. Enables invite onboarding. **Optional**.
-- **/auth/{user_id}/deactivate**: admin/owner deactivates user and revokes sessions. Enables user lifecycle control. **Support**.
+Unified sign-in for admin/owner/viewer users.
 
-### Chat
-- **/chat/{client_id}/token**: issue short-lived widget chat token (session-bound). Enables secure browser chat without exposing API key. **Core**.
-- **/chat/{client_id}**: primary chat runtime endpoint; performs orchestration, FSM lead capture, retrieval, LLM, analytics, notification enqueue. **Core**.
+### 🔹 Method
+POST
 
-### Clients
-- **POST /clients**: create tenant + owner bootstrap + API key. Enables tenant provisioning. **Core (SaaS)**.
-- **GET /clients**: list tenants. Enables platform admin management. **Support**.
-- **GET /clients/{id}**: fetch tenant config. Enables settings pages. **Core (dashboard)**.
-- **PATCH /clients/{id}**: update tenant config (prompt, capture mode, origins, notifications). Enables customization. **Core**.
-- **POST /clients/{id}/rotate-key**: rotate tenant API key. Enables credential hygiene. **Support**.
-- **PATCH /clients/{id}/deactivate**: disable tenant and revoke sessions. Enables lifecycle and security controls. **Support**.
+### 🔹 Full URL
+`/api/v1/auth/login`
 
-### Documents
-- **/documents/upload**: upload knowledge file and queue ingestion job. Enables RAG setup. **Core (if knowledge-grounded chat)**.
-- **GET /documents**: list tenant docs. Enables document management UI. **Support**.
-- **GET /documents/{id}**: document metadata. Enables doc details/status. **Support**.
-- **DELETE /documents/{id}**: soft-delete doc and chunks. Enables cleanup. **Support**.
-- **GET /documents/{id}/chunks**: inspect chunked content. Enables QA/debug of ingestion. **Optional**.
-- **GET /documents/{id}/ingest/status**: ingestion job progress/outcome. Enables polling UX. **Core (for upload UX)**.
-- **POST /documents/{id}/ingest/retry**: retry failed ingestion jobs. Enables recovery tooling. **Support**.
+### 🔹 Authentication
+- Required: No
 
-### Leads
-- **GET /leads/{client_id}**: list/filter leads. Enables CRM-like lead table. **Core (business flow)**.
-- **GET /leads/{client_id}/export**: CSV export for leads. Enables ops reporting. **Optional**.
-- **PATCH /leads/{client_id}/{lead_id}/status**: update lead status + notes. Enables sales pipeline workflow. **Support**.
-- **GET /leads/{client_id}/{lead_id}/flow**: FSM history per lead. Enables auditability/troubleshooting. **Optional**.
+### 🔹 Path Parameters
+- None
 
-### Analytics
-- **GET /analytics/{client_id}**: daily analytics rows. Enables trend charts. **Support**.
-- **GET /analytics/{client_id}/intent-breakdown**: daily intent distribution + confidence. Enables conversation analytics. **Optional**.
-- **GET /analytics/{client_id}/summary**: KPI rollup for period. Enables dashboard cards. **Support**.
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
 
-### Notifications
-- **GET /notifications/{client_id}**: list delivery records and statuses. Enables notification monitoring. **Support**.
-- **POST /notifications/{delivery_id}/retry**: retry failed/bounced delivery. Enables operational recovery. **Support**.
+### 🔹 Request Body
+```json
+{
+  "email": "string(email)",
+  "password": "string",
+  "client_slug": "string|null"
+}
+```
 
-### Sessions / Observability
-- **GET /health**: liveness probe. **Core (ops)**.
-- **GET /ready**: readiness probe (DB + migration head in production). **Core (ops)**.
-- **GET /metrics**: Prometheus-style request counters. **Support**.
-- **GET /sessions/{id}/messages**: chat transcript by session. **Support**.
-- **GET /sessions/{id}/traces**: retrieval traces by session. **Optional**.
-- **GET /sessions/{id}/lead-flow**: FSM transition trail by session. **Optional**.
-- **GET /sessions/{id}/intent-decisions**: intent classifier logs by session. **Optional**.
+### 🔹 Example Request
+```json
+{
+  "email": "owner@acme.com",
+  "password": "StrongPass123!"
+}
+```
 
-### Webhooks
-- **GET /webhooks/whatsapp**: Meta webhook verification handshake. **Core (WhatsApp integration)**.
-- **POST /webhooks/whatsapp**: receives inbound WhatsApp messages, verifies HMAC, pushes through same chat orchestration path. **Core (if WhatsApp channel enabled)**.
+### 🔹 Response Body
+```json
+{
+  "access_token": "string",
+  "refresh_token": "string",
+  "token_type": "bearer"
+}
+```
 
----
+### 🔹 Example Response
+```json
+{
+  "access_token": "eyJ...",
+  "refresh_token": "eyJ...",
+  "token_type": "bearer"
+}
+```
 
-## STEP 3) Who uses each API
+### 🔹 Error Responses
+- 400: validation error
+- 401: `{"detail":"Invalid email or password."}`
+- 403: `{"detail":"Account is deactivated."}`
+- 404: N/A
+- 500: internal error
 
-- **Admin panel (dashboard)**: all Auth (except accept-invite UI link), Clients, Documents, Leads, Analytics, Notifications, Sessions/Observability.
-- **Public user (chat widget)**: `POST /chat/{client_id}` (and indirectly uses token minted by dashboard/backend).
-- **Internal system**: `/health`, `/ready`, `/metrics`; background worker ecosystem relies on jobs created by documents/chat paths.
-- **External system (webhook)**: `GET/POST /webhooks/whatsapp` by Meta WhatsApp platform.
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → can login by email/password.
+- owner → can login by email/password.
+- viewer → can login by email/password if account active.
 
----
-
-## STEP 4) Authentication & authorization matrix
-
-| API | Auth Required | Auth Type | Role Restriction |
-|---|---|---|---|
-| `/health`, `/ready`, `/metrics` | NO | None | None |
-| `/api/v1/auth/login` | NO | None | Any valid user credentials |
-| `/api/v1/auth/refresh` | NO | Refresh token in body | Token must be valid refresh |
-| `/api/v1/auth/logout` | YES | JWT Bearer + refresh token body | Current authenticated user only |
-| `/api/v1/auth/logout-all` | YES | JWT Bearer | Current authenticated user |
-| `/api/v1/auth/me` | YES | JWT Bearer | Any authenticated user |
-| `/api/v1/auth/invite` | YES | JWT Bearer | Owner only |
-| `/api/v1/auth/accept-invite` | NO | Invite token query param | Invite token must match user/client |
-| `/api/v1/auth/{user_id}/deactivate` | YES | JWT Bearer | Admin, or owner (viewer in own tenant only) |
-| `/api/v1/chat/{client_id}/token` | YES | JWT Bearer | Admin any tenant, owner own tenant |
-| `/api/v1/chat/{client_id}` | YES | `X-API-Key` or `X-Chat-Token` | Client must match path + active |
-| `/api/v1/clients*` | YES | JWT Bearer | Admin only for create/list/deactivate; admin or scoped owner for get/update/rotate-key |
-| `/api/v1/documents*` | YES | JWT Bearer | Admin or owner, with scope rules |
-| `/api/v1/leads*` | YES | JWT Bearer | Admin any tenant, owner own tenant |
-| `/api/v1/analytics*` | YES | JWT Bearer | Admin any tenant, owner own tenant |
-| `/api/v1/notifications*` | YES | JWT Bearer | Admin any tenant, owner own tenant |
-| `/api/v1/sessions*` | YES | JWT Bearer | Admin any tenant, owner own tenant |
-| `/api/v1/webhooks/whatsapp` GET | NO | Verify token query params | Meta handshake logic |
-| `/api/v1/webhooks/whatsapp` POST | YES (integration-level) | `X-Hub-Signature-256` HMAC | Valid signature + resolvable active client |
+### 🔹 Notes (IMPORTANT)
+- `client_slug` exists in schema but current login logic resolves user only by normalized email + password.
+- Returns same 401 text for bad email/password.
 
 ---
 
-## STEP 5) Frontend integration mapping (when/trigger)
+### 🔹 Endpoint Name
+Refresh Token
 
-### Login page
-- `POST /auth/login` on submit.
-- If token expiry occurs, interceptor triggers `POST /auth/refresh`.
-- On app bootstrap after login, call `GET /auth/me` to resolve role/client scope.
+Rotates refresh token and returns new access+refresh pair.
 
-### Dashboard shell
-- `GET /auth/me` at initial page load and on hard refresh.
-- `POST /auth/logout` or `POST /auth/logout-all` from user menu security actions.
+### 🔹 Method
+POST
 
-### Client (tenant) settings pages
-- Admin tenant list: `GET /clients`.
-- Tenant creation wizard: `POST /clients`.
-- Tenant detail/settings: `GET /clients/{client_id}` then `PATCH /clients/{client_id}`.
-- Security action in settings: `POST /clients/{client_id}/rotate-key`.
-- Admin tenant disable action: `PATCH /clients/{client_id}/deactivate`.
+### 🔹 Full URL
+`/api/v1/auth/refresh`
 
-### Chat widget integration
-- Dashboard generates short-lived token for embed init: `POST /chat/{client_id}/token`.
-- Widget sends each user message to `POST /chat/{client_id}`.
-- Trigger: send button/enter key; includes `session_external_id` persisted in browser.
+### 🔹 Authentication
+- Required: No (refresh token in body)
 
-### Leads pages
-- Leads table load + filters: `GET /leads/{client_id}`.
-- Export action: `GET /leads/{client_id}/export` (download).
-- Status dropdown change: `PATCH /leads/{client_id}/{lead_id}/status`.
-- Lead detail timeline drawer: `GET /leads/{client_id}/{lead_id}/flow`.
+### 🔹 Path Parameters
+- None
 
-### Analytics page
-- Main chart: `GET /analytics/{client_id}`.
-- Intent chart tab: `GET /analytics/{client_id}/intent-breakdown`.
-- KPI cards: `GET /analytics/{client_id}/summary`.
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
 
-### Document upload/knowledge base page
-- Upload button → `POST /documents/upload` multipart.
-- Post-upload polling → `GET /documents/{document_id}/ingest/status` until complete.
-- List view → `GET /documents`.
-- Detail/chunks inspect pane → `GET /documents/{id}`, `GET /documents/{id}/chunks`.
-- Retry button when failed → `POST /documents/{id}/ingest/retry`.
-- Delete button → `DELETE /documents/{id}`.
+### 🔹 Request Body
+```json
+{
+  "refresh_token": "string"
+}
+```
 
-### Notification monitoring page
-- Grid load/filter: `GET /notifications/{client_id}`.
-- Retry CTA on failed/bounced: `POST /notifications/{delivery_id}/retry`.
+### 🔹 Example Request
+```json
+{
+  "refresh_token": "eyJ..."
+}
+```
 
-### Session observability/debug page
-- Transcript tab: `GET /sessions/{session_id}/messages`.
-- Retrieval tab: `GET /sessions/{session_id}/traces`.
-- FSM tab: `GET /sessions/{session_id}/lead-flow`.
-- Intent tab: `GET /sessions/{session_id}/intent-decisions`.
+### 🔹 Response Body
+```json
+{
+  "access_token": "string",
+  "refresh_token": "string",
+  "token_type": "bearer"
+}
+```
 
----
+### 🔹 Example Response
+```json
+{
+  "access_token": "eyJ...",
+  "refresh_token": "eyJ...",
+  "token_type": "bearer"
+}
+```
 
-## STEP 6) Request/response structure (integration examples)
+### 🔹 Error Responses
+- 400: validation error
+- 401: invalid/expired/revoked token, invalid token type/payload, or user deactivated
+- 403: N/A
+- 404: N/A
+- 500: internal error
 
-### Auth examples
-- **POST /api/v1/auth/login**
-  - Headers: `Content-Type: application/json`
-  - Request: `{ "email": "owner@acme.com", "password": "Secret123!", "client_slug": "acme" }`
-  - Response 200: `{ "access_token": "...", "refresh_token": "...", "token_type": "bearer" }`
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin/owner/viewer → same behavior if refresh token valid and owned by active user.
 
-- **POST /api/v1/auth/refresh**
-  - Request: `{ "refresh_token": "..." }`
-  - Response 200: token pair object (same shape as login).
-
-- **GET /api/v1/auth/me**
-  - Headers: `Authorization: Bearer <access_token>`
-  - Response 200:
-    `{ "user": { "id": 12, "email": "owner@acme.com", "role": "owner", "client_id": "..." }, "client": { "id": "...", "name": "Acme" } }`
-
-### Chat examples
-- **POST /api/v1/chat/{client_id}/token**
-  - Headers: `Authorization: Bearer <access_token>`
-  - Request: `{ "session_external_id": "widget-9f3" }`
-  - Response 200: `{ "chat_token": "...", "token_type": "chat", "expires_in_seconds": 900 }`
-
-- **POST /api/v1/chat/{client_id}**
-  - Headers: `X-Chat-Token: <chat_token>` **or** `X-API-Key: <tenant_api_key>`
-  - Request: `{ "message": "Need pricing", "session_external_id": "widget-9f3", "channel": "web" }`
-  - Response 200: `{ "session_id": "...", "message": "...", "intent": "pricing", "lead_fsm_state": "collecting", "retrieved_chunk_ids": [1,2], "retrieval_trace_id": 55 }`
-
-### Clients examples
-- **POST /api/v1/clients**
-  - Headers: `Authorization: Bearer <admin_token>`
-  - Request: `{ "name": "Acme", "owner_email": "owner@acme.com", "allowed_origins": ["https://acme.com"] }`
-  - Response 201: `{ "client": {...}, "api_key": "<shown-once>", "owner_id": 77, "owner_email": "owner@acme.com" }`
-
-- **PATCH /api/v1/clients/{client_id}**
-  - Headers: `Authorization: Bearer <owner_or_admin_token>`
-  - Request: `{ "system_prompt": "You are a dental assistant bot.", "required_lead_fields": ["name", "phone"] }`
-  - Response 200: updated `ClientResponse` object.
-
-### Documents examples
-- **POST /api/v1/documents/upload**
-  - Headers: `Authorization: Bearer <token>`, `Content-Type: multipart/form-data`
-  - Request form-data: `file=@faq.pdf`, optional query `client_id=<id>` for admin context.
-  - Response 202: `{ "document_id": 123, "job_id": "...", "status": "queued" }`
-
-- **GET /api/v1/documents/{document_id}/ingest/status**
-  - Headers: `Authorization: Bearer <token>`
-  - Response 200: `{ "id": "...", "status": "processing", "total_chunks": 0, "processed_chunks": 0, ... }`
-
-### Leads examples
-- **GET /api/v1/leads/{client_id}?status=new&skip=0&limit=50**
-  - Headers: `Authorization: Bearer <token>`
-  - Response 200: paginated `LeadListResponse`.
-
-- **PATCH /api/v1/leads/{client_id}/{lead_id}/status**
-  - Request: `{ "status": "contacted", "notes": "Called on Monday" }`
-  - Response 200: updated `LeadResponse`.
-
-### Analytics examples
-- **GET /api/v1/analytics/{client_id}?date_from=2026-03-01&date_to=2026-03-31**
-  - Headers: `Authorization: Bearer <token>`
-  - Response 200: `{ "items": [{ "date": "2026-03-31", "total_chats": 30, ... }], "total": 31, "skip": 0, "limit": 50 }`
-
-- **GET /api/v1/analytics/{client_id}/summary?days=30**
-  - Response 200: `{ "total_chats": 502, "total_leads": 72, "total_tokens": 188320, "avg_retrieval_ms": 132.5, "days_active": 29, "date_from": "2026-03-05", "date_to": "2026-04-04", "window_days": 30 }`
-
-### Notifications examples
-- **GET /api/v1/notifications/{client_id}?status=failed**
-  - Headers: `Authorization: Bearer <token>`
-  - Response 200: paginated notification deliveries.
-
-- **POST /api/v1/notifications/{delivery_id}/retry**
-  - Headers: `Authorization: Bearer <token>`
-  - Response 202: updated `NotificationDeliveryResponse`.
-
-### Sessions/observability examples
-- **GET /api/v1/sessions/{session_id}/messages**
-  - Headers: `Authorization: Bearer <token>`
-  - Response 200: paginated chat messages.
-
-- **GET /api/v1/sessions/{session_id}/traces**
-  - Headers: `Authorization: Bearer <token>`
-  - Response 200: paginated retrieval traces.
-
-### Webhook examples
-- **GET /api/v1/webhooks/whatsapp?hub_mode=subscribe&hub_verify_token=...&hub_challenge=...**
-  - Response 200: plain text `hub_challenge` on success.
-
-- **POST /api/v1/webhooks/whatsapp**
-  - Headers: `X-Hub-Signature-256: sha256=<digest>`
-  - Body: Meta WhatsApp webhook JSON payload.
-  - Response 200: `{ "status": "ok" }` (always after validation/parsing path design).
+### 🔹 Notes (IMPORTANT)
+- Old refresh token is revoked before new pair is returned.
 
 ---
 
-## STEP 7) Core vs support vs optional APIs
+### 🔹 Endpoint Name
+Logout (single token)
 
-### CORE APIs (must-have)
-- Auth: login, refresh, logout, me
-- Chat: token issuance + chat runtime endpoint
-- Client provisioning/config update endpoints (for SaaS onboarding)
-- Document upload + ingestion status (for RAG-enabled deployments)
-- Leads list endpoint (business output)
-- Health/readiness for deploy stability
-- WhatsApp webhook endpoints (only if WhatsApp channel is part of go-live scope)
+Revokes one refresh token belonging to current user.
 
-### SUPPORT APIs
-- logout-all, deactivate user/client, rotate key
-- list clients, document list/get/delete/retry
-- lead status update
-- analytics summary/daily
-- notifications list/retry
-- session messages endpoint
-- metrics
+### 🔹 Method
+POST
 
-### OPTIONAL APIs
-- invites/accept-invite (if multi-user tenant teams required)
-- leads CSV export
-- lead flow audit endpoint
-- intent breakdown analytics
-- session traces / lead-flow / intent-decisions deep observability
+### 🔹 Full URL
+`/api/v1/auth/logout`
 
----
+### 🔹 Authentication
+- Required: Yes
+- Header:
 
-## STEP 8) End-to-end flows
+`Authorization: Bearer <access_token>`
 
-### A) Visitor Chat → Lead pipeline (primary system flow)
-1. Widget is initialized for tenant and obtains `session_external_id`.
-2. (Recommended) backend/dashboard issues short-lived chat token via `POST /chat/{client_id}/token`.
-3. Widget sends message to `POST /chat/{client_id}` with `X-Chat-Token` (or `X-API-Key`).
-4. Chat pipeline validates tenant + rate limit + session constraints.
-5. Orchestrator classifies intent and updates lead FSM state.
-6. If enough required lead fields are captured, lead record is created/updated.
-7. Notification delivery records are queued/logged.
-8. Retrieval + LLM response is generated and returned to widget.
-9. Analytics aggregates are updated for reporting.
+### 🔹 Path Parameters
+- None
 
-**Simplified chain:**
-`User -> Chat Widget -> Chat API -> FSM -> Lead -> Notification -> Analytics`
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
 
-### B) Admin dashboard flow
-1. Admin logs in (`/auth/login`) and hydrates session (`/auth/me`).
-2. Admin provisions tenant (`POST /clients`) and configures behavior (`PATCH /clients/{id}`).
-3. Admin/owner monitors leads (`/leads/*`), notifications (`/notifications/*`), analytics (`/analytics/*`).
-4. Admin audits sessions with observability endpoints (`/sessions/*`).
-5. Admin maintains security with key rotation/deactivation endpoints.
+### 🔹 Request Body
+```json
+{
+  "refresh_token": "string"
+}
+```
 
-### C) Document ingestion flow
-1. Owner/admin uploads file (`POST /documents/upload`).
-2. System stores file and creates ingestion job.
-3. Frontend polls (`GET /documents/{id}/ingest/status`).
-4. On success, chunks are available for retrieval (inspect via `/chunks` if needed).
-5. On failure, operator retries (`POST /documents/{id}/ingest/retry`).
+### 🔹 Example Request
+```json
+{
+  "refresh_token": "eyJ..."
+}
+```
 
----
+### 🔹 Response Body
+No body (204).
 
-## STEP 9) Summary integration table
+### 🔹 Example Response
+```json
+{}
+```
 
-| API | Method | Purpose | Used By | Auth Type | Frontend Usage | Core/Optional |
-|---|---|---|---|---|---|---|
-| `/health` | GET | Liveness | Internal system | None | Infra probe | Core |
-| `/ready` | GET | Readiness | Internal system | None | Infra probe | Core |
-| `/metrics` | GET | Prom metrics | Internal system | None | Ops monitoring | Support |
-| `/api/v1/auth/login` | POST | Sign in | Admin panel | None | Login form submit | Core |
-| `/api/v1/auth/refresh` | POST | Refresh JWTs | Admin panel | Refresh token | Token interceptor | Core |
-| `/api/v1/auth/logout` | POST | Logout device | Admin panel | JWT Bearer | Profile menu | Core |
-| `/api/v1/auth/logout-all` | POST | Logout all sessions | Admin panel | JWT Bearer | Security settings | Support |
-| `/api/v1/auth/me` | GET | Current user/context | Admin panel | JWT Bearer | App bootstrap | Core |
-| `/api/v1/auth/invite` | POST | Invite viewer | Admin panel | JWT Bearer | Team management | Optional |
-| `/api/v1/auth/accept-invite` | POST | Activate invite user | Public user | Invite token | Invite acceptance page | Optional |
-| `/api/v1/auth/{user_id}/deactivate` | PATCH | Disable user | Admin panel | JWT Bearer | User admin | Support |
-| `/api/v1/chat/{client_id}/token` | POST | Mint widget token | Admin panel/internal | JWT Bearer | Embed/session init | Core |
-| `/api/v1/chat/{client_id}` | POST | Main chat processing | Public user/widget | API Key or Chat token | Each user message | Core |
-| `/api/v1/clients` | POST | Create tenant | Admin panel | JWT Bearer | Tenant onboarding | Core |
-| `/api/v1/clients` | GET | List tenants | Admin panel | JWT Bearer | Tenant list page | Support |
-| `/api/v1/clients/{client_id}` | GET | Tenant detail | Admin panel | JWT Bearer | Settings load | Core |
-| `/api/v1/clients/{client_id}` | PATCH | Update tenant | Admin panel | JWT Bearer | Settings save | Core |
-| `/api/v1/clients/{client_id}/rotate-key` | POST | Rotate API key | Admin panel | JWT Bearer | Security action | Support |
-| `/api/v1/clients/{client_id}/deactivate` | PATCH | Deactivate tenant | Admin panel | JWT Bearer | Tenant admin action | Support |
-| `/api/v1/documents/upload` | POST | Upload + queue ingestion | Admin panel | JWT Bearer | Document upload | Core |
-| `/api/v1/documents` | GET | List docs | Admin panel | JWT Bearer | Document list | Support |
-| `/api/v1/documents/{document_id}` | GET | Doc detail | Admin panel | JWT Bearer | Document details | Support |
-| `/api/v1/documents/{document_id}` | DELETE | Soft-delete doc | Admin panel | JWT Bearer | Delete action | Support |
-| `/api/v1/documents/{document_id}/chunks` | GET | Inspect chunks | Admin panel | JWT Bearer | Debug/QA | Optional |
-| `/api/v1/documents/{document_id}/ingest/status` | GET | Job status | Admin panel | JWT Bearer | Polling progress | Core |
-| `/api/v1/documents/{document_id}/ingest/retry` | POST | Retry ingestion | Admin panel | JWT Bearer | Retry button | Support |
-| `/api/v1/leads/{client_id}` | GET | List leads | Admin panel | JWT Bearer | Leads table | Core |
-| `/api/v1/leads/{client_id}/export` | GET | CSV export | Admin panel | JWT Bearer | Export button | Optional |
-| `/api/v1/leads/{client_id}/{lead_id}/status` | PATCH | Update lead stage | Admin panel | JWT Bearer | Status update | Support |
-| `/api/v1/leads/{client_id}/{lead_id}/flow` | GET | Lead FSM audit | Admin panel | JWT Bearer | Lead timeline | Optional |
-| `/api/v1/analytics/{client_id}` | GET | Daily analytics | Admin panel | JWT Bearer | Trend charts | Support |
-| `/api/v1/analytics/{client_id}/intent-breakdown` | GET | Intent analytics | Admin panel | JWT Bearer | Intent chart | Optional |
-| `/api/v1/analytics/{client_id}/summary` | GET | KPI totals | Admin panel | JWT Bearer | KPI cards | Support |
-| `/api/v1/notifications/{client_id}` | GET | Delivery logs | Admin panel | JWT Bearer | Notification log view | Support |
-| `/api/v1/notifications/{delivery_id}/retry` | POST | Retry failed delivery | Admin panel | JWT Bearer | Retry action | Support |
-| `/api/v1/sessions/{session_id}/messages` | GET | Session transcript | Admin panel | JWT Bearer | Session viewer | Support |
-| `/api/v1/sessions/{session_id}/traces` | GET | Retrieval traces | Admin panel | JWT Bearer | Debug panel | Optional |
-| `/api/v1/sessions/{session_id}/lead-flow` | GET | FSM events | Admin panel | JWT Bearer | Debug panel | Optional |
-| `/api/v1/sessions/{session_id}/intent-decisions` | GET | Intent logs | Admin panel | JWT Bearer | Debug panel | Optional |
-| `/api/v1/webhooks/whatsapp` | GET | Meta verify webhook | External system | None (verify params) | Not frontend | Core* |
-| `/api/v1/webhooks/whatsapp` | POST | Inbound WhatsApp messages | External system | HMAC signature | Not frontend | Core* |
+### 🔹 Error Responses
+- 400: validation error
+- 401: missing/invalid access token OR invalid/revoked refresh token
+- 403: deactivated account
+- 404: N/A
+- 500: internal error
 
-`*` Core for WhatsApp-enabled deployments.
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin/owner/viewer → can only revoke their own refresh token hash.
+
+### 🔹 Notes (IMPORTANT)
+- Token ownership is enforced (`RefreshToken.user_id == current_user.id`).
 
 ---
 
-## STEP 10) Priority list for integration
+### 🔹 Endpoint Name
+Logout All
 
-### 1) APIs needed to build Chat Widget (minimum viable)
-1. `POST /api/v1/chat/{client_id}` (mandatory)
-2. `POST /api/v1/chat/{client_id}/token` (recommended secure mode)
-3. `GET /health` (basic availability checks)
+Revokes all non-revoked refresh tokens for current user.
 
-If backend-owned token refresh/session strategy is used, also integrate auth/token issuance in admin service layer.
+### 🔹 Method
+POST
 
-### 2) APIs needed to build Admin Dashboard
-1. Auth: `/auth/login`, `/auth/refresh`, `/auth/me`, `/auth/logout`
-2. Tenant config: `/clients`, `/clients/{id}` (GET/PATCH), rotate key
-3. Leads: `/leads/{client_id}`, status update, optional export/flow
-4. Documents: upload, list, details, ingest status, retry, delete
-5. Analytics: daily + summary (+ intent breakdown optional)
-6. Notifications: list + retry
-7. Session observability: messages (+ traces/flow/intent optional)
+### 🔹 Full URL
+`/api/v1/auth/logout-all`
 
-### 3) APIs needed for full SaaS system (complete)
-- All dashboard APIs above
-- Tenant lifecycle APIs: create/deactivate tenant, invite/accept-invite, deactivate user
-- Operational endpoints: health/ready/metrics
-- Webhooks endpoints for WhatsApp channel
-- Full observability endpoints for support/debug operations
+### 🔹 Authentication
+- Required: Yes
+- Header:
+
+`Authorization: Bearer <access_token>`
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+- None
+
+### 🔹 Example Request
+```json
+{}
+```
+
+### 🔹 Response Body
+No body (204).
+
+### 🔹 Example Response
+```json
+{}
+```
+
+### 🔹 Error Responses
+- 400: N/A
+- 401: invalid/missing access token
+- 403: deactivated account
+- 404: N/A
+- 500: internal error
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin/owner/viewer → revokes all their sessions.
+
+### 🔹 Notes (IMPORTANT)
+- Useful for “logout all devices”.
 
 ---
 
-## Integration notes for frontend engineers
+### 🔹 Endpoint Name
+Get Current User
 
-1. **Token model is split**:
-   - Dashboard uses **JWT Bearer**.
-   - Public chat uses **X-Chat-Token** (or fallback X-API-Key).
-2. **Tenant scoping is strict**: owners can only access their own tenant resources.
-3. **Polling pattern**: document ingestion is asynchronous; implement status polling.
-4. **Pagination defaults**: most list endpoints support `skip`/`limit` and reasonable max caps.
-5. **Error handling**: handle 401/403/409/429 explicitly in UI.
-6. **Webhook endpoints are not browser APIs**: they are for Meta server-to-server integration.
+Returns authenticated user and lightweight client payload (if scoped).
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/auth/me`
+
+### 🔹 Authentication
+- Required: Yes
+- Header:
+
+`Authorization: Bearer <access_token>`
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+- None
+
+### 🔹 Example Request
+```json
+{}
+```
+
+### 🔹 Response Body
+```json
+{
+  "user": {
+    "id": 0,
+    "email": "string",
+    "role": "admin|owner|viewer",
+    "client_id": "string|null",
+    "is_active": true,
+    "created_at": "datetime"
+  },
+  "client": {
+    "id": "string",
+    "name": "string",
+    "slug": "string",
+    "required_lead_fields": ["string"],
+    "is_active": true
+  }
+}
+```
+
+### 🔹 Example Response
+```json
+{
+  "user": {
+    "id": 9,
+    "email": "owner@acme.com",
+    "role": "owner",
+    "client_id": "1f7d...",
+    "is_active": true,
+    "created_at": "2026-03-01T10:00:00Z"
+  },
+  "client": {
+    "id": "1f7d...",
+    "name": "Acme Dental",
+    "slug": "acme-dental",
+    "required_lead_fields": ["name", "phone"],
+    "is_active": true
+  }
+}
+```
+
+### 🔹 Error Responses
+- 400: N/A
+- 401: invalid/missing access token
+- 403: deactivated account
+- 404: N/A
+- 500: internal error
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → `client` is usually `null`.
+- owner/viewer → returns scoped client payload if client exists.
+
+### 🔹 Notes (IMPORTANT)
+- Client payload is intentionally partial, not full tenant config.
+
+---
+
+### 🔹 Endpoint Name
+Invite Viewer
+
+Owner invites a viewer user to same tenant.
+
+### 🔹 Method
+POST
+
+### 🔹 Full URL
+`/api/v1/auth/invite`
+
+### 🔹 Authentication
+- Required: Yes
+- Header:
+
+`Authorization: Bearer <access_token>`
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+```json
+{
+  "email": "string(email)"
+}
+```
+
+### 🔹 Example Request
+```json
+{
+  "email": "viewer@acme.com"
+}
+```
+
+### 🔹 Response Body
+No body (204).
+
+### 🔹 Example Response
+```json
+{}
+```
+
+### 🔹 Error Responses
+- 400: owner has no tenant
+- 401: invalid/missing bearer
+- 403: only owners can invite
+- 404: tenant not found
+- 409: user already exists in tenant
+- 500: internal error
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → forbidden.
+- owner → creates inactive viewer + sends invite email.
+- viewer → forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- New viewer starts with empty password and `is_active=false`.
+
+---
+
+### 🔹 Endpoint Name
+Accept Invite
+
+Activates invited user account and sets password.
+
+### 🔹 Method
+POST
+
+### 🔹 Full URL
+`/api/v1/auth/accept-invite?token={invite_token}`
+
+### 🔹 Authentication
+- Required: No bearer token
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `token`: string, required
+
+### 🔹 Request Body
+```json
+{
+  "password": "string"
+}
+```
+
+### 🔹 Example Request
+```json
+{
+  "password": "StrongPass123!"
+}
+```
+
+### 🔹 Response Body
+```json
+{
+  "access_token": "string",
+  "refresh_token": "string",
+  "token_type": "bearer"
+}
+```
+
+### 🔹 Example Response
+```json
+{
+  "access_token": "eyJ...",
+  "refresh_token": "eyJ...",
+  "token_type": "bearer"
+}
+```
+
+### 🔹 Error Responses
+- 400: invalid/expired invite token or payload/type
+- 401: N/A
+- 403: invite token tenant mismatch
+- 404: user not found
+- 409: invite already accepted
+- 500: internal error
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin/owner/viewer role doesn’t gate this endpoint directly; token controls target user.
+
+### 🔹 Notes (IMPORTANT)
+- Successful acceptance immediately logs user in (returns token pair).
+
+---
+
+### 🔹 Endpoint Name
+Deactivate User
+
+Deactivates user and revokes all their refresh tokens.
+
+### 🔹 Method
+PATCH
+
+### 🔹 Full URL
+`/api/v1/auth/{user_id}/deactivate`
+
+### 🔹 Authentication
+- Required: Yes
+- Header:
+
+`Authorization: Bearer <access_token>`
+
+### 🔹 Path Parameters
+- `user_id`: integer, required
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+- None
+
+### 🔹 Example Request
+```json
+{}
+```
+
+### 🔹 Response Body
+No body (204).
+
+### 🔹 Example Response
+```json
+{}
+```
+
+### 🔹 Error Responses
+- 400: cannot deactivate yourself
+- 401: invalid/missing bearer
+- 403: role/scope violation
+- 404: user not found
+- 500: internal error
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → can deactivate any user except self.
+- owner → only viewer users in same tenant, and not self.
+- viewer → forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Revokes all active refresh tokens for target user.
+
+---
+
+## 🏢 CLIENT APIs
+
+### 🔹 Endpoint Name
+Create Client (Tenant)
+
+Creates tenant, owner stub account, and one-time plain API key.
+
+### 🔹 Method
+POST
+
+### 🔹 Full URL
+`/api/v1/clients`
+
+### 🔹 Authentication
+- Required: Yes
+- Header: `Authorization: Bearer <access_token>`
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+```json
+{
+  "name": "string",
+  "owner_email": "string(email)",
+  "slug": "string|null",
+  "system_prompt": "string",
+  "bot_tone": "string",
+  "language": "string",
+  "fallback_message": "string",
+  "lead_capture_mode": "always|intent|disabled",
+  "required_lead_fields": ["string"],
+  "working_hours": {},
+  "notification_config": {},
+  "allowed_origins": ["string"]
+}
+```
+
+### 🔹 Example Request
+```json
+{
+  "name": "Acme Dental",
+  "owner_email": "owner@acme.com",
+  "lead_capture_mode": "intent",
+  "required_lead_fields": ["name", "phone"]
+}
+```
+
+### 🔹 Response Body
+```json
+{
+  "client": {"...ClientResponse": "object"},
+  "api_key": "string",
+  "owner_id": 0,
+  "owner_email": "string"
+}
+```
+
+### 🔹 Example Response
+```json
+{
+  "client": {
+    "id": "1f7d...",
+    "name": "Acme Dental",
+    "slug": "acme-dental",
+    "system_prompt": "",
+    "bot_tone": "professional",
+    "language": "en",
+    "fallback_message": "Our team will contact you soon.",
+    "lead_capture_mode": "intent",
+    "required_lead_fields": ["name", "phone"],
+    "working_hours": {},
+    "notification_config": {},
+    "allowed_origins": [],
+    "is_active": true,
+    "created_at": "2026-04-06T10:00:00Z",
+    "updated_at": "2026-04-06T10:00:00Z"
+  },
+  "api_key": "plain-api-key-shown-once",
+  "owner_id": 12,
+  "owner_email": "owner@acme.com"
+}
+```
+
+### 🔹 Error Responses
+- 400: validation errors
+- 401: invalid bearer
+- 403: admin required
+- 404: N/A
+- 409: slug/owner conflict
+- 500: internal error
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → allowed.
+- owner/viewer → forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Owner is created inactive and invited by email.
+- `api_key` returned once; only hash is stored.
+
+---
+
+### 🔹 Endpoint Name
+List Clients
+
+Paginated tenant list.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/clients`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `skip`: integer, optional, default `0`, min `0`
+- `limit`: integer, optional, default `50`, min `1`, max `200`
+
+### 🔹 Request Body
+- None
+
+### 🔹 Example Request
+`GET /api/v1/clients?skip=0&limit=20`
+
+### 🔹 Response Body
+```json
+{
+  "items": ["ClientResponse"],
+  "total": 0,
+  "skip": 0,
+  "limit": 20
+}
+```
+
+### 🔹 Example Response
+```json
+{
+  "items": [{"id": "1f7d...", "name": "Acme Dental", "slug": "acme-dental", "system_prompt": "", "bot_tone": "professional", "language": "en", "fallback_message": "Our team will contact you soon.", "lead_capture_mode": "intent", "required_lead_fields": [], "working_hours": {}, "notification_config": {}, "allowed_origins": [], "is_active": true, "created_at": "2026-04-06T10:00:00Z", "updated_at": "2026-04-06T10:00:00Z"}],
+  "total": 1,
+  "skip": 0,
+  "limit": 20
+}
+```
+
+### 🔹 Error Responses
+- 401/403/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → allowed.
+- owner/viewer → forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Sorted by `created_at desc`.
+
+---
+
+### 🔹 Endpoint Name
+Get Client
+
+Fetches tenant configuration by id.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/clients/{client_id}`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string(UUID-like), required
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+- None
+
+### 🔹 Example Response
+`ClientResponse` object.
+
+### 🔹 Error Responses
+- 401, 403, 404, 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → any tenant.
+- owner → only own tenant.
+- viewer → forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Scope checked before returning data.
+
+---
+
+### 🔹 Endpoint Name
+Update Client
+
+Partial tenant config update.
+
+### 🔹 Method
+PATCH
+
+### 🔹 Full URL
+`/api/v1/clients/{client_id}`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string, required
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+`ClientUpdate` (all fields optional):
+```json
+{
+  "name": "string|null",
+  "slug": "string|null",
+  "system_prompt": "string|null",
+  "bot_tone": "string|null",
+  "language": "string|null",
+  "fallback_message": "string|null",
+  "lead_capture_mode": "always|intent|disabled|null",
+  "required_lead_fields": ["string"] ,
+  "working_hours": {},
+  "notification_config": {},
+  "allowed_origins": ["string"],
+  "is_active": true
+}
+```
+
+### 🔹 Response Body
+`ClientResponse`
+
+### 🔹 Error Responses
+- 401, 403, 404, 409, 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → any tenant.
+- owner → own tenant only.
+- viewer → forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Slug uniqueness enforced.
+
+---
+
+### 🔹 Endpoint Name
+Rotate Client API Key
+
+Generates/replaces tenant API key.
+
+### 🔹 Method
+POST
+
+### 🔹 Full URL
+`/api/v1/clients/{client_id}/rotate-key`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string, required
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+```json
+{"api_key": "string"}
+```
+
+### 🔹 Error Responses
+- 401, 403, 404, 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → any tenant.
+- owner → own tenant only.
+- viewer → forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- New key shown once.
+
+---
+
+### 🔹 Endpoint Name
+Deactivate Client
+
+Soft-deactivates tenant and revokes tenant user sessions.
+
+### 🔹 Method
+PATCH
+
+### 🔹 Full URL
+`/api/v1/clients/{client_id}/deactivate`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string, required
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+No body (204).
+
+### 🔹 Error Responses
+- 401, 403, 404, 409, 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → allowed.
+- owner/viewer → forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Marks `is_active=false`; does not hard-delete tenant.
+
+---
+
+## 📊 ANALYTICS APIs
+
+### 🔹 Endpoint Name
+List Daily Analytics
+
+Returns per-day analytics rows.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/analytics/{client_id}`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string, required
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `date_from`: date(YYYY-MM-DD), optional
+- `date_to`: date(YYYY-MM-DD), optional
+- `skip`: integer, optional, default 0
+- `limit`: integer, optional, default 50, max 200
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+```json
+{
+  "items": [{
+    "id": 0,
+    "client_id": "string",
+    "date": "YYYY-MM-DD",
+    "total_chats": 0,
+    "leads_captured": 0,
+    "total_tokens": 0,
+    "avg_retrieval_ms": 0,
+    "intent_breakdowns": {},
+    "created_at": "datetime",
+    "updated_at": "datetime"
+  }],
+  "total": 0,
+  "skip": 0,
+  "limit": 50
+}
+```
+
+### 🔹 Example Response
+```json
+{
+  "items": [{"id": 2, "client_id": "1f7d...", "date": "2026-04-05", "total_chats": 120, "leads_captured": 18, "total_tokens": 54200, "avg_retrieval_ms": 92, "intent_breakdowns": {"pricing": 40}, "created_at": "2026-04-06T00:10:00Z", "updated_at": "2026-04-06T00:10:00Z"}],
+  "total": 1,
+  "skip": 0,
+  "limit": 50
+}
+```
+
+### 🔹 Error Responses
+- 401, 403, 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → any tenant.
+- owner → own tenant only.
+- viewer → forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Ordered by date descending.
+
+---
+
+### 🔹 Endpoint Name
+Intent Breakdown
+
+Per-day intent counts + average confidence.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/analytics/{client_id}/intent-breakdown`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `days`: integer, optional, default 7, range 1..90
+- `skip`: integer, optional, default 0
+- `limit`: integer, optional, default 50, max 500
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+```json
+{
+  "items": [{
+    "date": "YYYY-MM-DD",
+    "intent": "string",
+    "count": 0,
+    "avg_confidence": 0.0
+  }],
+  "total": 0,
+  "skip": 0,
+  "limit": 50
+}
+```
+
+### 🔹 Example Response
+```json
+{"items":[{"date":"2026-04-05","intent":"pricing","count":22,"avg_confidence":0.9375}],"total":1,"skip":0,"limit":50}
+```
+
+### 🔹 Error Responses
+- 401, 403, 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Grouped in SQL, paginated in Python slice.
+
+---
+
+### 🔹 Endpoint Name
+Analytics Summary
+
+Aggregated KPI totals in lookback window.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/analytics/{client_id}/summary`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `days`: integer, optional, default 30, range 1..365
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+```json
+{
+  "total_chats": 0,
+  "total_leads": 0,
+  "total_tokens": 0,
+  "avg_retrieval_ms": 0.0,
+  "days_active": 0,
+  "date_from": "YYYY-MM-DD",
+  "date_to": "YYYY-MM-DD",
+  "window_days": 30
+}
+```
+
+### 🔹 Example Response
+```json
+{"total_chats":1200,"total_leads":160,"total_tokens":540000,"avg_retrieval_ms":87.3,"days_active":30,"date_from":"2026-03-07","date_to":"2026-04-06","window_days":30}
+```
+
+### 🔹 Error Responses
+- 401, 403, 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Window ends at server date `today`.
+
+---
+
+## 📋 LEADS APIs
+
+### 🔹 Endpoint Name
+List Leads
+
+Paginated lead list with status/date filters.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/leads/{client_id}`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `status`: enum(new|contacted|converted|rejected), optional
+- `date_from`: datetime, optional
+- `date_to`: datetime, optional
+- `skip`: integer optional default 0
+- `limit`: integer optional default 50 max 200
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`LeadListResponse` with `items[]` of:
+`id, client_id, session_id, name, phone, email, requirement, source(web|whatsapp), status, captured_at, updated_at, notes`.
+
+### 🔹 Example Response
+```json
+{"items":[{"id":101,"client_id":"1f7d...","session_id":"abc123","name":"John","phone":"+14155550123","email":"john@example.com","requirement":"Need teeth cleaning","source":"web","status":"new","captured_at":"2026-04-05T12:30:00Z","updated_at":"2026-04-05T12:30:00Z","notes":null}],"total":1,"skip":0,"limit":50}
+```
+
+### 🔹 Error Responses
+- 400: invalid date range (`date_from > date_to`)
+- 401, 403, 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant.
+- owner own tenant only.
+- viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Date filters are inclusive; naive datetimes are treated as UTC.
+
+---
+
+### 🔹 Endpoint Name
+Export Leads CSV
+
+Exports up to 10,000 leads as CSV.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/leads/{client_id}/export`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `status`: optional enum
+- `date_from`: optional datetime
+- `date_to`: optional datetime
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+- `text/csv` stream.
+
+### 🔹 Example Response
+CSV with header:
+`id,name,phone,email,requirement,source,status,captured_at,notes`
+
+### 🔹 Error Responses
+- 400 (invalid date range), 401, 403, 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Adds `X-Export-Truncated: true` and `X-Export-Limit` if cap reached.
+- Formula-injection mitigation prefixes dangerous cells with `'`.
+
+---
+
+### 🔹 Endpoint Name
+Update Lead Status
+
+Updates lead status and optional notes.
+
+### 🔹 Method
+PATCH
+
+### 🔹 Full URL
+`/api/v1/leads/{client_id}/{lead_id}/status`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string
+- `lead_id`: integer
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+```json
+{
+  "status": "new|contacted|converted|rejected",
+  "notes": "string|null"
+}
+```
+
+### 🔹 Example Request
+```json
+{"status":"contacted","notes":"Called customer, follow-up tomorrow"}
+```
+
+### 🔹 Response Body
+`LeadResponse`
+
+### 🔹 Example Response
+```json
+{"id":101,"client_id":"1f7d...","session_id":"abc123","name":"John","phone":"+14155550123","email":"john@example.com","requirement":"Need teeth cleaning","source":"web","status":"contacted","captured_at":"2026-04-05T12:30:00Z","updated_at":"2026-04-06T09:00:00Z","notes":"Called customer, follow-up tomorrow"}
+```
+
+### 🔹 Error Responses
+- 400 validation
+- 401, 403, 404, 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Empty notes string is normalized to null.
+
+---
+
+### 🔹 Endpoint Name
+Lead Flow Timeline
+
+Returns FSM event timeline for a lead.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/leads/{client_id}/{lead_id}/flow`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string
+- `lead_id`: integer
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `skip`: int optional default 0
+- `limit`: int optional default 50 max 200
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`LeadFlowEventListResponse`
+
+### 🔹 Example Response
+```json
+{"items":[{"id":1,"session_id":"abc123","client_id":"1f7d...","lead_id":101,"event_type":"field_captured","from_state":"IDLE","to_state":"COLLECTING","field_name":"phone","field_value":"+14155550123","payload":{},"created_at":"2026-04-05T12:29:59Z"}],"total":1,"skip":0,"limit":50}
+```
+
+### 🔹 Error Responses
+- 401, 403, 404, 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Ordered oldest-first by created_at then id.
+
+---
+
+## 🤖 CHAT APIs
+
+### 🔹 Endpoint Name
+Create Public Chat Token
+
+Generates short-lived JWT for widget chat session.
+
+### 🔹 Method
+POST
+
+### 🔹 Full URL
+`/api/v1/chat/{client_id}/token`
+
+### 🔹 Authentication
+- Required: Yes
+- Header: `Authorization: Bearer <access_token>`
+
+### 🔹 Path Parameters
+- `client_id`: string
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+```json
+{
+  "session_external_id": "string"
+}
+```
+
+### 🔹 Example Request
+```json
+{"session_external_id":"browser-session-uuid"}
+```
+
+### 🔹 Response Body
+```json
+{
+  "chat_token": "string",
+  "token_type": "chat",
+  "expires_in_seconds": 0
+}
+```
+
+### 🔹 Example Response
+```json
+{"chat_token":"eyJ...","token_type":"chat","expires_in_seconds":900}
+```
+
+### 🔹 Error Responses
+- 400 validation
+- 401 invalid bearer
+- 403 role/scope violation
+- 404 client not found
+- 500 internal error
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant.
+- owner only own tenant.
+- viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Requires target client to be active.
+
+---
+
+### 🔹 Endpoint Name
+Chat Message
+
+Primary chat runtime endpoint for web widget.
+
+### 🔹 Method
+POST
+
+### 🔹 Full URL
+`/api/v1/chat/{client_id}`
+
+### 🔹 Authentication
+- Required: Yes
+- Header:
+  - `X-API-Key: <tenant_api_key>` **or** `X-Chat-Token: <chat_token>`
+  - Optional: `X-Chat-Token` additionally checked against body session
+
+### 🔹 Path Parameters
+- `client_id`: string
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+```json
+{
+  "message": "string",
+  "session_external_id": "string",
+  "channel": "web|whatsapp"
+}
+```
+
+### 🔹 Example Request
+```json
+{"message":"Hi, what are your prices?","session_external_id":"browser-session-uuid","channel":"web"}
+```
+
+### 🔹 Response Body
+```json
+{
+  "session_id": "string",
+  "message": "string",
+  "intent": "string|null",
+  "lead_fsm_state": "IDLE|COLLECTING|CONFIRMING|CAPTURED",
+  "retrieved_chunk_ids": [0],
+  "retrieval_trace_id": 0
+}
+```
+
+### 🔹 Example Response
+```json
+{"session_id":"74db...","message":"Our cleaning starts at $99.","intent":"pricing","lead_fsm_state":"IDLE","retrieved_chunk_ids":[1001,1004],"retrieval_trace_id":883}
+```
+
+### 🔹 Error Responses
+- 400: payload validation
+- 401: missing/invalid API key or chat token
+- 403: tenant mismatch/inactive/session token mismatch
+- 404: client not found
+- 429: rate limit/busy lock
+- 500: internal error
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- This endpoint is client-key/chat-token auth, not dashboard user roles.
+- admin/owner/viewer bearer tokens are not used here unless they call via server with API key.
+
+### 🔹 Notes (IMPORTANT)
+- Per-session distributed lock prevents parallel writes.
+- If sanitized message becomes empty, returns empty assistant message with `session_id=0`.
+
+---
+
+## 📁 DOCUMENT APIs
+
+### 🔹 Endpoint Name
+Upload Document
+
+Uploads file and enqueues ingestion job.
+
+### 🔹 Method
+POST
+
+### 🔹 Full URL
+`/api/v1/documents/upload`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `client_id`: string, optional for owner, required for admin
+
+### 🔹 Request Body
+`multipart/form-data`:
+- `file`: UploadFile, required
+
+### 🔹 Example Request
+Form-data with `file=pricing.pdf&client_id=1f7d...`
+
+### 🔹 Response Body
+```json
+{
+  "document_id": 0,
+  "job_id": "string",
+  "status": "queued|chunking|embedding|indexing|done|failed|cancelled"
+}
+```
+
+### 🔹 Example Response
+```json
+{"document_id":31,"job_id":"c5fb...","status":"queued"}
+```
+
+### 🔹 Error Responses
+- 400: missing filename, invalid extension, empty file, file too large, invalid filename, missing client_id (admin)
+- 401/403/404/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin → must pass `client_id` of active tenant.
+- owner → implied own tenant; cannot cross-tenant.
+- viewer → forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Allowed extensions: `pdf`, `txt`, `html`; max size 10MB.
+
+---
+
+### 🔹 Endpoint Name
+List Documents
+
+Lists non-deleted documents for scoped tenant.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/documents`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `skip` int default 0
+- `limit` int default 50 max 200
+- `client_id` string optional for owner, required for admin
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`DocumentListResponse`
+
+### 🔹 Example Response
+```json
+{"items":[{"id":31,"client_id":"1f7d...","filename":"pricing.pdf","file_type":"pdf","status":"ready","chunk_count":42,"error_message":null,"uploaded_at":"2026-04-06T09:00:00Z","processed_at":"2026-04-06T09:03:00Z","deleted_at":null}],"total":1,"skip":0,"limit":50}
+```
+
+### 🔹 Error Responses
+- 400/401/403/404/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any active tenant via `client_id`; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Soft-deleted docs excluded.
+
+---
+
+### 🔹 Endpoint Name
+Get Document
+
+Fetches one non-deleted document.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/documents/{document_id}`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `document_id`: integer
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `client_id` string optional for owner, required for admin scoping
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`DocumentResponse`
+
+### 🔹 Example Response
+```json
+{"id":31,"client_id":"1f7d...","filename":"pricing.pdf","file_type":"pdf","status":"ready","chunk_count":42,"error_message":null,"uploaded_at":"2026-04-06T09:00:00Z","processed_at":"2026-04-06T09:03:00Z","deleted_at":null}
+```
+
+### 🔹 Error Responses
+- 401/403/404/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin scoped by optional client filter; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Route refreshes DB row before response.
+
+---
+
+### 🔹 Endpoint Name
+Delete Document
+
+Soft-deletes document and associated chunks.
+
+### 🔹 Method
+DELETE
+
+### 🔹 Full URL
+`/api/v1/documents/{document_id}`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `document_id`: integer
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `client_id` string optional(owner), for admin scope
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+No body (204).
+
+### 🔹 Example Response
+```json
+{}
+```
+
+### 🔹 Error Responses
+- 401/403/404/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant (scoped), owner own tenant, viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Also marks `DocumentChunk.deleted_at` for all related active chunks.
+
+---
+
+### 🔹 Endpoint Name
+List Document Chunks
+
+Paginated chunks for one document.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/documents/{document_id}/chunks`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `document_id`: integer
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `skip` int default 0
+- `limit` int default 50 max 200
+- `client_id` optional(owner), admin scoping
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`DocumentChunkListResponse` (includes chunk content).
+
+### 🔹 Example Response
+```json
+{"items":[{"id":9001,"document_id":31,"client_id":"1f7d...","chunk_index":0,"content":"Pricing details...","content_type":"pricing","section_title":"Plans","page_number":1,"language":"en","token_count":120,"created_at":"2026-04-06T09:02:00Z","deleted_at":null}],"total":1,"skip":0,"limit":50}
+```
+
+### 🔹 Error Responses
+- 401/403/404/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant (scoped), owner own tenant, viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Ordered by `chunk_index`, then `id`.
+
+---
+
+### 🔹 Endpoint Name
+Get Ingestion Status
+
+Returns latest ingestion job state for document.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/documents/{document_id}/ingest/status`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `document_id`: integer
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `client_id` optional(owner), for admin
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`IngestionJobResponse`
+
+### 🔹 Example Response
+```json
+{"id":"c5fb...","document_id":31,"client_id":"1f7d...","status":"embedding","total_chunks":42,"processed_chunks":20,"attempt":1,"max_attempts":3,"started_at":"2026-04-06T09:01:00Z","finished_at":null,"last_error":null}
+```
+
+### 🔹 Error Responses
+- 401/403/404/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant via scope; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Can resolve job for deleted document (`include_deleted=True`).
+
+---
+
+### 🔹 Endpoint Name
+Retry Ingestion
+
+Creates new ingestion job when latest is failed or missing.
+
+### 🔹 Method
+POST
+
+### 🔹 Full URL
+`/api/v1/documents/{document_id}/ingest/retry`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `document_id`: integer
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `client_id` optional(owner), for admin
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`IngestionJobResponse`
+
+### 🔹 Example Response
+```json
+{"id":"new-job-id","document_id":31,"client_id":"1f7d...","status":"queued","total_chunks":0,"processed_chunks":0,"attempt":1,"max_attempts":3,"started_at":null,"finished_at":null,"last_error":null}
+```
+
+### 🔹 Error Responses
+- 401/403/404
+- 409: latest job exists but not failed (`INGESTION_NOT_FAILED`)
+- 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant, owner own tenant, viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- If no previous job exists, retry endpoint still creates a new job.
+
+---
+
+## 🔔 NOTIFICATION APIs
+
+### 🔹 Endpoint Name
+List Notification Deliveries
+
+Lists delivery attempts by tenant with optional status filter.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/notifications/{client_id}`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `client_id`: string
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `status`: enum(pending|sent|failed|bounced), optional
+- `skip`: int optional default 0
+- `limit`: int optional default 50 max 200
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`NotificationDeliveryListResponse`
+
+### 🔹 Example Response
+```json
+{"items":[{"id":77,"client_id":"1f7d...","lead_id":101,"session_id":"abc123","channel":"email","recipient":"sales@acme.com","template_id":null,"status":"failed","attempt":1,"last_error":"SMTP timeout","provider_msg_id":null,"http_status":504,"scheduled_at":null,"sent_at":null,"created_at":"2026-04-06T08:00:00Z","updated_at":"2026-04-06T08:00:05Z"}],"total":1,"skip":0,"limit":50}
+```
+
+### 🔹 Error Responses
+- 401/403/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Sorted newest first by created_at/id.
+
+---
+
+### 🔹 Endpoint Name
+Retry Notification Delivery
+
+Manually retries failed or bounced notification.
+
+### 🔹 Method
+POST
+
+### 🔹 Full URL
+`/api/v1/notifications/{delivery_id}/retry`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `delivery_id`: integer
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`NotificationDeliveryResponse`
+
+### 🔹 Example Response
+```json
+{"id":77,"client_id":"1f7d...","lead_id":101,"session_id":"abc123","channel":"email","recipient":"sales@acme.com","template_id":null,"status":"pending","attempt":2,"last_error":null,"provider_msg_id":null,"http_status":null,"scheduled_at":null,"sent_at":null,"created_at":"2026-04-06T08:00:00Z","updated_at":"2026-04-06T08:05:00Z"}
+```
+
+### 🔹 Error Responses
+- 401/403/404
+- 409: already sent / pending / max retries / not retryable
+- 500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Max retry attempts hard-limited to 5.
+
+---
+
+## 🧭 SESSION / OBSERVABILITY APIs
+
+(All below require owner-or-admin JWT and enforce tenant scope through session.)
+
+### 🔹 Endpoint Name
+Session Messages
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/sessions/{session_id}/messages`
+
+### 🔹 Authentication
+- Required: Yes (`Authorization: Bearer <access_token>`)
+
+### 🔹 Path Parameters
+- `session_id`: string
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `skip` int default 0
+- `limit` int default 50 max 200
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`ChatMessageListResponse`
+
+### 🔹 Example Response
+```json
+{"items":[{"id":1,"session_id":"74db...","role":"user","content":"Hello","tokens_used":0,"created_at":"2026-04-06T08:30:00Z"}],"total":1,"skip":0,"limit":50}
+```
+
+### 🔹 Error Responses
+- 401/403/404/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant session; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Ordered oldest-first.
+
+---
+
+### 🔹 Endpoint Name
+Session Retrieval Traces
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/sessions/{session_id}/traces`
+
+### 🔹 Authentication
+- Required: Yes
+
+### 🔹 Path Parameters
+- `session_id`: string
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `skip`, `limit`
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`RetrievalTraceListResponse`
+
+### 🔹 Example Response
+```json
+{"items":[{"id":883,"session_id":"74db...","message_id":11,"client_id":"1f7d...","query_text":"pricing","intent":"pricing","fsm_state":"IDLE","filters_applied":{"content_type":"pricing"},"chunk_ids":[1001,1004],"scores":[0.91,0.88],"top_k":2,"retrieval_ms":81,"created_at":"2026-04-06T08:30:02Z"}],"total":1,"skip":0,"limit":50}
+```
+
+### 🔹 Error Responses
+- 401/403/404/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Ordered newest-first.
+
+---
+
+### 🔹 Endpoint Name
+Session Lead Flow
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/sessions/{session_id}/lead-flow`
+
+### 🔹 Authentication
+- Required: Yes
+
+### 🔹 Path Parameters
+- `session_id`: string
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `skip`, `limit`
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`LeadFlowEventListResponse`
+
+### 🔹 Example Response
+```json
+{"items":[{"id":10,"session_id":"74db...","client_id":"1f7d...","lead_id":101,"event_type":"transition","from_state":"IDLE","to_state":"COLLECTING","field_name":"name","field_value":null,"payload":{},"created_at":"2026-04-06T08:31:00Z"}],"total":1,"skip":0,"limit":50}
+```
+
+### 🔹 Error Responses
+- 401/403/404/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant and sees `field_value`.
+- owner own tenant but `field_value` is masked (`null`).
+- viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Sensitive field values intentionally hidden for owner role.
+
+---
+
+### 🔹 Endpoint Name
+Session Intent Decisions
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/sessions/{session_id}/intent-decisions`
+
+### 🔹 Authentication
+- Required: Yes
+
+### 🔹 Path Parameters
+- `session_id`: string
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `skip`, `limit`
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+`IntentDecisionLogListResponse`
+
+### 🔹 Example Response
+```json
+{"items":[{"id":200,"session_id":"74db...","message_id":11,"client_id":"1f7d...","raw_message":"How much?","intent":"pricing","confidence":0.97,"runner_up":"general","runner_up_score":0.02,"fsm_state_before":"IDLE","fsm_state_after":"IDLE","classifier_ms":15,"created_at":"2026-04-06T08:30:01Z"}],"total":1,"skip":0,"limit":50}
+```
+
+### 🔹 Error Responses
+- 401/403/404/500
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- admin any tenant; owner own tenant; viewer forbidden.
+
+### 🔹 Notes (IMPORTANT)
+- Ordered oldest-first.
+
+---
+
+## 📲 WEBHOOK APIs
+
+### 🔹 Endpoint Name
+WhatsApp Verification
+
+Meta webhook verification handshake.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/api/v1/webhooks/whatsapp`
+
+### 🔹 Authentication
+- Required: No bearer/JWT
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- `hub_mode`: string required
+- `hub_verify_token`: string required
+- `hub_challenge`: string required
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+- Plain text challenge string on success.
+
+### 🔹 Example Response
+`123456789`
+
+### 🔹 Error Responses
+- 403 verification failed
+- 500 internal error
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- Not role-based; integration endpoint.
+
+### 🔹 Notes (IMPORTANT)
+- Used by Meta platform during webhook setup.
+
+---
+
+### 🔹 Endpoint Name
+WhatsApp Inbound Webhook
+
+Consumes inbound WhatsApp payload and routes to chat orchestrator.
+
+### 🔹 Method
+POST
+
+### 🔹 Full URL
+`/api/v1/webhooks/whatsapp`
+
+### 🔹 Authentication
+- Required: Yes (HMAC signature)
+- Header: `X-Hub-Signature-256: sha256=...`
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+- Meta WhatsApp webhook JSON payload.
+
+### 🔹 Example Request
+```json
+{"entry":[{"changes":[{"value":{"metadata":{"phone_number_id":"123"},"messages":[{"id":"wamid.1","from":"15551234567","text":{"body":"Hello"}}]}}]}]}
+```
+
+### 🔹 Response Body
+```json
+{"status":"ok"}
+```
+
+### 🔹 Example Response
+```json
+{"status":"ok"}
+```
+
+### 🔹 Error Responses
+- 401 invalid signature
+- 503 webhook secret not configured
+- 500 internal error
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- Not role-based; integration endpoint.
+
+### 🔹 Notes (IMPORTANT)
+- Always returns 200 for malformed payloads after signature verification to avoid Meta retry storms.
+- Deduplicates duplicate message IDs within same request body.
+
+---
+
+## 🩺 SYSTEM / OPERATIONS APIs
+
+### 🔹 Endpoint Name
+Health Check
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/health`
+
+### 🔹 Authentication
+- Required: No
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+```json
+{"status":"ok"}
+```
+
+### 🔹 Example Response
+```json
+{"status":"ok"}
+```
+
+### 🔹 Error Responses
+- 500 only on unhandled failure
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- Public endpoint.
+
+### 🔹 Notes (IMPORTANT)
+- Liveness probe only.
+
+---
+
+### 🔹 Endpoint Name
+Readiness Check
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/ready`
+
+### 🔹 Authentication
+- Required: No
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+```json
+{"status":"ready"}
+```
+
+### 🔹 Example Response
+```json
+{"status":"ready"}
+```
+
+### 🔹 Error Responses
+- 503: `{"code":"NOT_READY","message":"Database not ready."}`
+- 500: internal
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- Public endpoint.
+
+### 🔹 Notes (IMPORTANT)
+- In production, also checks DB schema revision at Alembic head.
+
+---
+
+### 🔹 Endpoint Name
+Metrics
+
+Prometheus-style counters.
+
+### 🔹 Method
+GET
+
+### 🔹 Full URL
+`/metrics`
+
+### 🔹 Authentication
+- Required: No
+
+### 🔹 Path Parameters
+- None
+
+### 🔹 Query Parameters (VERY IMPORTANT)
+- None
+
+### 🔹 Request Body
+- None
+
+### 🔹 Response Body
+- `text/plain` with `app_requests_total` and `app_requests_errors_total` counters.
+
+### 🔹 Example Response
+```text
+# HELP app_requests_total Total HTTP requests processed by app
+# TYPE app_requests_total counter
+app_requests_total 120
+```
+
+### 🔹 Error Responses
+- 500 internal
+
+### 🔹 Role Behavior (VERY IMPORTANT)
+- Public endpoint.
+
+### 🔹 Notes (IMPORTANT)
+- Counter increments are in request logging middleware.
+
+---
+
+## FINAL SUMMARY
+
+- **Total number of APIs:** **41**
+  - Auth: 8
+  - Client: 6
+  - Analytics: 3
+  - Leads: 4
+  - Chat/AI: 2
+  - Documents: 7
+  - Notifications: 2
+  - Sessions/Observability: 4
+  - Webhooks: 2
+  - System Ops: 3
+- **Modules covered:** Auth, Clients, Leads, Analytics, Chat/AI, Documents, Notifications, Sessions/Observability, Webhooks, Health/Readiness/Metrics.
+- **Missing/incomplete endpoints:** none found in active routers included by `app.main.create_app()`.

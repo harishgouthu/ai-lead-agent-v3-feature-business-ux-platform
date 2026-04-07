@@ -1,0 +1,15 @@
+$kind: http-request
+name: Chat (Client API Key)
+url: "{{baseUrl}}/api/v1/chat/{{clientId}}"
+method: POST
+headers:
+  X-API-Key: "{{clientApiKey}}"
+body:
+  type: json
+  content: |-
+    {
+      "message": "Hi, I need help with treatment options.",
+      "session_external_id": "{{sessionExternalId}}"
+
+    }
+order: 2000

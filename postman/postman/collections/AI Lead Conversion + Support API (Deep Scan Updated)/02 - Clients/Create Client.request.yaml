@@ -1,0 +1,23 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/clients"
+method: POST
+headers:
+  Authorization: Bearer {{accessToken}}
+body:
+  type: json
+  content: |-
+    {
+      "name": "{{clientName}}",
+      "owner_email": "{{ownerEmail}}",
+      "slug": "{{clientSlug}}",
+      "system_prompt": "You are a helpful assistant for {{clientName}}.",
+      "bot_tone": "professional",
+      "language": "en",
+      "fallback_message": "We will contact you soon.",
+      "lead_capture_mode": "intent",
+      "required_lead_fields": ["name", "phone", "requirement"],
+      "working_hours": { "timezone": "UTC" },
+      "notification_config": { "email": { "enabled": true } },
+      "allowed_origins": ["http://localhost:3000"]
+    }
+order: 1000

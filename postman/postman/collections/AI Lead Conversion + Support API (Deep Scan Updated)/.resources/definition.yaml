@@ -1,0 +1,84 @@
+$kind: collection
+description: Deep-scanned and updated Postman collection for all API routes.
+  Includes dynamic variable capture for latest logged-in user context
+  (access/refresh tokens, user/client identifiers) so authenticated requests
+  always use current session data.
+variables:
+  baseUrl: http://localhost:8000
+  accessToken: ""
+  refreshToken: ""
+  authHeader: ""
+  adminEmail: admin@example.com
+  adminPassword: Admin123!
+  ownerEmail: owner@example.com
+  ownerPassword: Owner123!
+  viewerEmail: viewer@example.com
+  viewerPassword: Viewer123!
+  loginEmail: "{{adminEmail}}"
+  loginPassword: "{{adminPassword}}"
+  loginClientSlug: ""
+  currentUserId: ""
+  currentUserEmail: ""
+  currentUserRole: ""
+  currentUserClientId: ""
+  currentUserClientSlug: ""
+  clientId: ""
+  clientSlug: acme-dental
+  clientName: Acme Dental
+  clientApiKey: ""
+  userId: ""
+  ownerId: ""
+  inviteToken: ""
+  sessionId: ""
+  sessionExternalId: web-session-001
+  chatToken: ""
+  documentId: ""
+  leadId: ""
+  deliveryId: ""
+  whatsappVerifyToken: dev-verify-token
+  phoneNumber: "+15550001111"
+scripts:
+  - type: http:beforeRequest
+    code: >-
+      const token = pm.collectionVariables.get('accessToken');
+
+      if (token) { pm.collectionVariables.set('authHeader', `Bearer ${token}`);
+      }
+
+      else { pm.collectionVariables.set('authHeader', ''); }
+    language: text/javascript
+  - type: http:afterResponse
+    code: |-
+      let data = {};
+      try { data = pm.response.json(); } catch (e) {}
+      if (data && data.access_token) { pm.collectionVariables.set('accessToken', data.access_token); }
+      if (data && data.refresh_token) { pm.collectionVariables.set('refreshToken', data.refresh_token); }
+      const user = data.user || data.current_user || null;
+      if (user) {
+        if (user.id !== undefined) pm.collectionVariables.set('currentUserId', String(user.id));
+        if (user.email) pm.collectionVariables.set('currentUserEmail', user.email);
+        if (user.role) pm.collectionVariables.set('currentUserRole', user.role);
+        if (user.client_id) {
+          pm.collectionVariables.set('currentUserClientId', String(user.client_id));
+          pm.collectionVariables.set('clientId', String(user.client_id));
+        }
+      }
+      const client = data.client || null;
+      if (client) {
+        if (client.id) pm.collectionVariables.set('clientId', String(client.id));
+        if (client.slug) {
+          pm.collectionVariables.set('clientSlug', client.slug);
+          pm.collectionVariables.set('currentUserClientSlug', client.slug);
+        }
+      }
+      if (data.session_id) pm.collectionVariables.set('sessionId', String(data.session_id));
+      if (data.chat_token) pm.collectionVariables.set('chatToken', data.chat_token);
+      if (data.document_id) pm.collectionVariables.set('documentId', String(data.document_id));
+      if (data.owner_id) { pm.collectionVariables.set('ownerId', String(data.owner_id)); pm.collectionVariables.set('userId', String(data.owner_id)); }
+      if (Array.isArray(data.clients)   && data.clients.length   && data.clients[0].id)   pm.collectionVariables.set('clientId',   String(data.clients[0].id));
+      if (Array.isArray(data.documents) && data.documents.length && data.documents[0].id) pm.collectionVariables.set('documentId', String(data.documents[0].id));
+      if (Array.isArray(data.leads)     && data.leads.length     && data.leads[0].id)     pm.collectionVariables.set('leadId',     String(data.leads[0].id));
+      if (Array.isArray(data.deliveries)&& data.deliveries.length&& data.deliveries[0].id)pm.collectionVariables.set('deliveryId', String(data.deliveries[0].id));
+      const loc = pm.response.headers.get('Location');
+      if (loc && !pm.collectionVariables.get('inviteToken')) { const m = loc.match(/token=([^&]+)/); if (m) pm.collectionVariables.set('inviteToken', m[1]); }
+    language: text/javascript

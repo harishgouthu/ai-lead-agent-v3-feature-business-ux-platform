@@ -1,0 +1,15 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/documents/upload?client_id={{clientId}}"
+method: POST
+headers:
+  Authorization: Bearer {{accessToken}}
+queryParams:
+  client_id: "{{clientId}}"
+body:
+  type: formdata
+  content:
+    - type: file
+      key: file
+      src:
+        - ""
+order: 1000

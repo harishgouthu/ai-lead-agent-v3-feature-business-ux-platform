@@ -1,0 +1,9 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/leads/{{clientId}}?skip=0&limit=50"
+method: GET
+headers:
+  Authorization: Bearer {{accessToken}}
+queryParams:
+  skip: "0"
+  limit: "50"
+order: 1000

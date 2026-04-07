@@ -45,23 +45,26 @@ def _get_lock_tokens() -> dict[str, str]:
 
 
 async def acquire_distributed_lock(key: str, ttl: int = 30) -> bool:
-    """
-    Acquire a Redis distributed lock using SET key value NX PX <ttl>.
-    Returns True if lock acquired, False otherwise.
-    """
     lock_token = secrets.token_hex(16)
     ttl_ms = max(1, ttl) * 1000
+
     try:
-        acquired = await _get_redis_client().set(key, lock_token, nx=True, px=ttl_ms)
+        acquired = await _get_redis_client().set(
+            key,
+            lock_token,
+            nx=True,
+            px=ttl_ms,
+        )
     except Exception as exc:
-        logger.error("redis_lock_acquire_failed key=%s error=%s", key, exc)
-        return False
+        logger.exception("redis_lock_acquire_failed key=%s error=%s", key, exc)
+        raise
 
     if acquired:
         tokens = _get_lock_tokens()
         tokens[key] = lock_token
         _lock_tokens_ctx.set(tokens)
         return True
+
     return False
 
 

@@ -1,0 +1,13 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/leads/{{clientId}}/{{leadId}}/status"
+method: PATCH
+headers:
+  Authorization: Bearer {{accessToken}}
+body:
+  type: json
+  content: |-
+    {
+      "status": "contacted",
+      "notes": "Reached out by phone."
+    }
+order: 3000

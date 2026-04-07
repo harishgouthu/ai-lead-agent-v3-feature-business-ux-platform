@@ -1,0 +1,29 @@
+$kind: http-request
+name: Login (Admin)
+url: "{{baseUrl}}/api/v1/auth/login"
+method: POST
+body:
+  type: json
+  content: |-
+    {
+      "email": "{{ownerEmail}}",
+      "password": "{{ownerPassword}}"
+    }
+scripts:
+  - type: afterResponse
+    code: >-
+      pm.test('200/401 response', () => pm.expect([200,
+      401]).to.include(pm.response.code));
+
+      let j = {}; try { j = pm.response.json(); } catch (e) {}
+
+      if (j.access_token)  {
+      pm.collectionVariables.set('accessToken',  j.access_token); }
+
+      if (j.refresh_token) { pm.collectionVariables.set('refreshToken',
+      j.refresh_token); }
+
+      pm.collectionVariables.set('currentUserEmail',
+      pm.collectionVariables.get('adminEmail') || '');
+    language: text/javascript
+order: 2000

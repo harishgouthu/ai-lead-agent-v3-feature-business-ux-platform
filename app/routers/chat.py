@@ -161,79 +161,6 @@ async def create_public_chat_token(
         expires_in_seconds=settings.chat_token_expire_minutes * 60,
     )
 
-#
-# @router.post("/{client_id}", response_model=ChatResponse)
-# async def chat(
-#     client_id: str,
-#     payload: ChatRequest,
-#     response: Response,
-#     db: AsyncSession = Depends(get_db),
-#     client: Client = Depends(validate_client_api_key),
-#     x_chat_token: str | None = Header(default=None),
-# ) -> ChatResponse:
-#
-#     # ---------------- Rate Limit (First Layer Defense) ----------------
-#
-#     if await _is_rate_limited(client_id):
-#         response.headers["Retry-After"] = str(_RATE_WINDOW_SECONDS)
-#         raise HTTPException(
-#             status_code=429,
-#             detail="Rate limit exceeded. Please slow down."
-#         )
-#
-#     # ---------------- Tenant Validation ----------------
-#
-#     if client.id != client_id:
-#         raise HTTPException(
-#             status_code=403,
-#             detail="API key does not match the requested tenant."
-#         )
-#
-#     if not client.is_active:
-#         raise HTTPException(
-#             status_code=403,
-#             detail="Tenant is inactive."
-#         )
-#
-#     # ---------------- Optional Chat Token Session Guard ----------------
-#
-#     if x_chat_token:
-#         try:
-#             chat_payload = decode_token(x_chat_token)
-#         except ValueError:
-#             raise HTTPException(
-#                 status_code=401,
-#                 detail="Invalid or expired chat token."
-#             )
-#
-#         token_session = chat_payload.get("sid")
-#
-#         if token_session and token_session != payload.session_external_id:
-#             raise HTTPException(
-#                 status_code=403,
-#                 detail="Chat token does not match the session."
-#             )
-#
-#     # ---------------- Pipeline Execution ----------------
-#
-#     try:
-#
-#         result = await process_chat_message(
-#             db,
-#             client=client,
-#             client_id=client_id,
-#             message=payload.message,
-#             session_external_id=payload.session_external_id,
-#             channel=payload.channel,
-#         )
-#
-#         await db.commit()
-#
-#         return result
-#
-#     except Exception:
-#         await db.rollback()
-#         raise
 
 
 @router.post("/{client_id}", response_model=ChatResponse)
@@ -262,9 +189,13 @@ async def chat(
     session_key = f"chat_lock:{client_id}:{payload.session_external_id}"
 
     # ---------------- Distributed Lock ----------------
-    lock_acquired = await acquire_distributed_lock(session_key, ttl=30)
+    try:
+        lock_acquired = await acquire_distributed_lock(session_key, ttl=30)
+    except Exception:
+        raise HTTPException(503, "Chat service temporarily unavailable.")
+
     if not lock_acquired:
-        raise HTTPException(429, "System busy, try again shortly.")
+        raise HTTPException(429, "Another message is already processing.")
 
     try:
         # ---------------- Rate Limiting ----------------

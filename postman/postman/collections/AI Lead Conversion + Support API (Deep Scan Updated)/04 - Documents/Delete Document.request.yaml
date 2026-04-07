@@ -1,0 +1,8 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/documents/{{documentId}}?client_id={{clientId}}"
+method: DELETE
+headers:
+  Authorization: Bearer {{accessToken}}
+queryParams:
+  client_id: "{{clientId}}"
+order: 4000

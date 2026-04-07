@@ -1,0 +1,23 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/webhooks/whatsapp"
+method: POST
+body:
+  type: json
+  content: >-
+    {
+      "object": "whatsapp_business_account",
+      "entry": [
+        {
+          "changes": [
+            {
+              "field": "messages",
+              "value": {
+                "contacts": [{ "wa_id": "15550001111" }],
+                "messages": [{ "from": "15550001111", "text": { "body": "Hello" } }]
+              }
+            }
+          ]
+        }
+      ]
+    }
+order: 2000

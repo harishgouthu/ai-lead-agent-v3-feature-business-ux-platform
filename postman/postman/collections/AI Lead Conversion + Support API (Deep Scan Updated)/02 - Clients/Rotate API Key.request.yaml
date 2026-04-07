@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/clients/{{clientId}}/rotate-key"
+method: POST
+headers:
+  Authorization: Bearer {{accessToken}}
+order: 5000

@@ -1,0 +1,17 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/auth/me"
+method: GET
+headers:
+  Authorization: Bearer {{accessToken}}
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('status is 200', () => pm.response.to.have.status(200));
+      let j = {}; try { j = pm.response.json(); } catch (e) {}
+      if (j.user && j.user.id)        { pm.collectionVariables.set('userId',              String(j.user.id)); pm.collectionVariables.set('currentUserId', String(j.user.id)); }
+      if (j.user && j.user.email)     { pm.collectionVariables.set('currentUserEmail',    j.user.email); }
+      if (j.user && j.user.role)      { pm.collectionVariables.set('currentUserRole',     j.user.role); }
+      if (j.user && j.user.client_id) { pm.collectionVariables.set('clientId',            String(j.user.client_id)); pm.collectionVariables.set('currentUserClientId', String(j.user.client_id)); }
+      if (j.client && j.client.slug)  { pm.collectionVariables.set('clientSlug',          j.client.slug); pm.collectionVariables.set('currentUserClientSlug', j.client.slug); }
+    language: text/javascript
+order: 4000

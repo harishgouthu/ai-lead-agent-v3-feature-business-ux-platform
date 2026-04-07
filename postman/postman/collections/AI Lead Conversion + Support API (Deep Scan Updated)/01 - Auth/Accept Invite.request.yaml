@@ -1,0 +1,12 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/auth/accept-invite?token={{inviteToken}}"
+method: POST
+queryParams:
+  token: "{{inviteToken}}"
+body:
+  type: json
+  content: |-
+    {
+      "password": "{{viewerPassword}}"
+    }
+order: 8000

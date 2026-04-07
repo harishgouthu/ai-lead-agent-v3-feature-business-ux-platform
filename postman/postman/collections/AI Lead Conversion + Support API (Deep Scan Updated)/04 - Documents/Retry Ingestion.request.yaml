@@ -1,0 +1,9 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/documents/{{documentId}}/ingest/retry?client_id={{clie\
+  ntId}}"
+method: POST
+headers:
+  Authorization: Bearer {{accessToken}}
+queryParams:
+  client_id: "{{clientId}}"
+order: 7000

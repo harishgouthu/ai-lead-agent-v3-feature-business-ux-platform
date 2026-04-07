@@ -1,0 +1,14 @@
+$kind: http-request
+name: Create Chat Token
+url: "{{baseUrl}}/api/v1/chat/{{clientId}}/token"
+method: POST
+headers:
+  Authorization: Bearer
+    eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIzIiwidHlwZSI6ImFjY2VzcyIsImlhdCI6MTc3NTU0NzExMywibmJmIjoxNzc1NTQ3MTEzLCJleHAiOjE3NzU3ODcxMTMsImp0aSI6Il9ZaWxwcldUbjJaUjRRSmtHdTNlWHcifQ.5eWuAAGXB6eSJnECTZwoC2IFttqLB-ixc9cOmLlEwWE
+body:
+  type: json
+  content: |-
+    {
+        "session_external_id": "{{sessionExternalId}}"
+    }
+order: 1000

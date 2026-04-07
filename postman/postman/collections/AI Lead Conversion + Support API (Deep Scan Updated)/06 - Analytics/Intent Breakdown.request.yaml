@@ -1,0 +1,11 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/analytics/{{clientId}}/intent-breakdown?days=7&skip=0&\
+  limit=50"
+method: GET
+headers:
+  Authorization: Bearer {{accessToken}}
+queryParams:
+  days: "7"
+  skip: "0"
+  limit: "50"
+order: 2000

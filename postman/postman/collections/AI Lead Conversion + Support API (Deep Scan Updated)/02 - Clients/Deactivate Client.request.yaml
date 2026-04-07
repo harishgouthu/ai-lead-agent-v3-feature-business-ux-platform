@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/clients/{{clientId}}/deactivate"
+method: PATCH
+headers:
+  Authorization: Bearer {{accessToken}}
+order: 6000

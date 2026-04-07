@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/chat/{{clientId}}"
+method: POST
+headers:
+  X-API-Key: "{{clientApiKey}}"
+  X-Chat-Token: "{{chatToken}}"
+body:
+  type: json
+  content: |-
+    {
+      "message": "Can I book an appointment this week?",
+      "session_external_id": "{{sessionExternalId}}"
+    }
+order: 3000

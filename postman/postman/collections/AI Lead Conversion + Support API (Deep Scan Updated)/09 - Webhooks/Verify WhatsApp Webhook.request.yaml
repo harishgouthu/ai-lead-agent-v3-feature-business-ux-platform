@@ -1,0 +1,9 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/webhooks/whatsapp?hub_mode=subscribe&hub_verify_token=\
+  {{whatsappVerifyToken}}&hub_challenge=test-challenge"
+method: GET
+queryParams:
+  hub_mode: subscribe
+  hub_verify_token: "{{whatsappVerifyToken}}"
+  hub_challenge: test-challenge
+order: 1000

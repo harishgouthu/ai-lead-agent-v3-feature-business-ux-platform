@@ -1,0 +1,13 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/clients/{{clientId}}"
+method: PATCH
+headers:
+  Authorization: Bearer {{accessToken}}
+body:
+  type: json
+  content: |-
+    {
+      "bot_tone": "friendly",
+      "fallback_message": "Our team will connect shortly."
+    }
+order: 4000

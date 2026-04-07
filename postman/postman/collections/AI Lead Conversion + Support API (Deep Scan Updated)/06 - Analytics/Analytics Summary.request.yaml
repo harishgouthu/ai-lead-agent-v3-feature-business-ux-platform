@@ -1,0 +1,8 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/analytics/{{clientId}}/summary?days=30"
+method: GET
+headers:
+  Authorization: Bearer {{accessToken}}
+queryParams:
+  days: "30"
+order: 3000

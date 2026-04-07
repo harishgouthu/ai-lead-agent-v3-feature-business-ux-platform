@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/notifications/{{deliveryId}}/retry"
+method: POST
+headers:
+  Authorization: Bearer {{accessToken}}
+order: 2000

@@ -5,3 +5,7 @@ workspace:
 localResources:
   collections:
     - ..\AI_Lead_Conversion_API.postman_collection.json
+
+cloudResources:
+  collections:
+    ..\postman\collections\AI Lead Conversion + Support API (Deep Scan Updated): 33ebb9eb-cb38-4111-a0c6-2a64c29efa74

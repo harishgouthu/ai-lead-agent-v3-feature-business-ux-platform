@@ -16,6 +16,10 @@ import asyncio
 import logging
 from functools import partial
 
+from sqlalchemy import select
+
+from app.db.models import DocumentChunk
+from app.db.session import AsyncSessionLocal
 from app.rag.embeddings import embed_texts
 from app.rag.vector_store import vector_store
 
@@ -87,7 +91,37 @@ async def retrieve_context(
         return []
 
     # ── Score filter ───────────────────────────────────────────────────────────
-    filtered = [chunk for chunk, score in results if score >= score_threshold]
+    scored_embedding_ids = [
+        (embedding_id, score)
+        for embedding_id, score in results
+        if score >= score_threshold
+    ]
+
+    ordered_embedding_ids = [embedding_id for embedding_id, _ in scored_embedding_ids]
+    if not ordered_embedding_ids:
+        filtered: list[str] = []
+    else:
+        async with AsyncSessionLocal() as db:
+            chunk_rows = (
+                await db.execute(
+                    select(DocumentChunk).where(
+                        DocumentChunk.client_id == client_id,
+                        DocumentChunk.deleted_at.is_(None),
+                        DocumentChunk.embedding_id.in_(ordered_embedding_ids),
+                    )
+                )
+            ).scalars().all()
+
+        content_by_embedding_id = {
+            str(row.embedding_id): row.content
+            for row in chunk_rows
+            if row.embedding_id and row.content
+        }
+        filtered = [
+            content_by_embedding_id[embedding_id]
+            for embedding_id in ordered_embedding_ids
+            if embedding_id in content_by_embedding_id
+        ]
 
     logger.info(
         "Retrieval complete: client_id=%s query_len=%d "

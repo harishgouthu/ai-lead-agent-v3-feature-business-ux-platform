@@ -301,9 +301,11 @@ async def run_ingestion_job(job_id: str, db: AsyncSession) -> IngestionJob:
         job.status = IngestionStatus.indexing
         await db.flush()
 
-        # FIX 1: pass chunk_texts (readable text) not embedding_ids (ID strings)
-        # vector_store.search() returns these texts directly to the LLM
-        await vector_store.add(job.client_id, all_vectors, chunk_texts)
+        embedding_ids = [str(chunk.embedding_id) for chunk in chunk_rows if chunk.embedding_id]
+        if len(embedding_ids) != len(chunk_rows):
+            raise ValueError("Missing embedding_id for one or more chunks before FAISS indexing.")
+
+        await vector_store.add(job.client_id, all_vectors, embedding_ids)
 
         # FIX 2: removed invalid cache assignments
         # vector_store._metadata_cache and _cache do not exist on VectorStoreManager

@@ -131,29 +131,17 @@ async def _embed_query(query: str) -> np.ndarray | None:
         logger.exception("Query embedding failed: %s", exc)
         return None
 
-
 async def retrieve_with_trace(
     db: AsyncSession,
     request: RetrievalRequest,
 ) -> RetrievalResult:
-    """
-    Clean retrieval pipeline matching current VectorStoreManager design.
 
-    Pipeline:
-        1. Load candidate chunk embedding IDs from DB (tenant + intent scoped)
-        2. Embed query and rank candidates via FAISS similarity search
-        3. Fetch real DocumentChunk rows by embedding_id
-        4. Persist RetrievalTrace
-
-    Never raises — returns empty result on failure.
-    """
     started = perf_counter()
-
     intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
     used_fallback = False
 
     try:
-        # ── Phase 1: DB candidates (tenant + intent filters) ────────────────
+        # ── Phase 1: DB candidates ─────────────────────────────
         candidates = await _get_candidates(
             db,
             client_id=request.client_id,
@@ -170,10 +158,10 @@ async def retrieve_with_trace(
                 content_types=None,
             )
 
-        candidate_embedding_ids = [embedding_id for embedding_id, _ in candidates]
+        candidate_embedding_ids = [eid for eid, _ in candidates]
 
         if not candidate_embedding_ids:
-            retrieval_ms = max(int((perf_counter() - started) * 1000), 0)
+            retrieval_ms = int((perf_counter() - started) * 1000)
             trace = RetrievalTrace(
                 session_id=request.session_id,
                 message_id=request.message_id,
@@ -193,32 +181,34 @@ async def retrieve_with_trace(
             )
             db.add(trace)
             await db.flush()
-            return RetrievalResult([], [], int(trace.id) if trace.id else 0, retrieval_ms)
+            return RetrievalResult([], [], int(trace.id or 0), retrieval_ms)
 
-        # ── Phase 2: Embed query + FAISS search ──────────────────────────────
-        query_vector = await _embed_query(request.query)
+        # ── Phase 2: Embed query ────────────────────────────────
+        query_vector = await asyncio.wait_for(
+            _embed_query(request.query),
+            timeout=5
+        )
+
         if query_vector is None:
             return RetrievalResult([], [], 0, 0)
 
+        # ✅ FIXED: Scoped FAISS search
         search_results = await vector_store.search(
             client_id=request.client_id,
             query_vector=query_vector,
-            top_k=max(request.top_k * _CANDIDATE_MULTIPLIER, request.top_k),
+            top_k=request.top_k,
+            allowed_ids=candidate_embedding_ids,   # 🔥 IMPORTANT FIX
         )
 
-        candidate_set = set(candidate_embedding_ids)
-        ranked_embedding_scores: list[tuple[str, float]] = []
-        seen_embedding_ids: set[str] = set()
+        # No need heavy filtering anymore
+        ranked_embedding_scores = [
+            (eid, float(score)) for eid, score in search_results
+        ]
 
-        for embedding_id, score in search_results:
-            if embedding_id not in candidate_set or embedding_id in seen_embedding_ids:
-                continue
-            ranked_embedding_scores.append((embedding_id, float(score)))
-            seen_embedding_ids.add(embedding_id)
-            if len(ranked_embedding_scores) >= request.top_k:
-                break
+        embedding_ids_in_order = [eid for eid, _ in ranked_embedding_scores]
 
-        embedding_ids_in_order = [embedding_id for embedding_id, _ in ranked_embedding_scores]
+        # ── Phase 3: Fetch chunks ───────────────────────────────
+        chunk_rows = []
         if embedding_ids_in_order:
             chunk_rows = (
                 await db.execute(
@@ -229,38 +219,26 @@ async def retrieve_with_trace(
                     )
                 )
             ).scalars().all()
-        else:
-            chunk_rows = []
 
-        row_by_embedding_id: dict[str, DocumentChunk] = {
+        row_map = {
             str(row.embedding_id): row
             for row in chunk_rows
             if row.embedding_id
         }
 
-        chunks: list[DocumentChunkResponse] = []
-        scores: list[float] = []
-        for embedding_id, score in ranked_embedding_scores:
-            row = row_by_embedding_id.get(embedding_id)
-            if row is None:
+        chunks = []
+        scores = []
+
+        for eid, score in ranked_embedding_scores:
+            row = row_map.get(eid)
+            if not row:
                 continue
             chunks.append(DocumentChunkResponse.model_validate(row))
             scores.append(score)
 
-        logger.debug(
-            "RAG retrieved_chunks=%d client_id=%s intent=%s",
-            len(chunks),
-            request.client_id,
-            request.intent,
-        )
-        if chunks:
-            logger.debug(
-                "RAG first_chunk_preview=%s",
-                chunks[0].content[:120].replace("\n", " "),
-            )
+        retrieval_ms = int((perf_counter() - started) * 1000)
 
-        retrieval_ms = max(int((perf_counter() - started) * 1000), 0)
-
+        # ── Phase 4: Trace ─────────────────────────────────────
         trace = RetrievalTrace(
             session_id=request.session_id,
             message_id=request.message_id,
@@ -273,7 +251,7 @@ async def retrieve_with_trace(
                 "used_fallback_unfiltered": used_fallback,
                 "candidate_count": len(candidate_embedding_ids),
             },
-            chunk_ids=[int(chunk.id) for chunk in chunks],
+            chunk_ids=[int(c.id) for c in chunks],
             scores=scores,
             top_k=request.top_k,
             retrieval_ms=retrieval_ms,
@@ -285,7 +263,7 @@ async def retrieve_with_trace(
         return RetrievalResult(
             chunks=chunks,
             scores=scores,
-            trace_id=int(trace.id) if trace.id else 0,
+            trace_id=int(trace.id or 0),
             retrieval_ms=retrieval_ms,
         )
 

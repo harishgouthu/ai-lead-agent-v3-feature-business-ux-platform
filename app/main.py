@@ -130,7 +130,8 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_allowed_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Chat-Token", "X-Request-ID"],
+        # allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Chat-Token", "X-Request-ID"],
+        allow_headers=["*"],
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
 
@@ -153,6 +154,8 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def dynamic_client_cors(request: Request, call_next):
+        if request.method == "OPTIONS":
+            return await call_next(request)
         response = await call_next(request)
         origin = request.headers.get("origin")
         if not origin:

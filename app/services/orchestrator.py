@@ -91,28 +91,53 @@ def _normalize_intent(raw_intent: str) -> str:
     return _INTENT_MAP.get(raw_intent.upper(), "general")
 
 
-# ── Prompt builder ─────────────────────────────────────────────────────────────
+def _build_prompt(client, message, history, retrieved_chunks):
 
-def _build_prompt(
-    client: Client,
-    message: str,
-    history: list[ChatMessage],
-    retrieved_chunks: list[str],
-) -> str:
     history_lines = [f"{m.role.value}: {m.content}" for m in history]
-    chunks_text = "\n---\n".join(retrieved_chunks) if retrieved_chunks else "No relevant knowledge found."
-    return (
-        f"System Prompt:\n{client.system_prompt}\n\n"
-        f"Bot Tone: {client.bot_tone}\n"
-        f"Language: {client.language}\n\n"
-        f"Conversation History (last 10 messages):\n"
-        + "\n".join(history_lines)
-        + f"\n\nRetrieved Knowledge:\n{chunks_text}\n\n"
-        f"User: {message}\n"
-        f"Assistant:"
-    )
 
+    chunks_text = "\n\n".join([
+        f"[SOURCE {i+1}]\nCONTENT:\n{chunk}"
+        for i, chunk in enumerate(retrieved_chunks)
+    ]) if retrieved_chunks else "NO_CONTEXT"
 
+    return f"""
+            You are a helpful assistant for: {client.name}
+            
+            ========================
+            📚 CONTEXT (USE THIS FIRST)
+            ========================
+            {chunks_text}
+            
+            ========================
+            📌 INSTRUCTIONS
+            ========================
+            - Use the provided CONTEXT to answer the question.
+            - If relevant information exists, answer clearly using it.
+            - If partial information is available, answer as much as possible.
+            - Keep answers accurate and concise.
+            
+            ========================
+            ⚠️ IMPORTANT
+            ========================
+            - Do NOT invent information.
+            - Do NOT use unrelated knowledge.
+            - Stay grounded in the CONTEXT.
+            
+            ========================
+            ❌ IF NO INFORMATION FOUND
+            ========================
+            Only if the CONTEXT has NO relevant information, reply:
+            "I don’t have that information. Please contact our team."
+            
+            ========================
+            💬 USER QUESTION
+            ========================
+            {message}
+            
+            ========================
+            🧠 ANSWER
+            ========================
+            """
 
 # ── Lead field helpers ─────────────────────────────────────────────────────────
 

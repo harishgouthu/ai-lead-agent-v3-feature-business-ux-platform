@@ -213,10 +213,11 @@ class VectorStoreManager:
     # ------------------------------------------------------------------
 
     async def search(
-        self,
-        client_id: str,
-        query_vector,
-        top_k: int = 5,
+            self,
+            client_id: str,
+            query_vector,
+            top_k: int = 5,
+            allowed_ids: list[str] | None = None,  # 🔥 NEW
     ):
 
         prepared = self._to_float32(query_vector)
@@ -226,29 +227,45 @@ class VectorStoreManager:
         if index.ntotal == 0:
             return []
 
-        k = min(top_k, index.ntotal)
+        # 🔥 IMPORTANT: increase internal search size if filtering
+        internal_k = top_k
+        if allowed_ids:
+            internal_k = min(index.ntotal, max(top_k * 5, top_k))
 
         loop = asyncio.get_running_loop()
 
         scores, ids = await loop.run_in_executor(
             None,
-            partial(index.search, prepared, k),
+            partial(index.search, prepared, internal_k),
         )
 
         meta = self._metadata_cache.get(client_id, {})
 
         results = []
+        seen = set()
 
         for score, idx in zip(scores[0], ids[0]):
             if idx == -1:
                 continue
 
             embedding_id = meta.get(int(idx))
-            if embedding_id:
-                results.append((embedding_id, float(score)))
+            if not embedding_id:
+                continue
+
+            # 🔥 CORE FIX: filter here
+            if allowed_ids and embedding_id not in allowed_ids:
+                continue
+
+            if embedding_id in seen:
+                continue
+
+            results.append((embedding_id, float(score)))
+            seen.add(embedding_id)
+
+            if len(results) >= top_k:
+                break
 
         return results
-
     # ------------------------------------------------------------------
     # Reset Client Store
     # ------------------------------------------------------------------

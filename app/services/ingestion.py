@@ -56,8 +56,8 @@ logger = logging.getLogger(__name__)
 # ── Constants ──────────────────────────────────────────────────────────────────
 
 _EMBED_BATCH_SIZE = 32          # Max chunks per embedding API call (OOM guard)
-_CHUNK_SIZE = 512               # Tokens per chunk
-_CHUNK_OVERLAP = 100            # Token overlap between consecutive chunks
+_CHUNK_SIZE = 200              # Tokens per chunk
+_CHUNK_OVERLAP = 50            # Token overlap between consecutive chunks
 _MAX_DOC_LENGTH = 200_000       # Characters — guard against huge files
 _WORKER_ID = socket.gethostname()  # Use hostname as worker identifier
 
@@ -65,46 +65,62 @@ _WORKER_ID = socket.gethostname()  # Use hostname as worker identifier
 # Maps ContentTypeEnum → keywords to look for in chunk text (case-insensitive).
 # First match wins. Falls back to 'general' if no keywords match.
 # Extend this dict as your knowledge base grows.
-
 _CONTENT_TYPE_KEYWORDS: dict[ContentTypeEnum, list[str]] = {
+    # 🔥 NEW — must be FIRST (priority matters)
+    ContentTypeEnum.about: [
+        "about", "about us", "company", "who we are", "our company",
+        "we are", "founded", "mission", "vision", "overview",
+    ],
+
     ContentTypeEnum.pricing: [
         "price", "pricing", "cost", "fee", "rate", "plan", "subscription",
         "per month", "per year", "annually", "discount", "offer", "package",
+        "charges", "brokerage", "valuation", "payment",
     ],
+
     ContentTypeEnum.faq: [
         "faq", "frequently asked", "question", "how do i", "how to",
         "what is", "can i", "do you", "is it possible",
+        "how long", "do you offer", "can you help",
     ],
+
     ContentTypeEnum.policy: [
         "policy", "terms", "conditions", "refund", "cancellation", "privacy",
         "gdpr", "compliance", "agreement", "legal", "liability",
+        "terms of service",
     ],
+
     ContentTypeEnum.product_detail: [
         "feature", "specification", "product", "service", "integration",
         "api", "dashboard", "module", "capability", "functionality",
+        "services", "we offer", "solutions", "process", "steps",
     ],
+
     ContentTypeEnum.contact: [
         "contact", "support", "email", "phone", "address", "reach us",
         "get in touch", "helpdesk", "ticket", "live chat",
+        "call us", "contact us", "sales enquiries",
     ],
 }
 
-
 def _classify_content_type(text: str) -> ContentTypeEnum:
     """
-    Classify a chunk's content type using keyword heuristics.
-    Case-insensitive, first-match-wins across priority-ordered enum values.
-    Falls back to ContentTypeEnum.general if no keywords match.
-
-    This drives metadata-filtered retrieval — without correct classification,
-    intent-filtered RAG queries (pricing, faq, policy) return no results.
+    Improved classification using keyword scoring instead of first-match.
+    This prevents wrong classification when chunks contain mixed topics.
     """
     lower = text.lower()
-    for content_type, keywords in _CONTENT_TYPE_KEYWORDS.items():
-        if any(kw in lower for kw in keywords):
-            return content_type
-    return ContentTypeEnum.general
 
+    scores = {}
+
+    for content_type, keywords in _CONTENT_TYPE_KEYWORDS.items():
+        scores[content_type] = sum(kw in lower for kw in keywords)
+
+    best_type = max(scores, key=scores.get)
+
+    if scores[best_type] == 0:
+        return ContentTypeEnum.general
+
+    return best_type
 
 # ── Document parsing + chunking ────────────────────────────────────────────────
 

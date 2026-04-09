@@ -173,12 +173,12 @@ class VectorStoreManager:
     # Add Vector
     # ------------------------------------------------------------------
 
-    async def add(self, client_id: str, vectors, chunks: list[str]):
+    async def add(self, client_id: str, vectors, embedding_ids: list[str]):
 
         prepared = self._to_float32(vectors)
 
-        if len(prepared) != len(chunks):
-            raise ValueError("vector/chunk length mismatch")
+        if len(prepared) != len(embedding_ids):
+            raise ValueError("vector/embedding_id length mismatch")
 
         async with self._lock(client_id):
 
@@ -196,8 +196,8 @@ class VectorStoreManager:
 
             meta = self._metadata_cache.get(client_id, {})
 
-            for i, chunk in zip(ids.tolist(), chunks):
-                meta[int(i)] = chunk
+            for i, embedding_id in zip(ids.tolist(), embedding_ids):
+                meta[int(i)] = embedding_id
 
             self._metadata_cache[client_id] = meta
 
@@ -243,9 +243,9 @@ class VectorStoreManager:
             if idx == -1:
                 continue
 
-            chunk = meta.get(int(idx))
-            if chunk:
-                results.append((chunk, float(score)))
+            embedding_id = meta.get(int(idx))
+            if embedding_id:
+                results.append((embedding_id, float(score)))
 
         return results
 

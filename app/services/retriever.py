@@ -41,12 +41,44 @@ logger = logging.getLogger(__name__)
 # Empty list = no filter (search all content types).
 
 INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
-    "pricing":         [ContentTypeEnum.pricing],
-    "product_inquiry": [ContentTypeEnum.product_detail, ContentTypeEnum.faq],
-    "support":         [ContentTypeEnum.faq, ContentTypeEnum.policy],
-    "contact":         [ContentTypeEnum.contact],
-    "lead_capture":    [],  # No retrieval during lead collection (handled by orchestrator)
-    "general":         [],  # Search all types
+
+    # 💰 Pricing queries
+    "pricing": [
+        ContentTypeEnum.pricing
+    ],
+
+    # 🛍 Product / service inquiries
+    "product_inquiry": [
+        ContentTypeEnum.product_detail,
+        ContentTypeEnum.use_cases
+    ],
+
+    # 🛠 Support / issues
+    "support": [
+        ContentTypeEnum.faq,
+        ContentTypeEnum.troubleshooting,
+        ContentTypeEnum.policy
+    ],
+
+    # 📞 Contact / reach out
+    "contact": [
+        ContentTypeEnum.contact
+    ],
+
+    # 🚀 Onboarding / how to start
+    "onboarding": [
+        ContentTypeEnum.onboarding
+    ],
+
+    # 🧲 Lead capture (no retrieval needed)
+    "lead_capture": [],
+
+    # 🔥 GENERAL (MOST IMPORTANT)
+    "general": [
+        ContentTypeEnum.about,
+        ContentTypeEnum.product_detail,
+        ContentTypeEnum.use_cases
+    ],
 }
 
 # Candidate pool multiplier — fetch top_k * _CANDIDATE_MULTIPLIER from DB

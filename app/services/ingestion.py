@@ -65,41 +65,70 @@ _WORKER_ID = socket.gethostname()  # Use hostname as worker identifier
 # Maps ContentTypeEnum → keywords to look for in chunk text (case-insensitive).
 # First match wins. Falls back to 'general' if no keywords match.
 # Extend this dict as your knowledge base grows.
+
 _CONTENT_TYPE_KEYWORDS: dict[ContentTypeEnum, list[str]] = {
-    # 🔥 NEW — must be FIRST (priority matters)
+
+    # 🔥 COMPANY INFO (HIGH PRIORITY)
     ContentTypeEnum.about: [
-        "about", "about us", "company", "who we are", "our company",
-        "we are", "founded", "mission", "vision", "overview",
+        "about", "about us", "company", "who we are",
+        "our company", "we are", "founded", "mission", "vision", "overview"
     ],
 
-    ContentTypeEnum.pricing: [
-        "price", "pricing", "cost", "fee", "rate", "plan", "subscription",
-        "per month", "per year", "annually", "discount", "offer", "package",
-        "charges", "brokerage", "valuation", "payment",
-    ],
-
-    ContentTypeEnum.faq: [
-        "faq", "frequently asked", "question", "how do i", "how to",
-        "what is", "can i", "do you", "is it possible",
-        "how long", "do you offer", "can you help",
-    ],
-
-    ContentTypeEnum.policy: [
-        "policy", "terms", "conditions", "refund", "cancellation", "privacy",
-        "gdpr", "compliance", "agreement", "legal", "liability",
-        "terms of service",
-    ],
-
+    # 🔥 SERVICES / PRODUCTS
     ContentTypeEnum.product_detail: [
-        "feature", "specification", "product", "service", "integration",
-        "api", "dashboard", "module", "capability", "functionality",
-        "services", "we offer", "solutions", "process", "steps",
+        "service", "services", "product", "products",
+        "what we offer", "solutions", "features",
+        "capabilities", "offerings", "platform", "tools"
     ],
 
+    # 💰 PRICING
+    ContentTypeEnum.pricing: [
+        "price", "pricing", "cost", "fee", "charges",
+        "rate", "plan", "subscription", "payment",
+        "brokerage", "valuation", "package"
+    ],
+
+    # ❓ FAQ
+    ContentTypeEnum.faq: [
+        "faq", "frequently asked", "question",
+        "how do i", "how to", "what is",
+        "can i", "do you", "is it possible",
+        "how long", "can you help"
+    ],
+
+    # ⚖️ POLICY / LEGAL
+    ContentTypeEnum.policy: [
+        "policy", "terms", "conditions", "refund",
+        "cancellation", "privacy", "legal",
+        "agreement", "liability", "compliance"
+    ],
+
+    # 📞 CONTACT
     ContentTypeEnum.contact: [
-        "contact", "support", "email", "phone", "address", "reach us",
-        "get in touch", "helpdesk", "ticket", "live chat",
-        "call us", "contact us", "sales enquiries",
+        "contact", "email", "phone", "address",
+        "reach us", "get in touch", "support",
+        "helpdesk", "call us", "sales enquiries"
+    ],
+
+    # 🚀 ONBOARDING (VERY IMPORTANT FOR LEADS)
+    ContentTypeEnum.onboarding: [
+        "how to start", "getting started", "steps",
+        "process", "how it works", "procedure",
+        "begin", "initial steps", "first step"
+    ],
+
+    # 🛠 TROUBLESHOOTING
+    ContentTypeEnum.troubleshooting: [
+        "issue", "problem", "error", "not working",
+        "fix", "troubleshoot", "bug",
+        "resolve", "solution", "failure"
+    ],
+
+    # 📊 USE CASES (SALES BOOSTER)
+    ContentTypeEnum.use_cases: [
+        "use case", "example", "scenario",
+        "how it helps", "application",
+        "case study", "real example"
     ],
 }
 

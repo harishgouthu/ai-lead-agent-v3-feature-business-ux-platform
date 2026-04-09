@@ -87,14 +87,19 @@ class IngestionStatus(str, enum.Enum):
 
 
 class ContentTypeEnum(str, enum.Enum):
-    """Semantic category of a document chunk — drives metadata-filtered retrieval."""
-    pricing        = "pricing"
-    faq            = "faq"
-    policy         = "policy"
-    product_detail = "product_detail"
-    contact        = "contact"
-    general        = "general"
+    about = "about"                    # Who you are
+    product_detail = "product_detail"  # Services / features
+    pricing = "pricing"                # Cost / plans
+    faq = "faq"                        # Common questions
+    policy = "policy"                  # Terms / refund / legal
+    contact = "contact"                # Phone / email / support
 
+    # 🔥 HIGH VALUE (add these)
+    onboarding = "onboarding"          # How to start / process
+    troubleshooting = "troubleshooting"# Support issues
+    use_cases = "use_cases"            # Real examples / scenarios
+
+    general = "general"
 
 class ChannelEnum(str, enum.Enum):
     web      = "web"

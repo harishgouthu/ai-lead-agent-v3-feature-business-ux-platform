@@ -19,6 +19,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Any
 
+
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -33,6 +34,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    CheckConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -254,6 +256,9 @@ class RefreshToken(Base):
 # KNOWLEDGE — Document, DocumentChunk, IngestionJob
 # ═════════════════════════════════════════════════════════════════════════════
 
+from sqlalchemy import Index, CheckConstraint
+
+
 class Document(Base):
     """
     A file uploaded by a client. The source-of-truth for the knowledge base.
@@ -261,44 +266,98 @@ class Document(Base):
     """
     __tablename__ = "documents"
 
-    id:        Mapped[int] = mapped_column(Integer, primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
     client_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
     )
 
-    filename:      Mapped[str]            = mapped_column(String(255), nullable=False)
-    file_type:     Mapped[str]            = mapped_column(String(20), nullable=False)
-    status:        Mapped[DocumentStatus] = mapped_column(
-        Enum(DocumentStatus), default=DocumentStatus.pending, nullable=False, index=True
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(20), nullable=False)
+
+    status: Mapped[DocumentStatus] = mapped_column(
+        Enum(DocumentStatus),
+        default=DocumentStatus.pending,
+        nullable=False,
+        index=True
     )
+
+    # ✅ NEW: versioning for re-ingestion (CRITICAL)
+    version: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        nullable=False,
+        index=True
+    )
+
     # Denormalised counter — canonical count lives in document_chunks.
-    chunk_count:   Mapped[int]            = mapped_column(Integer, default=0, nullable=False)
-    error_message: Mapped[str | None]     = mapped_column(Text, nullable=True)
+    chunk_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
 
-    uploaded_at:  Mapped[datetime]        = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
-    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    deleted_at:   Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None, index=True)
+    error_message: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
+        index=True
+    )
+
+    processed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+        index=True
+    )
 
     # ── relationships ─────────────────────────────────────────────────────────
-    client:         Mapped["Client"]             = relationship(back_populates="documents", passive_deletes=True)
-    chunks:         Mapped[list["DocumentChunk"]] = relationship(
-        back_populates="document", cascade="all, delete-orphan", passive_deletes=True
+    client: Mapped["Client"] = relationship(
+        back_populates="documents",
+        passive_deletes=True
     )
-    ingestion_jobs: Mapped[list["IngestionJob"]]  = relationship(
-        back_populates="document", cascade="all, delete-orphan", passive_deletes=True
+
+    chunks: Mapped[list["DocumentChunk"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+        passive_deletes=True
+    )
+
+    ingestion_jobs: Mapped[list["IngestionJob"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+        passive_deletes=True
     )
 
     __table_args__ = (
+
+        # 🔥 Active documents filter
         Index("ix_documents_client_active", "client_id", "deleted_at"),
-        Index("ix_documents_processing",    "status", "client_id"),
+
+        # 🔥 Processing queries
+        Index("ix_documents_processing", "status", "client_id"),
+
+        # ✅ NEW: safety for status (extra protection)
+        CheckConstraint(
+            "status IN ('pending','processing','ready','failed')",
+            name="ck_document_status_valid"
+        ),
     )
+
 class DocumentChunk(Base):
-    """
-    A single text chunk produced from a Document.
-    Stores rich metadata so the retriever can filter by content_type / intent
-    before hitting FAISS — moving from heuristic to metadata-driven retrieval.
-    embedding_id references the vector inside FAISS (or any external vector DB).
-    """
     __tablename__ = "document_chunks"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -317,19 +376,22 @@ class DocumentChunk(Base):
         index=True,
     )
 
-    # Position-based index
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
 
-    # ✅ Content-based deduplication key
     chunk_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-
     content: Mapped[str] = mapped_column(Text, nullable=False)
-
+    retry_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False,
+        index=True
+    )
     token_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
-    # Vector reference
     embedding_id: Mapped[str | None] = mapped_column(
-        String(128), nullable=True, index=True
+        String(128),
+        nullable=True,
+        index=True,
     )
 
     embedding_model: Mapped[str] = mapped_column(
@@ -338,13 +400,30 @@ class DocumentChunk(Base):
         nullable=False,
     )
 
-    # ── retrieval metadata ───────────────────────────────
-    section_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
-
-    language: Mapped[str] = mapped_column(
-        String(16), default="en", nullable=False
+    # ✅ KEEP STRING BUT SAFE
+    embedding_status: Mapped[str] = mapped_column(
+        String(16),
+        default="pending",
+        nullable=False,
+        index=True,
     )
+
+    index_version: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        nullable=False,
+        index=True,
+    )
+
+    embedding_created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    section_title: Mapped[str | None] = mapped_column(String(255))
+    page_number: Mapped[int | None] = mapped_column(Integer)
+
+    language: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
 
     content_type: Mapped[ContentTypeEnum] = mapped_column(
         Enum(ContentTypeEnum),
@@ -352,25 +431,42 @@ class DocumentChunk(Base):
         nullable=False,
     )
 
-    # ── lifecycle ───────────────────────────────────────
+    processing_error: Mapped[str | None] = mapped_column(Text)
+
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
     )
 
     deleted_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, default=None
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
     )
 
-    # ── relationships ───────────────────────────────────
     document: Mapped["Document"] = relationship(
         back_populates="chunks",
         passive_deletes=True,
     )
 
-    # ── indexes & constraints ───────────────────────────
     __table_args__ = (
 
-        # 🔥 Prevent duplicate chunks (only active rows)
+        # ✅ CRITICAL FIX: prevent duplicate chunk positions
+        UniqueConstraint(
+            "document_id",
+            "chunk_index",
+            "index_version",
+            name="uq_doc_chunk_position_version",
+        ),
+
+        # ✅ SAFE STATUS (no enum used)
+        CheckConstraint(
+            "embedding_status IN ('pending','indexed','failed')",
+            name="ck_embedding_status_valid"
+        ),
+
+        # existing indexes ↓
         Index(
             "uq_doc_chunk_hash_active",
             "document_id",
@@ -379,7 +475,6 @@ class DocumentChunk(Base):
             postgresql_where=(deleted_at.is_(None)),
         ),
 
-        # 🔥 CRITICAL: fast retriever query
         Index(
             "ix_chunks_retrieval",
             "client_id",
@@ -387,28 +482,22 @@ class DocumentChunk(Base):
             postgresql_where=(deleted_at.is_(None)),
         ),
 
-        # 🔍 Filter by content type
-        Index(
-            "ix_chunks_content_type",
-            "client_id",
-            "content_type",
-        ),
+        Index("ix_chunks_content_type", "client_id", "content_type"),
+        Index("ix_chunks_active", "client_id", "deleted_at"),
 
-        # 🔍 Active rows filter
-        Index(
-            "ix_chunks_active",
-            "client_id",
-            "deleted_at",
-        ),
-
-        # ⭐ OPTIONAL: better combined filtering (very useful)
         Index(
             "ix_chunks_type_active",
             "client_id",
             "content_type",
             "deleted_at",
         ),
+
+        Index("ix_chunks_embedding_status", "client_id", "embedding_status"),
+        Index("ix_chunks_version", "client_id", "index_version"),
     )
+
+
+from sqlalchemy import CheckConstraint, Index
 
 
 class IngestionJob(Base):
@@ -419,34 +508,122 @@ class IngestionJob(Base):
     """
     __tablename__ = "ingestion_jobs"
 
-    id:          Mapped[str]            = mapped_column(String(36), primary_key=True, default=new_uuid)
-    document_id: Mapped[int]            = mapped_column(
-        Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=new_uuid
     )
+
+    document_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
     client_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
-    status:           Mapped[IngestionStatus] = mapped_column(
-        Enum(IngestionStatus), default=IngestionStatus.queued, nullable=False
+    status: Mapped[IngestionStatus] = mapped_column(
+        Enum(IngestionStatus),
+        default=IngestionStatus.queued,
+        nullable=False,
+        index=True,  # ✅ added for faster filtering
     )
-    total_chunks:     Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    processed_chunks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
-    attempt:      Mapped[int]        = mapped_column(Integer, default=0, nullable=False)
-    max_attempts: Mapped[int]        = mapped_column(Integer, default=3, nullable=False)
-    last_error:   Mapped[str | None] = mapped_column(Text, nullable=True)
+    total_chunks: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
 
-    queued_at:   Mapped[datetime]        = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    started_at:  Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    worker_id:   Mapped[str | None]      = mapped_column(String(128), nullable=True)
+    processed_chunks: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    # ✅ Retry tracking
+    attempt: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    max_attempts: Mapped[int] = mapped_column(
+        Integer,
+        default=3,
+        nullable=False
+    )
+
+    last_error: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    # ✅ NEW: retry scheduling (important for worker systems)
+    next_retry_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
+
+    # ✅ NEW: priority queue support
+    priority: Mapped[int] = mapped_column(
+        Integer,
+        default=5,
+        nullable=False,
+        index=True,
+    )
+
+    queued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False
+    )
+
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    worker_id: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        index=True,  # ✅ helps debugging worker issues
+    )
 
     # ── relationships ─────────────────────────────────────────────────────────
-    document: Mapped["Document"] = relationship(back_populates="ingestion_jobs", passive_deletes=True)
+    document: Mapped["Document"] = relationship(
+        back_populates="ingestion_jobs",
+        passive_deletes=True
+    )
 
     __table_args__ = (
-        Index("ix_ingestion_status", "status", "client_id"),
+
+        # ✅ CRITICAL: prevent invalid progress state
+        CheckConstraint(
+            "processed_chunks <= total_chunks",
+            name="ck_processed_le_total"
+        ),
+
+        # ✅ Fast worker pickup queries
+        Index("ix_ingestion_status_client", "status", "client_id"),
+
+        # ✅ Retry scheduler optimization
+        Index("ix_ingestion_retry", "status", "next_retry_at"),
+
+        # ✅ Priority queue optimization
+        Index("ix_ingestion_priority", "priority", "queued_at"),
     )
 
 
@@ -503,10 +680,16 @@ class ChatSession(Base):
     )
 
 
+from sqlalchemy import Index, CheckConstraint
+
+
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True
+    )
 
     session_id: Mapped[str] = mapped_column(
         String(36),
@@ -517,7 +700,8 @@ class ChatMessage(Base):
 
     role: Mapped[MessageRole] = mapped_column(
         Enum(MessageRole),
-        nullable=False
+        nullable=False,
+        index=True,  # ✅ NEW: faster filtering (user/assistant/system)
     )
 
     content: Mapped[str] = mapped_column(
@@ -535,28 +719,52 @@ class ChatMessage(Base):
         DateTime(timezone=True),
         default=utcnow,
         nullable=False,
+        index=True,  # ✅ helps ordering + range queries
     )
 
     # ── relationships ─────────────────────────────────────────────────────────
     session: Mapped["ChatSession"] = relationship(
-        back_populates="messages"
+        back_populates="messages",
+        passive_deletes=True,  # ✅ safer cascade handling
     )
 
     retrieval_traces: Mapped[list["RetrievalTrace"]] = relationship(
-        back_populates="message"
+        back_populates="message",
+        passive_deletes=True,  # ✅ prevents orphan issues
     )
 
     intent_decision_logs: Mapped[list["IntentDecisionLog"]] = relationship(
-        back_populates="message"
+        back_populates="message",
+        passive_deletes=True,
     )
 
-    # ── indexes ───────────────────────────────────────────────────────────────
+    # ── indexes & constraints ─────────────────────────────────────────────────
     __table_args__ = (
+
         # 🔥 CRITICAL: fast chat history retrieval (ordered)
         Index(
             "ix_chat_messages_session_time",
             "session_id",
             "created_at"
+        ),
+
+        # ✅ NEW: role-based queries optimization
+        Index(
+            "ix_chat_messages_role",
+            "role"
+        ),
+
+        # ✅ NEW: combined query optimization (very useful)
+        Index(
+            "ix_chat_messages_session_role",
+            "session_id",
+            "role"
+        ),
+
+        # ✅ NEW: basic safety (tokens should not be negative)
+        CheckConstraint(
+            "tokens_used >= 0",
+            name="ck_tokens_non_negative"
         ),
     )
 
@@ -813,6 +1021,9 @@ class Analytics(Base):
     )
 
 
+from sqlalchemy import Index, ForeignKey
+
+
 class FailedJob(Base):
     __tablename__ = "failed_jobs"
 
@@ -821,22 +1032,38 @@ class FailedJob(Base):
         primary_key=True
     )
 
+    # ✅ FIX: link to ingestion job (VERY IMPORTANT)
     job_id: Mapped[str] = mapped_column(
         String(36),
+        ForeignKey("ingestion_jobs.id", ondelete="CASCADE"),
+        nullable=False,
         index=True,
-        nullable=False
     )
 
     client_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("clients.id", ondelete="CASCADE"),
-        index=True,
-        nullable=False
+        nullable=False,
+        index=True
     )
 
     error: Mapped[str] = mapped_column(
         Text,
         nullable=False
+    )
+
+    # ✅ NEW: retry tracking
+    retry_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    # ✅ NEW: retry scheduling
+    next_retry_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
     )
 
     created_at: Mapped[datetime] = mapped_column(
@@ -845,11 +1072,10 @@ class FailedJob(Base):
         nullable=False
     )
 
-    # ── indexes ─────────────────────────────────────────
     __table_args__ = (
-        # 🔥 Fast lookup for debugging failed jobs
         Index("ix_failed_jobs_client_time", "client_id", "created_at"),
-
-        # 🔥 Fast lookup by job_id (optional but useful)
         Index("ix_failed_jobs_job_id", "job_id"),
+
+        # ✅ NEW: retry worker query optimization
+        Index("ix_failed_jobs_retry", "next_retry_at"),
     )

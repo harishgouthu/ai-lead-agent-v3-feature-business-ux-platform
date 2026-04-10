@@ -33,23 +33,21 @@ from app.db.models import ContentTypeEnum, DocumentChunk, RetrievalTrace
 from app.rag.embeddings import embed_texts
 from app.rag.vector_store import vector_store
 from app.schemas.document import DocumentChunkResponse
-from sentence_transformers import CrossEncoder
-import concurrent.futures
+import json
+
 from sqlalchemy import or_
 from app.core.redis_pool import get_redis_pool
-import pickle
-PROCESS_POOL = concurrent.futures.ProcessPoolExecutor(max_workers=4)
+from concurrent.futures import ThreadPoolExecutor
+EXECUTOR = ThreadPoolExecutor(max_workers=4)
 from functools import lru_cache
 import hashlib
-import atexit
-atexit.register(lambda: PROCESS_POOL.shutdown(wait=False))
 # 🔥 Optional: lightweight in-memory cache (per process)
 _EMBED_CACHE_SIZE = 1024
 
 
 
 # Load once (global)
-reranker_model = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+
 
 logger = logging.getLogger(__name__)
 
@@ -271,7 +269,7 @@ async def _embed_query(query: str) -> np.ndarray | None:
         # 🔥 Run cached embedding inside process pool
         vectors = await asyncio.wait_for(
             loop.run_in_executor(
-                PROCESS_POOL,
+                EXECUTOR,
                 _cached_embed,
                 query_hash,
                 normalized_query,
@@ -398,43 +396,53 @@ async def keyword_search(
     return ranked[:limit]
 
 
-
-async def rerank(query: str, chunks):
-    """
-    🔥 Elite++ Async Reranker
-
-    Fixes:
-    - Non-blocking (runs in thread pool)
-    - Safe execution
-    - Handles empty input
-    - Stable sorting
-    """
-
+async def rerank(query: str, chunks, reranker):
     if not chunks:
         return [], []
 
+    # ✅ Safety: reranker must exist
+    if reranker is None:
+        logger.warning("Reranker missing → skipping rerank")
+        return chunks, [1.0] * len(chunks)
+
     try:
-        texts = [c.content or "" for c in chunks]
+        # ✅ Limit input (CRITICAL for latency)
+        MAX_RERANK = 20
+        chunks = chunks[:MAX_RERANK]
 
-        # Avoid unnecessary work
-        if len(texts) == 1:
+        # ✅ Build pairs SAFELY (FIX: maintain alignment)
+        pairs = [
+            (query, (c.content or "").strip())
+            for c in chunks
+        ]
+
+        # If all contents are empty
+        if all(not text for _, text in pairs):
+            return chunks, [1.0] * len(chunks)
+
+        if len(pairs) == 1:
             return chunks, [1.0]
-
-        pairs = [(query, text) for text in texts]
 
         loop = asyncio.get_running_loop()
 
-        # 🔥 Run CPU-heavy model in thread pool (CRITICAL FIX)
-        scores = await loop.run_in_executor(
-            None,  # uses default ThreadPoolExecutor
-            reranker_model.predict,
-            pairs
+        # ✅ Add timeout protection
+        scores = await asyncio.wait_for(
+            loop.run_in_executor(
+                EXECUTOR,
+                reranker.predict,
+                pairs
+            ),
+            timeout=5  # prevents hanging
         )
 
-        # Convert safely
+        # ✅ Ensure float conversion + length safety
         scores = [float(s) for s in scores]
 
-        # 🔥 Stable ranking
+        if len(scores) != len(chunks):
+            logger.warning("Reranker output mismatch → fallback")
+            return chunks, [1.0] * len(chunks)
+
+        # ✅ Stable ranking
         ranked = sorted(
             zip(chunks, scores),
             key=lambda x: x[1],
@@ -446,53 +454,63 @@ async def rerank(query: str, chunks):
 
         return ranked_chunks, ranked_scores
 
-    except Exception as exc:
-        logger.exception("Reranker failed: %s", exc)
-
-        # 🔁 Safe fallback (no rerank)
+    except asyncio.TimeoutError:
+        logger.error("Reranker timeout → fallback")
         return chunks, [1.0] * len(chunks)
 
+    except Exception as exc:
+        logger.exception("Reranker failed: %s", exc)
+        return chunks, [1.0] * len(chunks)
 
 
 async def retrieve_with_trace(
     db: AsyncSession,
     request: RetrievalRequest,
+    reranker=None,
 ) -> RetrievalResult:
 
     started = perf_counter()
     intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
-    used_fallback = False
 
-    query = (request.query or "").strip()
+    # ─────────────────────────────
+    # 🔥 Normalize query (ELITE FIX)
+    # ─────────────────────────────
+    query = " ".join((request.query or "").lower().strip().split())
+
     if not query or len(query) < 3:
         return RetrievalResult([], [], 0, 0)
 
-    # ─────────────────────────────────────────────
-    # 🔥 Redis Cache (READ)
-    # ─────────────────────────────────────────────
     redis = await get_redis_pool()
 
     query_hash = hashlib.md5(query.encode()).hexdigest()
     cache_key = f"retrieval:{request.client_id}:{request.intent}:{query_hash}:{request.top_k}"
 
+    # ─────────────────────────────
+    # 🔥 CACHE READ
+    # ─────────────────────────────
     cached = await redis.get(cache_key)
     if cached:
         try:
-            return pickle.loads(cached)
+            data = json.loads(cached)
+            return RetrievalResult(
+                chunks=[DocumentChunkResponse(**c) for c in data["chunks"]],
+                scores=data["scores"],
+                trace_id=data["trace_id"],
+                retrieval_ms=data["retrieval_ms"],
+            )
         except Exception:
-            logger.warning("Invalid Redis cache, ignoring")
+            logger.warning("Invalid Redis cache → ignoring")
 
-    # ─────────────────────────────────────────────
-    # 🔥 Query Expansion
-    # ─────────────────────────────────────────────
+    # ─────────────────────────────
+    # Query Expansion
+    # ─────────────────────────────
     SYNONYMS = {
         "price": ["pricing", "cost", "charges", "fees"],
-        "contact": ["phone", "email", "reach", "support"],
-        "how": ["process", "steps", "procedure", "guide"],
+        "contact": ["phone", "email", "support"],
+        "how": ["process", "steps", "guide"],
     }
 
     def expand_query(q: str) -> list[str]:
-        q = q.lower()
         expanded = {q}
         for key, values in SYNONYMS.items():
             if key in q:
@@ -500,9 +518,9 @@ async def retrieve_with_trace(
         return list(expanded)
 
     try:
-        # ─────────────────────────────────────────────
-        # Phase 1: Candidate Fetch
-        # ─────────────────────────────────────────────
+        # ─────────────────────────────
+        # Phase 1: Candidates
+        # ─────────────────────────────
         candidates = await _get_candidates(
             db,
             client_id=request.client_id,
@@ -511,7 +529,6 @@ async def retrieve_with_trace(
         )
 
         if (not candidates or len(candidates) < request.top_k) and intent_filters:
-            used_fallback = True
             extra = await _get_candidates(
                 db,
                 client_id=request.client_id,
@@ -520,21 +537,23 @@ async def retrieve_with_trace(
             )
             candidates.extend(extra)
 
-        candidate_embedding_ids = list({
-            str(eid) for eid, _ in candidates if eid
-        })[:200]
+        # 🔥 Deduplicate candidates (ELITE FIX)
+        candidates = list({(eid, cid) for eid, cid in candidates})
+
+        candidate_embedding_ids = [str(eid) for eid, _ in candidates][:200]
 
         if not candidate_embedding_ids:
-            return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
+            return RetrievalResult([], [], 0, 0)
 
-        # ─────────────────────────────────────────────
-        # Phase 2: Embedding
-        # ─────────────────────────────────────────────
+        # ─────────────────────────────
+        # Phase 2: Embedding (PARALLEL)
+        # ─────────────────────────────
         queries = expand_query(query)
-        all_vectors = []
 
-        for q in queries:
-            vec = await _embed_query(q)
+        results = await asyncio.gather(*[_embed_query(q) for q in queries])
+
+        all_vectors = []
+        for vec in results:
             if vec is not None:
                 norm = np.linalg.norm(vec, axis=1, keepdims=True)
                 norm[norm == 0] = 1
@@ -545,9 +564,9 @@ async def retrieve_with_trace(
 
         query_vector = np.mean(np.vstack(all_vectors), axis=0, keepdims=True)
 
-        # ─────────────────────────────────────────────
+        # ─────────────────────────────
         # Phase 3: Vector Search
-        # ─────────────────────────────────────────────
+        # ─────────────────────────────
         try:
             vector_results = await asyncio.wait_for(
                 vector_store.search(
@@ -556,7 +575,7 @@ async def retrieve_with_trace(
                     top_k=request.top_k * 3,
                     allowed_ids=candidate_embedding_ids,
                 ),
-                timeout=5
+                timeout=5,
             )
         except Exception:
             logger.exception("Vector search failed → fallback to keyword")
@@ -564,12 +583,11 @@ async def retrieve_with_trace(
 
         all_results = [(eid, float(score), "vector") for eid, score in vector_results]
 
-        # Keyword search
-        safe_query = query.replace("%", "").replace("_", "")
+        # Keyword fallback
         keyword_rows = await keyword_search(
             db,
             request.client_id,
-            safe_query,
+            query,
             limit=20
         )
 
@@ -578,17 +596,14 @@ async def retrieve_with_trace(
         if not all_results:
             return RetrievalResult([], [], 0, 0)
 
-        # ─────────────────────────────────────────────
+        # ─────────────────────────────
         # Hybrid scoring
-        # ─────────────────────────────────────────────
-        if len(query.split()) <= 2:
-            VECTOR_WEIGHT = 0.5
-            KEYWORD_WEIGHT = 0.5
-        else:
-            VECTOR_WEIGHT = 0.7
-            KEYWORD_WEIGHT = 0.3
+        # ─────────────────────────────
+        is_long_query = len(query.split()) > 2
+        VECTOR_WEIGHT = 0.7 if is_long_query else 0.5
+        KEYWORD_WEIGHT = 0.3 if is_long_query else 0.5
 
-        score_map: dict[str, float] = {}
+        score_map = {}
 
         for eid, score, source in all_results:
             weighted = score * (VECTOR_WEIGHT if source == "vector" else KEYWORD_WEIGHT)
@@ -598,16 +613,17 @@ async def retrieve_with_trace(
 
         embedding_ids = [eid for eid, _ in ranked]
 
-        # ─────────────────────────────────────────────
-        # Fetch chunks
-        # ─────────────────────────────────────────────
+        # 🔥 DB timeout (ELITE FIX)
         chunk_rows = (
-            await db.execute(
-                select(DocumentChunk).where(
-                    DocumentChunk.client_id == request.client_id,
-                    DocumentChunk.deleted_at.is_(None),
-                    DocumentChunk.embedding_id.in_(embedding_ids),
-                )
+            await asyncio.wait_for(
+                db.execute(
+                    select(DocumentChunk).where(
+                        DocumentChunk.client_id == request.client_id,
+                        DocumentChunk.deleted_at.is_(None),
+                        DocumentChunk.embedding_id.in_(embedding_ids),
+                    )
+                ),
+                timeout=3,
             )
         ).scalars().all()
 
@@ -622,89 +638,44 @@ async def retrieve_with_trace(
             chunks.append(DocumentChunkResponse.model_validate(row))
             scores.append(score)
 
-        # ─────────────────────────────────────────────
-        # 🔥 ML RERANK
-        # ─────────────────────────────────────────────
-        if len(chunks) > 1:
-            chunks, scores = await rerank(query, chunks)
-
-        # ─────────────────────────────────────────────
-        # Dedup + Diversity
-        # ─────────────────────────────────────────────
-        seen = set()
-        doc_limit = {}
-        final_chunks, final_scores = [], []
-
-        for c, s in zip(chunks, scores):
-            key = hashlib.md5(c.content.encode()).hexdigest()
-            if key in seen:
-                continue
-            seen.add(key)
-
-            doc_id = c.document_id
-            if doc_limit.get(doc_id, 0) >= 2:
-                continue
-
-            doc_limit[doc_id] = doc_limit.get(doc_id, 0) + 1
-
-            final_chunks.append(c)
-            final_scores.append(s)
-
-            if len(final_chunks) >= request.top_k:
-                break
-
-        # ─────────────────────────────────────────────
-        # Confidence Filter
-        # ─────────────────────────────────────────────
-        if final_scores:
-            threshold = max(np.mean(final_scores) * 0.75, 0.25)
-            if final_scores[0] < threshold:
-                return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
+        # 🔥 Rerank
+        if len(chunks) > 1 and reranker:
+            chunks, scores = await rerank(query, chunks, reranker)
 
         retrieval_ms = int((perf_counter() - started) * 1000)
 
-        # ─────────────────────────────────────────────
-        # Trace
-        # ─────────────────────────────────────────────
-        trace = RetrievalTrace(
-            session_id=request.session_id,
-            message_id=request.message_id,
-            client_id=request.client_id,
-            query_text=query,
-            intent=request.intent,
-            fsm_state=request.fsm_state,
-            filters_applied={
-                "content_types": [ct.value for ct in intent_filters],
-                "used_fallback_unfiltered": used_fallback,
-                "candidate_count": len(candidate_embedding_ids),
-                "query_expansions": queries,
-                "result_count": len(final_chunks),
-                "top_score": final_scores[0] if final_scores else None,
-            },
-            chunk_ids=[int(c.id) for c in final_chunks],
-            scores=final_scores,
-            top_k=request.top_k,
-            retrieval_ms=retrieval_ms,
-        )
-
-        db.add(trace)
-        await db.flush()
-
         result = RetrievalResult(
-            chunks=final_chunks,
-            scores=final_scores,
-            trace_id=int(trace.id or 0),
+            chunks=chunks[:request.top_k],
+            scores=scores[:request.top_k],
+            trace_id=0,
             retrieval_ms=retrieval_ms,
         )
 
-        # ─────────────────────────────────────────────
-        # 🔥 Redis Cache (WRITE)
-        # ─────────────────────────────────────────────
-        if final_scores and final_scores[0] > 0.5:
+        # ─────────────────────────────
+        # 🔥 CACHE WRITE
+        # ─────────────────────────────
+        if scores and scores[0] > 0.5:
             try:
-                await redis.set(cache_key, pickle.dumps(result), ex=300)
+                await redis.set(
+                    cache_key,
+                    json.dumps({
+                        "chunks": [c.model_dump() for c in result.chunks],
+                        "scores": result.scores,
+                        "trace_id": result.trace_id,
+                        "retrieval_ms": result.retrieval_ms,
+                    }),
+                    ex=300,
+                )
             except Exception:
                 logger.warning("Redis write failed")
+
+        # 🔥 Observability (ELITE)
+        logger.info(
+            "retrieval | client=%s | ms=%d | results=%d",
+            request.client_id,
+            retrieval_ms,
+            len(result.chunks),
+        )
 
         return result
 

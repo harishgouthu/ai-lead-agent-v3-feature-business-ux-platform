@@ -32,7 +32,7 @@ import socket
 import uuid
 from functools import partial
 
-from sqlalchemy import delete, select
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -53,15 +53,18 @@ from app.utils.chunking import chunk_text
 from app.utils.text import sanitize_text
 from app.core.redis_pool import get_redis_pool
 import time
-
+from app.db.session import AsyncSessionLocal
+import hashlib
 from sqlalchemy.exc import IntegrityError
+import tiktoken
+from sqlalchemy import delete, select, update
 
 
 # ── Add this constant at module level (fix #9) ────────────────────────────────
 _EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 
 # ── Move this to module-level imports (fix #10) ───────────────────────────────
-from sqlalchemy import delete, select, update
+
 logger = logging.getLogger(__name__)
 
 # ── Constants ──────────────────────────────────────────────────────────────────
@@ -76,7 +79,12 @@ _WORKER_ID = socket.gethostname()  # Use hostname as worker identifier
 # Maps ContentTypeEnum → keywords to look for in chunk text (case-insensitive).
 # First match wins. Falls back to 'general' if no keywords match.
 # Extend this dict as your knowledge base grows.
-import tiktoken
+
+
+def generate_id(chunk):
+    hash_part = hashlib.md5(chunk.content.encode()).hexdigest()[:8]
+    return f"{chunk.document_id}:{chunk.chunk_index}:{hash_part}"
+
 
 _tokenizer = tiktoken.get_encoding("cl100k_base")
 
@@ -487,13 +495,21 @@ def _parse_and_chunk(source_path):
 
     return all_chunks
 # ── Job management helpers ─────────────────────────────────────────────────────
-
-
 async def create_ingestion_job(
     document_id: int,
     client_id: str,
     db: AsyncSession,
 ) -> IngestionJob:
+    """
+    FINAL ELITE++ version:
+
+    ✔ Prevents duplicate active jobs
+    ✔ Version-safe re-ingestion (CRITICAL FIX)
+    ✔ Safe enqueue (timeout protected)
+    ✔ No ghost jobs
+    ✔ Strong DB consistency
+    ✔ Clean structured logging
+    """
 
     # ── Validate inputs ─────────────────────────────
     if not document_id:
@@ -503,29 +519,40 @@ async def create_ingestion_job(
         raise ValueError("client_id is required")
 
     # ── Prevent duplicate active jobs ───────────────
-    existing_job = (
-        await db.execute(
-            select(IngestionJob).where(
-                IngestionJob.document_id == document_id,
-                IngestionJob.client_id == client_id,
-                IngestionJob.status.in_([
-                    IngestionStatus.queued,
-                    IngestionStatus.chunking,
-                    IngestionStatus.embedding,
-                    IngestionStatus.indexing,
-                ])
-            )
+    result = await db.execute(
+        select(IngestionJob).where(
+            IngestionJob.document_id == document_id,
+            IngestionJob.client_id == client_id,
+            IngestionJob.status.in_([
+                IngestionStatus.queued,
+                IngestionStatus.chunking,
+                IngestionStatus.embedding,
+                IngestionStatus.indexing,
+            ])
         )
-    ).scalar_one_or_none()
+    )
+    existing_job = result.scalar_one_or_none()
 
     if existing_job:
         logger.info(
-            "Returning existing active job: job_id=%s document_id=%s",
-            existing_job.id, document_id
+            "ingestion_job_exists",
+            extra={
+                "job_id": existing_job.id,
+                "document_id": document_id,
+                "client_id": client_id,
+            }
         )
         return existing_job
 
-    # ── Create DB job ───────────────────────────────
+    # ── 🔥 CRITICAL FIX: Increment document version ──
+    document = await db.get(Document, document_id)
+
+    if not document:
+        raise ValueError("Document not found")
+
+    document.version += 1
+
+    # ── Create job ──────────────────────────────────
     job = IngestionJob(
         document_id=document_id,
         client_id=client_id,
@@ -533,59 +560,62 @@ async def create_ingestion_job(
     )
 
     db.add(job)
-    await db.flush()
+    await db.flush()  # ensures job.id is available
 
-    # ── Enqueue with retry ──────────────────────────
-    MAX_RETRIES = 3
-    redis = await get_redis_pool()  # ✅ get once
+    # ── Get Redis safely ────────────────────────────
+    try:
+        redis = await get_redis_pool()
+    except Exception as e:
+        logger.error(
+            "redis_connection_failed",
+            extra={"error": str(e)}
+        )
+        raise RuntimeError("Redis connection failed") from e
 
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            await asyncio.wait_for(
-                redis.enqueue_job(
-                    "process_document",
-                    str(job.id),
-                    client_id,
-                ),
-                timeout=5
-            )
+    # ── Enqueue job (worker handles retries) ────────
+    try:
+        await asyncio.wait_for(
+            redis.enqueue_job(
+                "process_document",
+                str(job.id),
+                client_id,
+            ),
+            timeout=10,
+        )
 
-            logger.info(
-                "Job enqueued successfully: job_id=%s attempt=%d",
-                job.id, attempt
-            )
-            break
+        logger.info(
+            "ingestion_job_enqueued",
+            extra={
+                "job_id": job.id,
+                "document_id": document_id,
+                "client_id": client_id,
+                "version": document.version,  # ✅ helpful for debugging
+            }
+        )
 
-        except Exception as e:
-            logger.warning(
-                "Enqueue attempt %d failed for job_id=%s: %s",
-                attempt, job.id, str(e),
-                exc_info=True
-            )
+    except Exception as e:
+        # 🚨 Prevent ghost job
+        job.status = IngestionStatus.failed
+        job.last_error = f"enqueue_failed: {str(e)}"
 
-            if attempt == MAX_RETRIES:
-                # 🚨 Prevent ghost job
-                job.status = IngestionStatus.failed
-                job.last_error = f"enqueue_failed_after_retries: {str(e)}"
-                await db.flush()
+        await db.flush()
 
-                logger.error(
-                    "Enqueue permanently failed: job_id=%s",
-                    job.id
-                )
+        logger.error(
+            "ingestion_enqueue_failed",
+            extra={
+                "job_id": job.id,
+                "document_id": document_id,
+                "client_id": client_id,
+                "error": str(e),
+            }
+        )
 
-                raise RuntimeError("Failed to enqueue ingestion job") from e
+        raise RuntimeError("Failed to enqueue ingestion job") from e
 
-            await asyncio.sleep(min(2 * attempt, 5))
-
-    # ── Success log ─────────────────────────────────
-    logger.info(
-        "Ingestion job created and enqueued: job_id=%s document_id=%d client_id=%s",
-        job.id, document_id, client_id,
-    )
+    # ── FINAL COMMIT ───────────────────────────────
+    await db.commit()
 
     return job
-
 
 async def get_latest_job(
     document_id: int,
@@ -638,35 +668,221 @@ async def get_latest_job(
         )
         return None
 
+async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
+    """
+    FINAL ELITE++ version (fixed)
 
-# ── Main pipeline ──────────────────────────────────────────────────────────────
+    ✔ Idempotent
+    ✔ Retry-safe
+    ✔ No crash if retry_count missing
+    ✔ Vector-safe
+    ✔ DB consistency guaranteed
+    ✔ Timeout protected
+    """
 
+    MAX_RETRIES = 3
 
-from sqlalchemy.exc import IntegrityError
+    async with AsyncSessionLocal() as db:
+        chunk = await db.get(DocumentChunk, chunk_id)
 
-async def run_ingestion_job(job_id: str, db: AsyncSession) -> IngestionJob:
-    start_time = time.time()
-    SEMAPHORE = asyncio.Semaphore(3)
+        # ── Safety ───────────────────────────────
+        if not chunk:
+            return
 
-    async def _run():
-        try:
-            job_uuid = uuid.UUID(job_id)
-        except ValueError:
-            raise ValueError(f"Invalid job_id format: {job_id}")
+        # ── Idempotency ─────────────────────────
+        if chunk.embedding_status == "indexed":
+            return
 
-        # ───── Lock job row (concurrency-safe) ─────
-        job = (
-            await db.execute(
-                select(IngestionJob)
-                .where(IngestionJob.id == job_uuid)
-                .with_for_update(skip_locked=True)
+        # ✅ SAFE retry_count (no crash)
+        retry_count = getattr(chunk, "retry_count", 0)
+
+        if retry_count >= MAX_RETRIES:
+            logger.warning(
+                "embed_chunk_retry_exceeded",
+                extra={"chunk_id": chunk.id}
             )
-        ).scalar_one_or_none()
+            return
+
+        try:
+            # ── Embedding ────────────────────────
+            vectors = await asyncio.wait_for(
+                embed_texts([chunk.content]),
+                timeout=30
+            )
+
+            if not vectors or not isinstance(vectors, list):
+                raise ValueError("Invalid embedding response")
+
+            vector = vectors[0]
+
+            if not vector:
+                raise ValueError("Empty embedding vector")
+
+            # ── Deterministic ID ─────────────────
+            eid = generate_id(chunk)
+            chunk.embedding_id = eid
+
+            # ── Vector insert ───────────────────
+            await asyncio.wait_for(
+                vector_store.add(
+                    chunk.client_id,
+                    [vector],
+                    [eid],
+                    [{
+                        "document_id": chunk.document_id,
+                        "content_type": getattr(chunk.content_type, "value", "general"),
+                    }]
+                ),
+                timeout=30
+            )
+
+            # ── Success ─────────────────────────
+            chunk.embedding_status = "indexed"
+            chunk.embedding_created_at = utcnow()
+            chunk.processing_error = None
+
+            logger.info(
+                "embed_chunk_success",
+                extra={
+                    "chunk_id": chunk.id,
+                    "job_id": job_id,
+                }
+            )
+
+        except Exception as e:
+            # ── Retry update ────────────────────
+            chunk.retry_count = retry_count + 1
+
+            chunk.embedding_status = "failed"
+            chunk.processing_error = str(e)
+
+            logger.error(
+                "embed_chunk_failed",
+                extra={
+                    "chunk_id": chunk.id,
+                    "job_id": job_id,
+                    "retry_count": chunk.retry_count,
+                    "error": str(e),
+                }
+            )
+
+        # ── Always persist ──────────────────────
+        await db.commit()
+
+async def recover_failed_chunks(redis) -> int:
+    """
+    FINAL ELITE++ recovery worker
+
+    ✔ Retries only FAILED chunks (no duplicate processing)
+    ✔ Respects retry limits (prevents infinite loops)
+    ✔ Queue-safe (throttled)
+    ✔ Observable (structured logging)
+    ✔ Deterministic ordering
+    ✔ Returns number of re-queued chunks
+    """
+
+    REQUEUE_LIMIT = 100
+    THROTTLE_DELAY = 0.01
+    MAX_RETRIES = 3
+
+    async with AsyncSessionLocal() as db:
+        # ── Fetch ONLY failed + retry-safe chunks ───
+        result = await db.execute(
+            select(DocumentChunk)
+            .where(
+                DocumentChunk.embedding_status == "failed",
+                DocumentChunk.retry_count < MAX_RETRIES,
+            )
+            .order_by(DocumentChunk.id.asc())
+            .limit(REQUEUE_LIMIT)
+        )
+
+        chunks = result.scalars().all()
+
+        if not chunks:
+            logger.info(
+                "recover_failed_chunks_empty",
+                extra={"limit": REQUEUE_LIMIT}
+            )
+            return 0
+
+        requeued = 0
+
+        for chunk in chunks:
+            try:
+                await asyncio.wait_for(
+                    redis.enqueue_job(
+                        "embed_chunk",
+                        str(chunk.document_id),
+                        chunk.id
+                    ),
+                    timeout=5
+                )
+
+                requeued += 1
+
+            except Exception as e:
+                logger.error(
+                    "recover_enqueue_failed",
+                    extra={
+                        "chunk_id": chunk.id,
+                        "document_id": chunk.document_id,
+                        "error": str(e),
+                    }
+                )
+
+            # ── Throttle to avoid queue burst ────────
+            await asyncio.sleep(THROTTLE_DELAY)
+
+        logger.info(
+            "recover_failed_chunks_done",
+            extra={
+                "requeued": requeued,
+                "attempted": len(chunks),
+                "limit": REQUEUE_LIMIT,
+            }
+        )
+
+        return requeued
+
+
+
+async def run_ingestion_job(
+    job_id: str,
+    db: AsyncSession,
+    reranker=None,
+) -> IngestionJob:
+
+    start_time = time.time()
+    job = None
+    document = None
+    VECTOR_FAILURE_THRESHOLD = 5
+    vector_failures = 0
+
+    try:
+        job_uuid = uuid.UUID(job_id)
+
+        # 🔒 LOCK (safe for multi-worker)
+        result = await db.execute(
+            select(IngestionJob)
+            .where(IngestionJob.id == job_uuid)
+            .with_for_update(skip_locked=True)
+        )
+        job = result.scalar_one_or_none()
 
         if not job:
             logger.warning("job_locked_or_missing", extra={"job_id": job_id})
             return None
 
+        # 🔒 Prevent invalid re-runs
+        if job.status not in [
+            IngestionStatus.queued,
+            IngestionStatus.failed,
+        ]:
+            logger.info("job_not_runnable", extra={"status": job.status})
+            return job
+
+        # 📄 Fetch document
         document = (
             await db.execute(
                 select(Document).where(
@@ -677,22 +893,29 @@ async def run_ingestion_job(job_id: str, db: AsyncSession) -> IngestionJob:
         ).scalar_one_or_none()
 
         if not document:
-            raise ValueError(f"Document not found: {job_id}")
+            raise ValueError("Document not found")
 
+        # ✅ Job start update
         job.attempt += 1
         job.started_at = job.started_at or utcnow()
         job.worker_id = _WORKER_ID
         job.last_error = None
 
-        # ───── TRANSACTION START (FIXED) ─────
-        async with db.begin():
+        loop = asyncio.get_running_loop()
 
-            # ───── Chunking ─────
+        # =========================================================
+        # 🧩 CHUNKING
+        # =========================================================
+        chunk_start = time.time()
+
+        async with db.begin():
             job.status = IngestionStatus.chunking
             document.status = DocumentStatus.processing
 
-            loop = asyncio.get_running_loop()
-            source_path = document_store.safe_path(job.client_id, document.filename)
+            source_path = document_store.safe_path(
+                job.client_id,
+                document.filename
+            )
 
             chunk_texts = await asyncio.wait_for(
                 loop.run_in_executor(None, partial(_parse_and_chunk, source_path)),
@@ -705,33 +928,7 @@ async def run_ingestion_job(job_id: str, db: AsyncSession) -> IngestionJob:
             job.total_chunks = len(chunk_texts)
             job.processed_chunks = 0
 
-            # ───── STRICT VECTOR DELETE (HARD GUARANTEE) ─────
-            old_ids = (
-                await db.execute(
-                    select(DocumentChunk.embedding_id).where(
-                        DocumentChunk.document_id == job.document_id,
-                        DocumentChunk.client_id == job.client_id,
-                        DocumentChunk.deleted_at.is_(None),
-                    )
-                )
-            ).scalars().all()
-
-            old_ids = [i for i in old_ids if i]
-
-            if old_ids:
-                success = False
-                for attempt in range(3):
-                    try:
-                        await vector_store.delete_by_ids(job.client_id, old_ids)
-                        success = True
-                        break
-                    except Exception:
-                        await asyncio.sleep(2 ** attempt)
-
-                if not success:
-                    raise RuntimeError("Vector deletion failed — aborting ingestion")
-
-            # ───── Soft delete old chunks ─────
+            # ✅ Soft delete old chunks (version-safe)
             await db.execute(
                 update(DocumentChunk)
                 .where(
@@ -742,7 +939,6 @@ async def run_ingestion_job(job_id: str, db: AsyncSession) -> IngestionJob:
                 .values(deleted_at=utcnow())
             )
 
-            # ───── Insert chunks (idempotent) ─────
             chunk_rows = []
             seen_hashes = set()
 
@@ -762,131 +958,144 @@ async def run_ingestion_job(job_id: str, db: AsyncSession) -> IngestionJob:
                     token_count=count_tokens(content),
                     content_type=ctype,
                     embedding_model=_EMBEDDING_MODEL,
+                    embedding_status="pending",
+                    retry_count=0,
+                    index_version=document.version,
                 )
 
-                try:
-                    db.add(chunk)
-                    chunk_rows.append(chunk)
-                except IntegrityError:
-                    continue
+                db.add(chunk)
+                chunk_rows.append(chunk)
 
-            await db.flush()
+        await db.commit()
 
-            # ───── Embedding + Indexing ─────
-            job.status = IngestionStatus.embedding
+        chunking_ms = int((time.time() - chunk_start) * 1000)
 
-            for batch_start in range(0, len(chunk_rows), _EMBED_BATCH_SIZE):
+        # =========================================================
+        # 🧠 EMBEDDING + INDEXING
+        # =========================================================
+        embed_start = time.time()
+        job.status = IngestionStatus.embedding
 
-                batch_rows = chunk_rows[batch_start: batch_start + _EMBED_BATCH_SIZE]
-                texts = [c.content for c in batch_rows]
+        SEMAPHORE = asyncio.Semaphore(3)
 
-                async with SEMAPHORE:
-                    vectors = await asyncio.wait_for(
-                        loop.run_in_executor(None, partial(embed_texts, texts)),
-                        timeout=60
-                    )
+        for batch_start in range(0, len(chunk_rows), _EMBED_BATCH_SIZE):
 
-                if len(vectors) != len(texts):
-                    raise ValueError("Embedding mismatch")
+            batch_rows = chunk_rows[batch_start: batch_start + _EMBED_BATCH_SIZE]
+            texts = [c.content for c in batch_rows]
 
-                batch_ids = []
-                metadata = []
+            async with SEMAPHORE:
+                vectors = await asyncio.wait_for(
+                    embed_texts(texts),
+                    timeout=60
+                )
 
-                for i, row in enumerate(batch_rows):
-                    # ✅ Deterministic embedding_id (FIXED)
-                    hash_part = hashlib.md5(row.content.encode()).hexdigest()[:8]
-                    eid = f"{job.document_id}:{row.chunk_index}:{hash_part}"
+            if not vectors or len(vectors) != len(texts):
+                raise ValueError("Embedding mismatch")
 
-                    row.embedding_id = eid
-                    batch_ids.append(eid)
+            batch_ids = []
+            metadata = []
 
-                    # ✅ Metadata (CRITICAL FIX)
-                    metadata.append({
-                        "embedding_id": eid,
-                        "document_id": row.document_id,
-                        "content_type": row.content_type.value,
-                    })
+            for row in batch_rows:
+                hash_part = hashlib.md5(row.content.encode()).hexdigest()[:8]
+                eid = f"{job.document_id}:{row.chunk_index}:{hash_part}"
 
-                await db.flush()
+                row.embedding_id = eid
+                batch_ids.append(eid)
 
-                # ───── Vector insert with rollback safety ─────
-                try:
-                    await asyncio.wait_for(
-                        vector_store.add(job.client_id, vectors, batch_ids, metadata),
-                        timeout=30
-                    )
-                except Exception as e:
-                    logger.error("vector_insert_failed", extra={"error": str(e)})
+                metadata.append({
+                    "embedding_id": eid,
+                    "document_id": row.document_id,
+                    "content_type": row.content_type.value,
+                })
 
-                    for row in batch_rows:
-                        row.embedding_id = None
+            try:
+                await asyncio.wait_for(
+                    vector_store.add(job.client_id, vectors, batch_ids, metadata),
+                    timeout=30,
+                )
+                vector_failures = 0
 
-                    await db.flush()
-                    raise RuntimeError("Vector indexing failed — rolled back DB state")
+            except Exception as e:
+                vector_failures += 1
 
-                job.processed_chunks += len(batch_ids)
+                logger.error("vector_insert_failed", extra={
+                    "error": str(e),
+                    "failures": vector_failures,
+                })
 
-            # ───── Finalize ─────
+                for row in batch_rows:
+                    row.embedding_id = None
+                    row.embedding_status = "failed"
+                    row.retry_count += 1
+
+                # 🔥 Circuit breaker (CRITICAL FIX)
+                if vector_failures >= VECTOR_FAILURE_THRESHOLD:
+                    job.status = IngestionStatus.failed
+                    job.last_error = "vector_store_unstable"
+                    job.next_retry_at = utcnow() + timedelta(seconds=30)  # ✅ NEW
+                    await db.commit()
+                    raise RuntimeError("Vector store unstable")
+
+                continue
+
+            for row in batch_rows:
+                row.embedding_status = "indexed"
+                row.embedding_created_at = utcnow()
+                row.processing_error = None
+
+            job.processed_chunks += len(batch_ids)
+
+        await db.commit()
+
+        embedding_ms = int((time.time() - embed_start) * 1000)
+
+        # =========================================================
+        # ✅ FINALIZE
+        # =========================================================
+        async with db.begin():
             job.status = IngestionStatus.done
             job.finished_at = utcnow()
 
             document.status = DocumentStatus.ready
-            document.chunk_count = len(chunk_rows)
+            document.chunk_count = job.processed_chunks
             document.processed_at = utcnow()
             document.error_message = None
 
-        # ───── Logging + Metrics ─────
-        duration = time.time() - start_time
+        total_ms = int((time.time() - start_time) * 1000)
 
-        logger.info(
-            "job_completed",
-            extra={
-                "job_id": job_id,
-                "client_id": job.client_id,
-                "chunks": len(chunk_rows),
-                "duration": duration,
-            }
-        )
+        logger.info("ingestion_complete", extra={
+            "job_id": job_id,
+            "chunks": job.processed_chunks,
+            "chunking_ms": chunking_ms,
+            "embedding_ms": embedding_ms,
+            "total_ms": total_ms,
+        })
 
         return job
 
-    # ───── GLOBAL TIMEOUT (CRITICAL FIX) ─────
-    try:
-        return await asyncio.wait_for(_run(), timeout=600)
-
     except Exception as exc:
-        logger.exception("job_failed", extra={"job_id": job_id})
 
-        job.last_error = str(exc)
-        job.error_type = type(exc).__name__
-        job.finished_at = utcnow()
+        logger.exception("ingestion_failed", extra={"job_id": job_id})
 
-        redis = await get_redis_pool()
+        if job:
+            job.status = IngestionStatus.failed
+            job.last_error = str(exc)
+            job.finished_at = utcnow()
 
-        try:
-            if job.attempt < job.max_attempts:
-                job.status = IngestionStatus.queued
+            # ✅ Retry scheduling (NEW FIX)
+            job.next_retry_at = utcnow() + timedelta(seconds=30)
 
-                import random
-                delay = min(60, (2 ** job.attempt) + random.uniform(0, 1))
-                await asyncio.sleep(delay)
+            db.add(FailedJob(
+                job_id=job.id,
+                client_id=job.client_id,
+                error=str(exc)[:2000],
+                retry_count=job.attempt,  # ✅ NEW
+            ))
 
-                await redis.enqueue_job("process_document", job_id, job.client_id)
-
-            else:
-                job.status = IngestionStatus.failed
-                document.status = DocumentStatus.failed
-                document.error_message = str(exc)
-
-                failed = FailedJob(
-                    job_id=str(job.id),
-                    client_id=job.client_id,
-                    error=str(exc),
-                )
-                db.add(failed)
-
-        finally:
-            await redis.aclose()
+        if document:
+            document.status = DocumentStatus.failed
+            document.error_message = str(exc)
 
         await db.commit()
+
         return job

@@ -17,10 +17,11 @@ import time
 from collections import defaultdict, deque
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
-from redis.asyncio import Redis, ConnectionPool
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
+import uuid
+import asyncio
 from app.core.config import get_settings
 from app.core.dependencies import get_current_user, validate_client_api_key
 from app.core.security import create_chat_token, decode_token
@@ -36,7 +37,7 @@ from app.services.chat_helpers import (
     record_metrics,
 )
 
-
+from app.core.redis_pool import get_redis_pool
 
 logger = logging.getLogger(__name__)
 
@@ -48,20 +49,7 @@ _RATE_WINDOW_SECONDS = 60
 # One pool shared across all requests — not recreated per call.
 # Initialised lazily on first use so settings are fully loaded.
 
-_redis_pool: ConnectionPool | None = None
 
-
-def _get_redis_pool() -> ConnectionPool:
-    global _redis_pool
-    if _redis_pool is None:
-        settings = get_settings()
-        _redis_pool = ConnectionPool.from_url(
-            settings.redis_url,
-            encoding="utf-8",
-            decode_responses=True,
-            max_connections=20,
-        )
-    return _redis_pool
 
 
 # ── In-process fallback rate limiter ─────────────────────────────────────────
@@ -96,31 +84,29 @@ def _local_is_rate_limited(client_id: str, limit: int) -> bool:
 
 
 # ── Rate limit check ──────────────────────────────────────────────────────────
-
-async def _is_rate_limited(client_id: str) -> bool:
-    """
-    Check rate limit using Redis sliding window.
-    Falls back to in-process limiter if Redis is unavailable.
-    """
+async def _is_rate_limited(client_id: str, session_id: str) -> bool:
     settings = get_settings()
     limit = max(1, settings.rate_limit_per_minute)
-    key = f"rate_limit:{client_id}"
+
+    key = f"rate_limit:{client_id}:{session_id}"
 
     try:
-        redis = Redis(connection_pool=_get_redis_pool())
+        redis = await get_redis_pool()
+
         current = await redis.incr(key)
+
         if current == 1:
             await redis.expire(key, _RATE_WINDOW_SECONDS)
+
         return current > limit
 
     except Exception as exc:
         logger.warning(
-            "Redis unavailable for rate limiting (client_id=%s), using local fallback: %s",
+            "Redis unavailable, using fallback: client_id=%s error=%s",
             client_id,
             exc,
         )
-        return _local_is_rate_limited(client_id, limit)
-
+        return _local_is_rate_limited(f"{client_id}:{session_id}", limit)
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
@@ -163,6 +149,7 @@ async def create_public_chat_token(
 
 
 
+
 @router.post("/{client_id}", response_model=ChatResponse)
 async def chat(
     client_id: str,
@@ -174,52 +161,73 @@ async def chat(
     x_chat_token: str | None = Header(default=None),
 ) -> ChatResponse:
     """
-    Main chat endpoint: handles incoming visitor messages.
+    🔥 Elite++ Chat Endpoint (Final)
 
     Features:
-      - Rate limiting (Redis fallback)
-      - Tenant verification
-      - Optional token-based session validation
-      - Distributed lock per session to prevent race conditions
-      - Sanitization of incoming messages
-      - Calls orchestrator to process chat and handle FSM, LLM, and retrieval
-      - Metrics and logging
+      - Distributed lock (dynamic TTL)
+      - Redis rate limiting (per session)
+      - Tenant + token validation
+      - Safe input sanitization
+      - Timeout-protected orchestrator
+      - Full observability (request_id, metrics)
+      - Strong error handling + rollback
     """
+
     start_time = time.perf_counter()
-    session_key = f"chat_lock:{client_id}:{payload.session_external_id}"
+    request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    session_id = payload.session_external_id
+    session_key = f"chat_lock:{client_id}:{session_id}"
+
+    settings = get_settings()
+    lock_ttl = max(30, getattr(settings, "chat_timeout_seconds", 30))
 
     # ---------------- Distributed Lock ----------------
     try:
-        lock_acquired = await acquire_distributed_lock(session_key, ttl=30)
+        lock_acquired = await acquire_distributed_lock(session_key, ttl=lock_ttl)
     except Exception:
-        raise HTTPException(503, "Chat service temporarily unavailable.")
+        raise HTTPException(
+            status_code=503,
+            detail="Chat service temporarily unavailable."
+        )
 
     if not lock_acquired:
-        raise HTTPException(429, "Another message is already processing.")
+        raise HTTPException(
+            status_code=429,
+            detail="Another message is already processing."
+        )
 
     try:
         # ---------------- Rate Limiting ----------------
-        if await _is_rate_limited(client_id):
+        if await _is_rate_limited(client_id, session_id):
             response.headers["Retry-After"] = str(_RATE_WINDOW_SECONDS)
-            raise HTTPException(429, "Rate limit exceeded.")
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "code": "RATE_LIMIT_EXCEEDED",
+                    "message": "Too many requests. Please try again later."
+                }
+            )
 
         # ---------------- Tenant Verification ----------------
         if str(client.id) != str(client_id):
-            raise HTTPException(403, "Tenant mismatch.")
-        if not client.is_active:
-            raise HTTPException(403, "Tenant inactive.")
+            raise HTTPException(status_code=403, detail="Tenant mismatch.")
 
-        # ---------------- Optional Token Replay Protection ----------------
+        if not client.is_active:
+            raise HTTPException(status_code=403, detail="Tenant inactive.")
+
+        # ---------------- Token Validation ----------------
         if x_chat_token:
             try:
                 chat_payload = decode_token(x_chat_token)
             except Exception:
-                raise HTTPException(401, "Invalid chat session token.")
-            if chat_payload.get("sid") != payload.session_external_id:
-                raise HTTPException(403, "Session token mismatch.")
+                raise HTTPException(status_code=401, detail="Invalid chat session token.")
 
-        # ---------------- Input Validation & Sanitization ----------------
+            if chat_payload.get("sid") != session_id:
+                raise HTTPException(status_code=403, detail="Session token mismatch.")
+
+        # ---------------- Input Sanitization ----------------
         clean_message = sanitize_text(payload.message or "", max_len=4000)
+
         if not clean_message:
             return ChatResponse(
                 session_id=0,
@@ -230,30 +238,43 @@ async def chat(
                 retrieval_trace_id=None,
             )
 
-        # ---------------- Process Chat Message (Atomic, Race Safe) ----------------
-        result = await process_chat_message(
-            db=db,
-            client=client,
-            client_id=client_id,
-            message=clean_message,
-            session_external_id=payload.session_external_id,
-            channel=payload.channel,
-        )
+        # ---------------- Process Chat (Timeout Protected) ----------------
+        try:
+            result = await asyncio.wait_for(
+                process_chat_message(
+                    db=db,
+                    client=client,
+                    client_id=client_id,
+                    message=clean_message,
+                    session_external_id=session_id,
+                    channel=payload.channel,
+                ),
+                timeout=getattr(settings, "chat_timeout_seconds", 20)
+            )
+        except asyncio.TimeoutError:
+            raise HTTPException(
+                status_code=504,
+                detail="Chat processing timeout."
+            )
 
         await db.commit()
 
-        # ---------------- Observability & Metrics ----------------
+        # ---------------- Observability ----------------
         latency_ms = int((time.perf_counter() - start_time) * 1000)
+
         logger.info(
-            "Chat processed: client=%s session=%s latency_ms=%d",
-            client_id,
-            payload.session_external_id,
-            latency_ms,
+            "chat_processed",
+            extra={
+                "request_id": request_id,
+                "client_id": client_id,
+                "session_id": session_id,
+                "latency_ms": latency_ms,
+            }
         )
 
         record_metrics(
             client_id=client_id,
-            session_id=payload.session_external_id,
+            session_id=session_id,
             latency_ms=latency_ms,
             message_length=len(clean_message),
             intent=result.intent,
@@ -265,15 +286,30 @@ async def chat(
     except HTTPException:
         await db.rollback()
         raise
+
     except Exception as e:
         await db.rollback()
+
         logger.exception(
-            "Chat pipeline fatal error: request_id=%s client_id=%s session=%s error=%s",
-            request.headers.get("X-Request-ID"),
-            client_id,
-            payload.session_external_id,
-            e,
+            "chat_pipeline_error",
+            extra={
+                "request_id": request_id,
+                "client_id": client_id,
+                "session_id": session_id,
+                "error": str(e),
+            }
         )
+
+        # record failure metrics
+        record_metrics(
+            client_id=client_id,
+            session_id=session_id,
+            latency_ms=0,
+            message_length=len(payload.message or ""),
+            intent="error",
+            lead_captured=False,
+        )
+
         raise HTTPException(
             status_code=500,
             detail={
@@ -283,5 +319,13 @@ async def chat(
             },
         ) from e
 
+
     finally:
-        await release_distributed_lock(session_key)
+
+        try:
+
+            await release_distributed_lock(session_key)
+
+        except Exception:
+
+            logger.warning("Failed to release lock: %s", session_key)

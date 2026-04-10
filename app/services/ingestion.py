@@ -43,6 +43,7 @@ from app.db.models import (
     IngestionJob,
     IngestionStatus,
     utcnow,
+    FailedJob,
 )
 from app.rag.embeddings import embed_texts
 from app.rag.ingestion import parse_document
@@ -50,7 +51,17 @@ from app.rag.vector_store import vector_store
 from app.services.document_store import document_store
 from app.utils.chunking import chunk_text
 from app.utils.text import sanitize_text
+from app.core.redis_pool import get_redis_pool
+import time
 
+from sqlalchemy.exc import IntegrityError
+
+
+# ── Add this constant at module level (fix #9) ────────────────────────────────
+_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+
+# ── Move this to module-level imports (fix #10) ───────────────────────────────
+from sqlalchemy import delete, select, update
 logger = logging.getLogger(__name__)
 
 # ── Constants ──────────────────────────────────────────────────────────────────
@@ -65,107 +76,418 @@ _WORKER_ID = socket.gethostname()  # Use hostname as worker identifier
 # Maps ContentTypeEnum → keywords to look for in chunk text (case-insensitive).
 # First match wins. Falls back to 'general' if no keywords match.
 # Extend this dict as your knowledge base grows.
+import tiktoken
 
+_tokenizer = tiktoken.get_encoding("cl100k_base")
+
+def count_tokens(text: str) -> int:
+    return len(_tokenizer.encode(text))
 _CONTENT_TYPE_KEYWORDS: dict[ContentTypeEnum, list[str]] = {
 
     # 🔥 COMPANY INFO (HIGH PRIORITY)
     ContentTypeEnum.about: [
-        "about", "about us", "company", "who we are",
-        "our company", "we are", "founded", "mission", "vision", "overview"
+        "about", "about us", "who we are", "our story",
+        "company", "our company", "organization",
+        "founded", "established", "since",
+        "mission", "vision", "values",
+        "overview", "introduction", "background",
+        "profile", "company profile"
     ],
 
     # 🔥 SERVICES / PRODUCTS
     ContentTypeEnum.product_detail: [
         "service", "services", "product", "products",
-        "what we offer", "solutions", "features",
-        "capabilities", "offerings", "platform", "tools"
+        "offering", "offerings", "solutions",
+        "what we offer", "what we provide",
+        "features", "capabilities", "platform",
+        "tools", "modules", "packages",
+        "deliverables", "our services include",
+        "we provide", "we offer"
     ],
 
-    # 💰 PRICING
+    # 💰 PRICING (VERY STRONG SIGNALS)
     ContentTypeEnum.pricing: [
-        "price", "pricing", "cost", "fee", "charges",
-        "rate", "plan", "subscription", "payment",
-        "brokerage", "valuation", "package"
+        "price", "pricing", "cost", "costing",
+        "fee", "fees", "charges", "charge",
+        "rate", "rates", "plan", "plans",
+        "subscription", "subscription plans",
+        "payment", "billing", "invoice",
+        "package", "packages", "quotation",
+        "quote", "pricing model",
+        "brokerage", "valuation", "commission"
     ],
 
-    # ❓ FAQ
+    # ❓ FAQ (QUESTION HEAVY)
     ContentTypeEnum.faq: [
-        "faq", "frequently asked", "question",
+        "faq", "faqs", "frequently asked questions",
+        "common questions", "questions",
         "how do i", "how to", "what is",
+        "why", "when", "where", "which",
         "can i", "do you", "is it possible",
-        "how long", "can you help"
+        "how long", "how much",
+        "can you explain", "help me understand"
     ],
 
     # ⚖️ POLICY / LEGAL
     ContentTypeEnum.policy: [
-        "policy", "terms", "conditions", "refund",
-        "cancellation", "privacy", "legal",
-        "agreement", "liability", "compliance"
+        "policy", "policies",
+        "terms", "terms and conditions",
+        "conditions", "legal", "legal notice",
+        "privacy", "privacy policy",
+        "refund", "refund policy",
+        "cancellation", "cancellation policy",
+        "agreement", "user agreement",
+        "liability", "compliance",
+        "gdpr", "data protection"
     ],
 
     # 📞 CONTACT
     ContentTypeEnum.contact: [
-        "contact", "email", "phone", "address",
-        "reach us", "get in touch", "support",
-        "helpdesk", "call us", "sales enquiries"
+        "contact", "contact us", "reach us",
+        "get in touch", "connect with us",
+        "email", "mail us", "e-mail",
+        "phone", "mobile", "call us",
+        "address", "location", "office address",
+        "support", "customer support",
+        "helpdesk", "sales enquiries",
+        "contact details"
     ],
 
-    # 🚀 ONBOARDING (VERY IMPORTANT FOR LEADS)
+    # 🚀 ONBOARDING / PROCESS (VERY IMPORTANT FOR LEADS)
     ContentTypeEnum.onboarding: [
-        "how to start", "getting started", "steps",
-        "process", "how it works", "procedure",
-        "begin", "initial steps", "first step"
+        "getting started", "how to start",
+        "steps", "step by step",
+        "process", "procedure",
+        "how it works", "workflow",
+        "begin", "start here",
+        "initial steps", "first step",
+        "onboarding", "registration process",
+        "sign up", "signup", "enrollment",
+        "how to apply", "how to register"
     ],
 
-    # 🛠 TROUBLESHOOTING
+    # 🛠 TROUBLESHOOTING / SUPPORT
     ContentTypeEnum.troubleshooting: [
-        "issue", "problem", "error", "not working",
-        "fix", "troubleshoot", "bug",
-        "resolve", "solution", "failure"
+        "issue", "issues", "problem", "problems",
+        "error", "errors", "not working",
+        "failure", "failed",
+        "fix", "troubleshoot", "troubleshooting",
+        "bug", "bugs",
+        "resolve", "resolution", "solution",
+        "how to fix", "debug", "unexpected error"
     ],
 
-    # 📊 USE CASES (SALES BOOSTER)
+    # 📊 USE CASES / EXAMPLES (SALES BOOSTER)
     ContentTypeEnum.use_cases: [
-        "use case", "example", "scenario",
-        "how it helps", "application",
-        "case study", "real example"
+        "use case", "use cases",
+        "example", "examples",
+        "scenario", "scenarios",
+        "case study", "case studies",
+        "real example", "real world example",
+        "application", "applications",
+        "how it helps", "benefits",
+        "business case", "success story"
     ],
 }
 
-def _classify_content_type(text: str) -> ContentTypeEnum:
-    """
-    Improved classification using keyword scoring instead of first-match.
-    This prevents wrong classification when chunks contain mixed topics.
-    """
-    lower = text.lower()
 
+
+def _split_by_sections(text: str):
+    """
+    Advanced section splitter (10/10 version)
+
+    Handles:
+    - messy PDFs
+    - bullet grouping
+    - numbered headings
+    - weak structure fallback
+    """
+
+    import re
+
+    if not text or not isinstance(text, str):
+        return []
+
+    sections = []
+    current_title = "general"
+    current_content = []
+
+    lines = text.split("\n")
+
+    def is_heading(line: str) -> bool:
+        if not line:
+            return False
+
+        word_count = len(line.split())
+
+        # Too long → not heading
+        if word_count > 10:
+            return False
+
+        # Avoid weak lines
+        if word_count <= 2 and not line.isupper():
+            return False
+
+        # Strong signals
+        return (
+            line.isupper()
+            or line.endswith(":")
+            or re.match(r"^\d+(\.\d+)*\s+[A-Z]", line)  # numbered headings
+            or re.match(r"^[A-Z][A-Za-z0-9\s\-]{3,60}$", line)
+        )
+
+    def is_noise(line: str) -> bool:
+        return bool(re.match(r"^[\-\_=]{3,}$", line))
+
+    def is_bullet(line: str) -> bool:
+        return bool(re.match(r"^[\-\*\•]\s+", line))
+
+    for raw_line in lines:
+        line = raw_line.strip()
+
+        if not line:
+            continue
+
+        if is_noise(line):
+            continue
+
+        # ── Heading detection ──
+        if is_heading(line):
+            if current_content:
+                content = "\n".join(current_content).strip()
+
+                if len(content) > 40:
+                    sections.append((current_title, content))
+
+                current_content = []
+
+            current_title = re.sub(r"[:\-]+$", "", line).strip()
+            continue
+
+        # ── Bullet handling (group properly) ──
+        if is_bullet(line):
+            line = re.sub(r"^[\-\*\•]\s+", "", line)
+
+        current_content.append(line)
+
+    # Last section
+    if current_content:
+        content = "\n".join(current_content).strip()
+        if len(content) > 40:
+            sections.append((current_title, content))
+
+    # 🔥 Fallback for bad PDFs
+    if not sections or len(sections) < 2:
+        return [("general", text.strip())]
+
+    return sections
+
+def classify_content(title: str, content: str) -> ContentTypeEnum:
+    """
+    Final unified classifier (10/10 production version)
+
+    Combines:
+    - Title-based strong signals
+    - Content-based weighted scoring
+    - Thresholding + tie-breaking
+    """
+
+    import re
+
+    if not content and not title:
+        return ContentTypeEnum.general
+
+    # ── Normalize ─────────────────────────────
+    t = (title or "").lower().strip()
+    c = (content or "").lower()
+
+    normalized = re.sub(r"\s+", " ", f"{t} {c}")
+
+    # ── Strong TITLE signals (high priority) ───
+    TITLE_RULES = {
+        ContentTypeEnum.about: ["about", "company", "who we are", "overview"],
+        ContentTypeEnum.product_detail: ["service", "services", "solutions", "offerings"],
+        ContentTypeEnum.pricing: ["pricing", "price", "fees", "cost", "charges"],
+        ContentTypeEnum.faq: ["faq", "questions", "q&a", "frequently asked"],
+        ContentTypeEnum.contact: ["contact", "reach us", "support"],
+        ContentTypeEnum.onboarding: ["process", "steps", "how it works", "procedure"],
+        ContentTypeEnum.use_cases: ["locations", "areas", "coverage"],
+    }
+
+    for ctype, keywords in TITLE_RULES.items():
+        if any(k in t for k in keywords):
+            return ctype  # 🔥 immediate return (strong signal)
+
+    # ── Content scoring (fallback) ─────────────
     scores = {}
 
     for content_type, keywords in _CONTENT_TYPE_KEYWORDS.items():
-        scores[content_type] = sum(kw in lower for kw in keywords)
+        score = 0
 
+        for kw in keywords:
+            kw = kw.lower()
+
+            # Strong phrase match
+            if kw in normalized:
+                score += 2
+
+            # Word-level match
+            words = kw.split()
+            if all(word in normalized for word in words):
+                score += 1
+
+        scores[content_type] = score
+
+    # ── Select best match ──────────────────────
     best_type = max(scores, key=scores.get)
+    max_score = scores[best_type]
 
-    if scores[best_type] == 0:
+    # ── Thresholding ───────────────────────────
+    if max_score < 2:
+        return ContentTypeEnum.general
+
+    # ── Tie-breaking ───────────────────────────
+    top_matches = [k for k, v in scores.items() if v == max_score]
+
+    if len(top_matches) > 1:
+        priority_order = [
+            ContentTypeEnum.pricing,
+            ContentTypeEnum.product_detail,
+            ContentTypeEnum.faq,
+            ContentTypeEnum.onboarding,
+            ContentTypeEnum.troubleshooting,
+            ContentTypeEnum.use_cases,
+            ContentTypeEnum.contact,
+            ContentTypeEnum.policy,
+            ContentTypeEnum.about,
+        ]
+
+        for p in priority_order:
+            if p in top_matches:
+                return p
+
         return ContentTypeEnum.general
 
     return best_type
 
-# ── Document parsing + chunking ────────────────────────────────────────────────
+def _parse_and_chunk(source_path):
+    """
+    Final 10/10 document parser + semantic chunker for RAG systems.
 
-def _parse_and_chunk(source_path) -> list[str]:
+    Features:
+    - Robust parsing + sanitization
+    - Smart section splitting with fallback
+    - Unified classification (title + content)
+    - Strong noise filtering
+    - Context-aware chunking
+    - Hash-based deduplication
     """
-    Parse document and split into chunks.
-    Runs in thread pool executor — blocking I/O + CPU work.
-    """
+
+    import hashlib
+
+    # ── Step 1: Parse ─────────────────────────────
     parsed = parse_document(source_path)
+
+    if not parsed or not isinstance(parsed, str):
+        raise ValueError("Parsed document is empty or invalid")
+
+    # ── Step 2: Sanitize ──────────────────────────
     cleaned = sanitize_text(parsed, max_len=_MAX_DOC_LENGTH)
-    return chunk_text(cleaned, chunk_size=_CHUNK_SIZE, overlap=_CHUNK_OVERLAP)
 
+    if not cleaned or len(cleaned.strip()) < 50:
+        raise ValueError("Document content too small or invalid after cleaning")
 
+    # ── Step 3: Section split ─────────────────────
+    sections = _split_by_sections(cleaned)
+
+    if not sections or len(sections) < 2:
+        sections = [("general", cleaned)]
+
+    all_chunks = []
+    seen_hashes = set()
+
+    # ── Step 4: Process sections ──────────────────
+    for title, content in sections:
+
+        title = (title or "general").strip()
+        content = (content or "").strip()
+
+        # Skip weak sections
+        if len(content) < 80:
+            continue
+
+        # 🔥 Unified classification (FINAL FIX)
+        content_type = classify_content(title, content)
+
+        # ── Chunking ──────────────────────────────
+        chunks = chunk_text(
+            content,
+            chunk_size=_CHUNK_SIZE,
+            overlap=_CHUNK_OVERLAP,
+        )
+
+        for chunk in chunks:
+            if not chunk:
+                continue
+
+            chunk = chunk.strip()
+
+            # ── Noise filtering ───────────────────
+            word_count = len(chunk.split())
+
+            if word_count < 12:
+                continue
+
+            if len(chunk) > 2000:
+                continue
+
+            # Avoid low-signal junk
+            if chunk.count(" ") < 5:
+                continue
+
+            # ── Context enrichment ────────────────
+            enriched_chunk = f"{title}\n{chunk}"
+
+            # Normalize whitespace
+            enriched_chunk = " ".join(enriched_chunk.split())
+
+            if len(enriched_chunk) < 40:
+                continue
+
+            # ── Deduplication ────────────────────
+            chunk_hash = hashlib.sha256(enriched_chunk.encode()).hexdigest()
+
+            if chunk_hash in seen_hashes:
+                continue
+
+            seen_hashes.add(chunk_hash)
+
+            all_chunks.append((enriched_chunk, content_type))
+
+    # ── Step 5: Final fallback ────────────────────
+    if not all_chunks:
+        fallback_chunks = chunk_text(
+            cleaned,
+            chunk_size=_CHUNK_SIZE,
+            overlap=_CHUNK_OVERLAP,
+        )
+
+        for chunk in fallback_chunks:
+            chunk = chunk.strip()
+
+            if len(chunk.split()) < 10:
+                continue
+
+            enriched = " ".join(chunk.split())
+
+            all_chunks.append((enriched, ContentTypeEnum.general))
+
+    if not all_chunks:
+        raise ValueError("No valid chunks generated from document")
+
+    return all_chunks
 # ── Job management helpers ─────────────────────────────────────────────────────
-from arq import create_pool
-from app.core.redis import get_redis_settings
+
 
 async def create_ingestion_job(
     document_id: int,
@@ -173,26 +495,95 @@ async def create_ingestion_job(
     db: AsyncSession,
 ) -> IngestionJob:
 
+    # ── Validate inputs ─────────────────────────────
+    if not document_id:
+        raise ValueError("document_id is required")
+
+    if not client_id:
+        raise ValueError("client_id is required")
+
+    # ── Prevent duplicate active jobs ───────────────
+    existing_job = (
+        await db.execute(
+            select(IngestionJob).where(
+                IngestionJob.document_id == document_id,
+                IngestionJob.client_id == client_id,
+                IngestionJob.status.in_([
+                    IngestionStatus.queued,
+                    IngestionStatus.chunking,
+                    IngestionStatus.embedding,
+                    IngestionStatus.indexing,
+                ])
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing_job:
+        logger.info(
+            "Returning existing active job: job_id=%s document_id=%s",
+            existing_job.id, document_id
+        )
+        return existing_job
+
+    # ── Create DB job ───────────────────────────────
     job = IngestionJob(
         document_id=document_id,
         client_id=client_id,
         status=IngestionStatus.queued,
     )
+
     db.add(job)
     await db.flush()
 
-    redis = await create_pool(get_redis_settings())
-    await redis.enqueue_job(
-        "process_document",
-        str(job.id),
-        client_id,
-    )
-    await redis.aclose()          # ← ADD THIS
+    # ── Enqueue with retry ──────────────────────────
+    MAX_RETRIES = 3
+    redis = await get_redis_pool()  # ✅ get once
 
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            await asyncio.wait_for(
+                redis.enqueue_job(
+                    "process_document",
+                    str(job.id),
+                    client_id,
+                ),
+                timeout=5
+            )
+
+            logger.info(
+                "Job enqueued successfully: job_id=%s attempt=%d",
+                job.id, attempt
+            )
+            break
+
+        except Exception as e:
+            logger.warning(
+                "Enqueue attempt %d failed for job_id=%s: %s",
+                attempt, job.id, str(e),
+                exc_info=True
+            )
+
+            if attempt == MAX_RETRIES:
+                # 🚨 Prevent ghost job
+                job.status = IngestionStatus.failed
+                job.last_error = f"enqueue_failed_after_retries: {str(e)}"
+                await db.flush()
+
+                logger.error(
+                    "Enqueue permanently failed: job_id=%s",
+                    job.id
+                )
+
+                raise RuntimeError("Failed to enqueue ingestion job") from e
+
+            await asyncio.sleep(min(2 * attempt, 5))
+
+    # ── Success log ─────────────────────────────────
     logger.info(
         "Ingestion job created and enqueued: job_id=%s document_id=%d client_id=%s",
         job.id, document_id, client_id,
     )
+
     return job
 
 
@@ -200,206 +591,302 @@ async def get_latest_job(
     document_id: int,
     db: AsyncSession,
 ) -> IngestionJob | None:
-    """Return the most recent ingestion job for a document."""
-    return (
-        await db.execute(
-            select(IngestionJob)
-            .where(IngestionJob.document_id == document_id)
-            .order_by(IngestionJob.queued_at.desc(), IngestionJob.id.desc())
-            .limit(1)
+    """
+    Return the most recent valid ingestion job for a document.
+
+    Rules:
+    - Excludes failed jobs
+    - Prefers completed jobs over in-progress
+    - Deterministic ordering
+    """
+
+    # ── Validate input ─────────────────────────────
+    if not document_id:
+        raise ValueError("document_id is required")
+
+    try:
+        result = await asyncio.wait_for(
+            db.execute(
+                select(IngestionJob)
+                .where(
+                    IngestionJob.document_id == document_id,
+                    IngestionJob.status != IngestionStatus.failed
+                )
+                .order_by(
+                    IngestionJob.finished_at.desc().nullslast(),  # prefer completed
+                    IngestionJob.queued_at.desc(),
+                    IngestionJob.id.desc(),
+                )
+                .limit(1)
+            ),
+            timeout=5
         )
-    ).scalar_one_or_none()
+
+        return result.scalar_one_or_none()
+
+    except asyncio.TimeoutError:
+        logger.error(
+            "DB timeout in get_latest_job: document_id=%s",
+            document_id
+        )
+        return None
+
+    except Exception:
+        logger.exception(
+            "Error fetching latest ingestion job: document_id=%s",
+            document_id
+        )
+        return None
 
 
 # ── Main pipeline ──────────────────────────────────────────────────────────────
 
+
+from sqlalchemy.exc import IntegrityError
+
 async def run_ingestion_job(job_id: str, db: AsyncSession) -> IngestionJob:
-    """
-    Execute the full ingestion pipeline for a job.
+    start_time = time.time()
+    SEMAPHORE = asyncio.Semaphore(3)
 
-    Stages: queued → chunking → embedding → indexing → done
+    async def _run():
+        try:
+            job_uuid = uuid.UUID(job_id)
+        except ValueError:
+            raise ValueError(f"Invalid job_id format: {job_id}")
 
-    On failure:
-      - job.attempt incremented
-      - If attempt < max_attempts: status → queued (retry eligible)
-      - If attempt >= max_attempts: status → failed, document → failed
-
-    Idempotent: existing chunks for the document are hard-deleted before
-    re-processing so retries always produce a clean state.
-    """
-    # ── Fetch job and document ─────────────────────────────────────────────────
-    job = (
-        await db.execute(select(IngestionJob).where(IngestionJob.id == job_id))
-    ).scalar_one_or_none()
-    if job is None:
-        raise ValueError(f"Ingestion job not found: {job_id}")
-
-    document = (
-        await db.execute(
-            select(Document).where(
-                Document.id == job.document_id,
-                Document.client_id == job.client_id,
+        # ───── Lock job row (concurrency-safe) ─────
+        job = (
+            await db.execute(
+                select(IngestionJob)
+                .where(IngestionJob.id == job_uuid)
+                .with_for_update(skip_locked=True)
             )
-        )
-    ).scalar_one_or_none()
-    if document is None:
-        raise ValueError(f"Document not found for job: {job_id}")
+        ).scalar_one_or_none()
 
-    # Increment attempt at START — so max_attempts correctly counts actual runs
-    job.attempt += 1
-    job.started_at = job.started_at or utcnow()
-    job.worker_id = _WORKER_ID
-    job.last_error = None
+        if not job:
+            logger.warning("job_locked_or_missing", extra={"job_id": job_id})
+            return None
 
-    logger.info(
-        "Ingestion job starting: job_id=%s document_id=%d client_id=%s attempt=%d/%d",
-        job_id, job.document_id, job.client_id, job.attempt, job.max_attempts,
-    )
-
-    try:
-        # ── Stage 1: Chunking ──────────────────────────────────────────────────
-        job.status = IngestionStatus.chunking
-        document.status = DocumentStatus.processing
-        document.error_message = None
-        await db.flush()
-
-        source_path = document_store.safe_path(job.client_id, document.filename)
-        loop = asyncio.get_running_loop()
-        chunk_texts = await loop.run_in_executor(None, partial(_parse_and_chunk, source_path))
-
-        if not chunk_texts:
-            raise ValueError("Document produced no extractable text — file may be empty, encrypted, or unsupported.")
-
-        logger.info(
-            "Chunking complete: job_id=%s chunks=%d",
-            job_id, len(chunk_texts),
-        )
-
-        job.total_chunks = len(chunk_texts)
-        job.processed_chunks = 0
-        await db.flush()
-
-        # ── Clear old chunks (idempotent re-ingestion) ─────────────────────────
-
-        from sqlalchemy import update
-
-        await db.execute(
-            update(DocumentChunk)
-            .where(
-                DocumentChunk.document_id == job.document_id,
-                DocumentChunk.client_id == job.client_id,
-                DocumentChunk.deleted_at.is_(None),
-            )
-            .values(deleted_at=utcnow())
-        )
-        await db.flush()
-
-        # ── Build chunk rows ───────────────────────────────────────────────────
-        chunk_rows: list[DocumentChunk] = []
-        for idx, chunk_content in enumerate(chunk_texts):
-            chunk_row = DocumentChunk(
-                document_id=job.document_id,
-                client_id=job.client_id,
-                chunk_index=idx,
-                chunk_hash=hashlib.sha256(chunk_content.encode("utf-8")).hexdigest(),
-                content=chunk_content,
-                token_count=max(1, len(chunk_content.split())),
-                content_type=_classify_content_type(chunk_content),
-                embedding_model="all-MiniLM-L6-v2",  # FIX 3: correct model name
-            )
-            db.add(chunk_row)
-            chunk_rows.append(chunk_row)
-
-        await db.flush()  # get chunk PKs before embedding
-
-        # ── Stage 2: Embedding (batched) ───────────────────────────────────────
-        job.status = IngestionStatus.embedding
-        await db.flush()
-
-        all_vectors: list = []
-        for batch_start in range(0, len(chunk_texts), _EMBED_BATCH_SIZE):
-            batch = chunk_texts[batch_start: batch_start + _EMBED_BATCH_SIZE]
-            batch_vectors = await loop.run_in_executor(None, partial(embed_texts, batch))
-            if batch_vectors is None or len(batch_vectors) != len(batch):
-                raise ValueError(
-                    f"Embedding batch failed: expected {len(batch)} vectors, "
-                    f"got {len(batch_vectors) if batch_vectors else 0}"
+        document = (
+            await db.execute(
+                select(Document).where(
+                    Document.id == job.document_id,
+                    Document.client_id == job.client_id,
                 )
-            all_vectors.extend(batch_vectors)
-            logger.debug(
-                "Embedding batch: job_id=%s batch_start=%d batch_size=%d",
-                job_id, batch_start, len(batch),
+            )
+        ).scalar_one_or_none()
+
+        if not document:
+            raise ValueError(f"Document not found: {job_id}")
+
+        job.attempt += 1
+        job.started_at = job.started_at or utcnow()
+        job.worker_id = _WORKER_ID
+        job.last_error = None
+
+        # ───── TRANSACTION START (FIXED) ─────
+        async with db.begin():
+
+            # ───── Chunking ─────
+            job.status = IngestionStatus.chunking
+            document.status = DocumentStatus.processing
+
+            loop = asyncio.get_running_loop()
+            source_path = document_store.safe_path(job.client_id, document.filename)
+
+            chunk_texts = await asyncio.wait_for(
+                loop.run_in_executor(None, partial(_parse_and_chunk, source_path)),
+                timeout=60
             )
 
-        # Assign embedding IDs to chunk rows (DB only — not passed to FAISS)
-        for idx, chunk_row in enumerate(chunk_rows):
-            chunk_row.embedding_id = f"{job.document_id}:{idx}:{uuid.uuid4().hex[:8]}"
+            if not chunk_texts:
+                raise ValueError("No content extracted")
 
-        job.processed_chunks = len(chunk_rows)
-        await db.flush()
+            job.total_chunks = len(chunk_texts)
+            job.processed_chunks = 0
 
-        logger.info("Embedding complete: job_id=%s vectors=%d", job_id, len(all_vectors))
+            # ───── STRICT VECTOR DELETE (HARD GUARANTEE) ─────
+            old_ids = (
+                await db.execute(
+                    select(DocumentChunk.embedding_id).where(
+                        DocumentChunk.document_id == job.document_id,
+                        DocumentChunk.client_id == job.client_id,
+                        DocumentChunk.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
 
-        # ── Stage 3: FAISS indexing ────────────────────────────────────────────
-        # Done AFTER all DB flushes — if FAISS fails, DB state is still valid
-        # and the job can be retried cleanly.
-        job.status = IngestionStatus.indexing
-        await db.flush()
+            old_ids = [i for i in old_ids if i]
 
-        embedding_ids = [str(chunk.embedding_id) for chunk in chunk_rows if chunk.embedding_id]
-        if len(embedding_ids) != len(chunk_rows):
-            raise ValueError("Missing embedding_id for one or more chunks before FAISS indexing.")
+            if old_ids:
+                success = False
+                for attempt in range(3):
+                    try:
+                        await vector_store.delete_by_ids(job.client_id, old_ids)
+                        success = True
+                        break
+                    except Exception:
+                        await asyncio.sleep(2 ** attempt)
 
-        await vector_store.add(job.client_id, all_vectors, embedding_ids)
+                if not success:
+                    raise RuntimeError("Vector deletion failed — aborting ingestion")
 
-        # FIX 2: removed invalid cache assignments
-        # vector_store._metadata_cache and _cache do not exist on VectorStoreManager
+            # ───── Soft delete old chunks ─────
+            await db.execute(
+                update(DocumentChunk)
+                .where(
+                    DocumentChunk.document_id == job.document_id,
+                    DocumentChunk.client_id == job.client_id,
+                    DocumentChunk.deleted_at.is_(None),
+                )
+                .values(deleted_at=utcnow())
+            )
+
+            # ───── Insert chunks (idempotent) ─────
+            chunk_rows = []
+            seen_hashes = set()
+
+            for idx, (content, ctype) in enumerate(chunk_texts):
+                chunk_hash = hashlib.sha256(content.encode()).hexdigest()
+
+                if chunk_hash in seen_hashes:
+                    continue
+                seen_hashes.add(chunk_hash)
+
+                chunk = DocumentChunk(
+                    document_id=job.document_id,
+                    client_id=job.client_id,
+                    chunk_index=idx,
+                    chunk_hash=chunk_hash,
+                    content=content,
+                    token_count=count_tokens(content),
+                    content_type=ctype,
+                    embedding_model=_EMBEDDING_MODEL,
+                )
+
+                try:
+                    db.add(chunk)
+                    chunk_rows.append(chunk)
+                except IntegrityError:
+                    continue
+
+            await db.flush()
+
+            # ───── Embedding + Indexing ─────
+            job.status = IngestionStatus.embedding
+
+            for batch_start in range(0, len(chunk_rows), _EMBED_BATCH_SIZE):
+
+                batch_rows = chunk_rows[batch_start: batch_start + _EMBED_BATCH_SIZE]
+                texts = [c.content for c in batch_rows]
+
+                async with SEMAPHORE:
+                    vectors = await asyncio.wait_for(
+                        loop.run_in_executor(None, partial(embed_texts, texts)),
+                        timeout=60
+                    )
+
+                if len(vectors) != len(texts):
+                    raise ValueError("Embedding mismatch")
+
+                batch_ids = []
+                metadata = []
+
+                for i, row in enumerate(batch_rows):
+                    # ✅ Deterministic embedding_id (FIXED)
+                    hash_part = hashlib.md5(row.content.encode()).hexdigest()[:8]
+                    eid = f"{job.document_id}:{row.chunk_index}:{hash_part}"
+
+                    row.embedding_id = eid
+                    batch_ids.append(eid)
+
+                    # ✅ Metadata (CRITICAL FIX)
+                    metadata.append({
+                        "embedding_id": eid,
+                        "document_id": row.document_id,
+                        "content_type": row.content_type.value,
+                    })
+
+                await db.flush()
+
+                # ───── Vector insert with rollback safety ─────
+                try:
+                    await asyncio.wait_for(
+                        vector_store.add(job.client_id, vectors, batch_ids, metadata),
+                        timeout=30
+                    )
+                except Exception as e:
+                    logger.error("vector_insert_failed", extra={"error": str(e)})
+
+                    for row in batch_rows:
+                        row.embedding_id = None
+
+                    await db.flush()
+                    raise RuntimeError("Vector indexing failed — rolled back DB state")
+
+                job.processed_chunks += len(batch_ids)
+
+            # ───── Finalize ─────
+            job.status = IngestionStatus.done
+            job.finished_at = utcnow()
+
+            document.status = DocumentStatus.ready
+            document.chunk_count = len(chunk_rows)
+            document.processed_at = utcnow()
+            document.error_message = None
+
+        # ───── Logging + Metrics ─────
+        duration = time.time() - start_time
 
         logger.info(
-            "Indexing complete: job_id=%s client_id=%s vectors_added=%d",
-            job_id, job.client_id, len(all_vectors),
+            "job_completed",
+            extra={
+                "job_id": job_id,
+                "client_id": job.client_id,
+                "chunks": len(chunk_rows),
+                "duration": duration,
+            }
         )
 
-        # ── Done ───────────────────────────────────────────────────────────────
-        job.status = IngestionStatus.done
-        job.finished_at = utcnow()
-
-        document.status = DocumentStatus.ready
-        document.chunk_count = len(chunk_rows)
-        document.processed_at = utcnow()
-        document.error_message = None
-
-        await db.flush()
-
-        logger.info(
-            "Ingestion job complete: job_id=%s document_id=%d chunks=%d",
-            job_id, job.document_id, len(chunk_rows),
-        )
         return job
 
+    # ───── GLOBAL TIMEOUT (CRITICAL FIX) ─────
+    try:
+        return await asyncio.wait_for(_run(), timeout=600)
+
     except Exception as exc:
-        logger.exception(
-            "Ingestion job failed: job_id=%s document_id=%d client_id=%s attempt=%d error=%s",
-            job_id, job.document_id, job.client_id, job.attempt, exc,
-        )
+        logger.exception("job_failed", extra={"job_id": job_id})
+
         job.last_error = str(exc)
+        job.error_type = type(exc).__name__
         job.finished_at = utcnow()
 
-        if job.attempt < job.max_attempts:
-            job.status = IngestionStatus.queued
-            logger.info(
-                "Ingestion job queued for retry: job_id=%s attempt=%d/%d",
-                job_id, job.attempt, job.max_attempts,
-            )
-        else:
-            job.status = IngestionStatus.failed
-            document.status = DocumentStatus.failed
-            document.error_message = str(exc)
-            logger.error(
-                "Ingestion job permanently failed: job_id=%s document_id=%d "
-                "attempts=%d error=%s",
-                job_id, job.document_id, job.attempt, exc,
-            )
+        redis = await get_redis_pool()
 
-        await db.flush()
+        try:
+            if job.attempt < job.max_attempts:
+                job.status = IngestionStatus.queued
+
+                import random
+                delay = min(60, (2 ** job.attempt) + random.uniform(0, 1))
+                await asyncio.sleep(delay)
+
+                await redis.enqueue_job("process_document", job_id, job.client_id)
+
+            else:
+                job.status = IngestionStatus.failed
+                document.status = DocumentStatus.failed
+                document.error_message = str(exc)
+
+                failed = FailedJob(
+                    job_id=str(job.id),
+                    client_id=job.client_id,
+                    error=str(exc),
+                )
+                db.add(failed)
+
+        finally:
+            await redis.aclose()
+
+        await db.commit()
         return job

@@ -292,8 +292,6 @@ class Document(Base):
         Index("ix_documents_client_active", "client_id", "deleted_at"),
         Index("ix_documents_processing",    "status", "client_id"),
     )
-
-
 class DocumentChunk(Base):
     """
     A single text chunk produced from a Document.
@@ -303,42 +301,113 @@ class DocumentChunk(Base):
     """
     __tablename__ = "document_chunks"
 
-    id:          Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+
     document_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+        Integer,
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
+
     client_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
+    # Position-based index
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
-    # SHA-256 of content — used for deduplication and idempotent re-ingestion.
-    chunk_hash:  Mapped[str] = mapped_column(String(64), nullable=False)
 
-    content:     Mapped[str] = mapped_column(Text, nullable=False)
+    # ✅ Content-based deduplication key
+    chunk_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+
     token_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
-    embedding_id:    Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
-    embedding_model: Mapped[str]        = mapped_column(String(64), default="text-embedding-ada-002", nullable=False)
-
-    # ── retrieval metadata ────────────────────────────────────────────────────
-    section_title: Mapped[str | None]      = mapped_column(String(255), nullable=True)
-    page_number:   Mapped[int | None]      = mapped_column(Integer, nullable=True)
-    language:      Mapped[str]             = mapped_column(String(16), default="en", nullable=False)
-    content_type:  Mapped[ContentTypeEnum] = mapped_column(
-        Enum(ContentTypeEnum), default=ContentTypeEnum.general, nullable=False
+    # Vector reference
+    embedding_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, index=True
     )
 
-    created_at: Mapped[datetime]        = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
+    embedding_model: Mapped[str] = mapped_column(
+        String(64),
+        default="all-MiniLM-L6-v2",
+        nullable=False,
+    )
 
-    # ── relationships ─────────────────────────────────────────────────────────
-    document: Mapped["Document"] = relationship(back_populates="chunks", passive_deletes=True)
+    # ── retrieval metadata ───────────────────────────────
+    section_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    language: Mapped[str] = mapped_column(
+        String(16), default="en", nullable=False
+    )
+
+    content_type: Mapped[ContentTypeEnum] = mapped_column(
+        Enum(ContentTypeEnum),
+        default=ContentTypeEnum.general,
+        nullable=False,
+    )
+
+    # ── lifecycle ───────────────────────────────────────
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+
+    # ── relationships ───────────────────────────────────
+    document: Mapped["Document"] = relationship(
+        back_populates="chunks",
+        passive_deletes=True,
+    )
+
+    # ── indexes & constraints ───────────────────────────
     __table_args__ = (
-        UniqueConstraint("document_id", "chunk_index", name="uq_chunk_doc_index"),
-        Index("ix_chunks_content_type", "client_id", "content_type"),
-        Index("ix_chunks_active",       "client_id", "deleted_at"),
+
+        # 🔥 Prevent duplicate chunks (only active rows)
+        Index(
+            "uq_doc_chunk_hash_active",
+            "document_id",
+            "chunk_hash",
+            unique=True,
+            postgresql_where=(deleted_at.is_(None)),
+        ),
+
+        # 🔥 CRITICAL: fast retriever query
+        Index(
+            "ix_chunks_retrieval",
+            "client_id",
+            "embedding_id",
+            postgresql_where=(deleted_at.is_(None)),
+        ),
+
+        # 🔍 Filter by content type
+        Index(
+            "ix_chunks_content_type",
+            "client_id",
+            "content_type",
+        ),
+
+        # 🔍 Active rows filter
+        Index(
+            "ix_chunks_active",
+            "client_id",
+            "deleted_at",
+        ),
+
+        # ⭐ OPTIONAL: better combined filtering (very useful)
+        Index(
+            "ix_chunks_type_active",
+            "client_id",
+            "content_type",
+            "deleted_at",
+        ),
     )
 
 
@@ -437,20 +506,59 @@ class ChatSession(Base):
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
 
-    id:         Mapped[int]         = mapped_column(BigInteger, primary_key=True)
-    session_id: Mapped[str]         = mapped_column(
-        String(36), ForeignKey("chat_sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+
+    session_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
-    role:        Mapped[MessageRole] = mapped_column(Enum(MessageRole), nullable=False)
-    content:     Mapped[str]         = mapped_column(Text, nullable=False)
-    tokens_used: Mapped[int]         = mapped_column(Integer, default=0, nullable=False)
-    created_at:  Mapped[datetime]    = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    role: Mapped[MessageRole] = mapped_column(
+        Enum(MessageRole),
+        nullable=False
+    )
+
+    content: Mapped[str] = mapped_column(
+        Text,
+        nullable=False
+    )
+
+    tokens_used: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
+    )
 
     # ── relationships ─────────────────────────────────────────────────────────
-    session:              Mapped["ChatSession"]           = relationship(back_populates="messages")
-    retrieval_traces:     Mapped[list["RetrievalTrace"]]  = relationship(back_populates="message")
-    intent_decision_logs: Mapped[list["IntentDecisionLog"]] = relationship(back_populates="message")
+    session: Mapped["ChatSession"] = relationship(
+        back_populates="messages"
+    )
 
+    retrieval_traces: Mapped[list["RetrievalTrace"]] = relationship(
+        back_populates="message"
+    )
+
+    intent_decision_logs: Mapped[list["IntentDecisionLog"]] = relationship(
+        back_populates="message"
+    )
+
+    # ── indexes ───────────────────────────────────────────────────────────────
+    __table_args__ = (
+        # 🔥 CRITICAL: fast chat history retrieval (ordered)
+        Index(
+            "ix_chat_messages_session_time",
+            "session_id",
+            "created_at"
+        ),
+    )
 
 # ═════════════════════════════════════════════════════════════════════════════
 # LEAD PIPELINE — Lead, LeadFlowEvent
@@ -702,4 +810,46 @@ class Analytics(Base):
 
     __table_args__ = (
         UniqueConstraint("client_id", "date", name="uq_analytics_client_date"),
+    )
+
+
+class FailedJob(Base):
+    __tablename__ = "failed_jobs"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True
+    )
+
+    job_id: Mapped[str] = mapped_column(
+        String(36),
+        index=True,
+        nullable=False
+    )
+
+    client_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False
+    )
+
+    error: Mapped[str] = mapped_column(
+        Text,
+        nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False
+    )
+
+    # ── indexes ─────────────────────────────────────────
+    __table_args__ = (
+        # 🔥 Fast lookup for debugging failed jobs
+        Index("ix_failed_jobs_client_time", "client_id", "created_at"),
+
+        # 🔥 Fast lookup by job_id (optional but useful)
+        Index("ix_failed_jobs_job_id", "job_id"),
     )

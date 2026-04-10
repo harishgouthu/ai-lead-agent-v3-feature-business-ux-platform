@@ -11,7 +11,7 @@ from typing import Union
 import faiss
 import numpy as np
 from filelock import FileLock
-
+from collections import OrderedDict
 from app.core.config import get_settings
 from app.rag.embeddings import EMBEDDING_DIM
 
@@ -25,8 +25,8 @@ class VectorStoreManager:
     def __init__(self, dim: int = EMBEDDING_DIM):
         self.dim = dim
 
-        self._cache: dict[str, faiss.IndexIDMap2] = {}
-        self._metadata_cache: dict[str, dict[int, str]] = {}
+        self._cache: OrderedDict[str, faiss.IndexIDMap2] = OrderedDict()
+        self._metadata_cache: OrderedDict[str, dict[int, str]] = OrderedDict()
 
         self._locks: dict[str, asyncio.Lock] = {}
         self._base: Path | None = None
@@ -142,32 +142,52 @@ class VectorStoreManager:
 
         paths = self._paths(client_id)
 
-        if client_id not in self._cache:
+        # ✅ If already cached → mark as recently used
+        if client_id in self._cache:
+            self._cache.move_to_end(client_id)
+            self._metadata_cache.move_to_end(client_id)
+            return self._cache[client_id], paths
 
-            loop = asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
 
-            index = await loop.run_in_executor(
-                None,
-                partial(self._load_index_sync, paths),
+        index = await loop.run_in_executor(
+            None,
+            partial(self._load_index_sync, paths),
+        )
+
+        meta: dict[int, str] = {}
+
+        if paths["meta"].exists():
+            try:
+                raw = paths["meta"].read_text(encoding="utf-8")
+                meta = {int(k): v for k, v in json.loads(raw).items()}
+            except Exception:
+                logger.warning(
+                    "Metadata corrupted client_id=%s",
+                    client_id
+                )
+                meta = {}
+
+        # ✅ Consistency check between FAISS index and metadata
+        if index.ntotal != len(meta):
+            logger.warning(
+                "FAISS index and metadata mismatch | client_id=%s | index=%d meta=%d",
+                client_id,
+                index.ntotal,
+                len(meta),
             )
 
-            self._cache[client_id] = index
+        # ✅ LRU eviction (remove least recently used)
+        MAX_CLIENTS = 100
+        if len(self._cache) >= MAX_CLIENTS:
+            old_client, _ = self._cache.popitem(last=False)
+            self._metadata_cache.pop(old_client, None)
 
-            meta: dict[int, str] = {}
+        # ✅ Add as most recently used
+        self._cache[client_id] = index
+        self._metadata_cache[client_id] = meta
 
-            if paths["meta"].exists():
-                try:
-                    raw = paths["meta"].read_text(encoding="utf-8")
-                    meta = {int(k): v for k, v in json.loads(raw).items()}
-                except Exception:
-                    logger.warning(
-                        "Metadata corrupted client_id=%s",
-                        client_id
-                    )
-
-            self._metadata_cache[client_id] = meta
-
-        return self._cache[client_id], paths
+        return index, paths
 
     # ------------------------------------------------------------------
     # Add Vector
@@ -184,6 +204,30 @@ class VectorStoreManager:
 
             index, paths = await self._get_index(client_id)
 
+            meta = self._metadata_cache.get(client_id, {})
+
+            # ✅ FIX: prevent duplicate embedding_ids
+            existing_ids = set(meta.values())
+
+            filtered_vectors = []
+            filtered_ids = []
+
+            for vec, eid in zip(prepared, embedding_ids):
+                if eid in existing_ids:
+                    continue
+                filtered_vectors.append(vec)
+                filtered_ids.append(eid)
+
+            # nothing new to insert
+            if not filtered_vectors:
+                return
+
+            prepared = np.array(filtered_vectors, dtype="float32")
+            embedding_ids = filtered_ids
+
+            # ✅ FIX: normalize vectors for cosine similarity
+            faiss.normalize_L2(prepared)
+
             start_id = index.ntotal
 
             ids = np.arange(
@@ -193,8 +237,6 @@ class VectorStoreManager:
             )
 
             index.add_with_ids(prepared, ids)
-
-            meta = self._metadata_cache.get(client_id, {})
 
             for i, embedding_id in zip(ids.tolist(), embedding_ids):
                 meta[int(i)] = embedding_id
@@ -207,7 +249,6 @@ class VectorStoreManager:
                 None,
                 partial(self._save_index_sync, paths, index, meta),
             )
-
     # ------------------------------------------------------------------
     # Search Path
     # ------------------------------------------------------------------
@@ -217,19 +258,25 @@ class VectorStoreManager:
             client_id: str,
             query_vector,
             top_k: int = 5,
-            allowed_ids: list[str] | None = None,  # 🔥 NEW
+            allowed_ids: list[str] | None = None,
     ):
 
         prepared = self._to_float32(query_vector)
+
+        # ✅ FIX: normalize query vector (for cosine similarity)
+        faiss.normalize_L2(prepared)
 
         index, _ = await self._get_index(client_id)
 
         if index.ntotal == 0:
             return []
 
-        # 🔥 IMPORTANT: increase internal search size if filtering
+        # ✅ Optimize allowed_ids lookup
+        allowed_set = set(allowed_ids) if allowed_ids else None
+
+        # 🔥 Increase internal search size when filtering
         internal_k = top_k
-        if allowed_ids:
+        if allowed_set:
             internal_k = min(index.ntotal, max(top_k * 5, top_k))
 
         loop = asyncio.get_running_loop()
@@ -252,8 +299,8 @@ class VectorStoreManager:
             if not embedding_id:
                 continue
 
-            # 🔥 CORE FIX: filter here
-            if allowed_ids and embedding_id not in allowed_ids:
+            # ✅ Fast filtering using set
+            if allowed_set and embedding_id not in allowed_set:
                 continue
 
             if embedding_id in seen:

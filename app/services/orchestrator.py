@@ -990,7 +990,6 @@ async def process_chat_message(
                                 intent=intent,
                                 fsm_state=fsm_state_after.value,
                                 top_k=5,
-                                document_version=getattr(client, "current_version", None),
                             ),
                         ),
                         timeout=5,

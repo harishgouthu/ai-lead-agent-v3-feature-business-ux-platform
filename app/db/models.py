@@ -259,6 +259,7 @@ class RefreshToken(Base):
 from sqlalchemy import Index, CheckConstraint
 
 
+
 class Document(Base):
     """
     A file uploaded by a client. The source-of-truth for the knowledge base.
@@ -278,6 +279,13 @@ class Document(Base):
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     file_type: Mapped[str] = mapped_column(String(20), nullable=False)
 
+    # 🔥 ELITE++: content hash (for deduplication)
+    file_hash: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True
+    )
+
     status: Mapped[DocumentStatus] = mapped_column(
         Enum(DocumentStatus),
         default=DocumentStatus.pending,
@@ -285,7 +293,7 @@ class Document(Base):
         index=True
     )
 
-    # ✅ NEW: versioning for re-ingestion (CRITICAL)
+    # ✅ Versioning for re-ingestion
     version: Mapped[int] = mapped_column(
         Integer,
         default=1,
@@ -293,7 +301,7 @@ class Document(Base):
         index=True
     )
 
-    # Denormalised counter — canonical count lives in document_chunks.
+    # Denormalised counter — canonical count lives in document_chunks
     chunk_count: Mapped[int] = mapped_column(
         Integer,
         default=0,
@@ -324,7 +332,7 @@ class Document(Base):
         index=True
     )
 
-    # ── relationships ─────────────────────────────────────────────────────────
+    # ── relationships ─────────────────────────────────────────
     client: Mapped["Client"] = relationship(
         back_populates="documents",
         passive_deletes=True
@@ -344,19 +352,28 @@ class Document(Base):
 
     __table_args__ = (
 
+        # 🔥 Deduplication (CRITICAL)
+        UniqueConstraint(
+            "client_id",
+            "file_hash",
+            name="uq_client_file_hash"
+        ),
+
         # 🔥 Active documents filter
         Index("ix_documents_client_active", "client_id", "deleted_at"),
 
         # 🔥 Processing queries
         Index("ix_documents_processing", "status", "client_id"),
 
-        # ✅ NEW: safety for status (extra protection)
+        # 🔥 Fast dedup lookup
+        Index("ix_documents_client_hash", "client_id", "file_hash"),
+
+        # ✅ Status safety
         CheckConstraint(
             "status IN ('pending','processing','ready','failed')",
             name="ck_document_status_valid"
         ),
     )
-
 
 class DocumentChunk(Base):
     __tablename__ = "document_chunks"

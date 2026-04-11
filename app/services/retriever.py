@@ -29,7 +29,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import ContentTypeEnum, DocumentChunk, RetrievalTrace
+from app.db.models import ContentTypeEnum, DocumentChunk, RetrievalTrace, Document
 from app.rag.embeddings import embed_texts
 from app.rag.vector_store import vector_store
 from app.schemas.document import DocumentChunkResponse
@@ -509,7 +509,9 @@ async def retrieve_with_trace(
 ) -> RetrievalResult:
 
     started = perf_counter()
-    intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
+    # intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
+    intent_filters = None
+
 
     query = " ".join((request.query or "").lower().strip().split())
     if not query or len(query) < 3:
@@ -595,13 +597,15 @@ async def retrieve_with_trace(
                         client_id=request.client_id,
                         query_vector=query_vec,
                         top_k=request.top_k * 3,
-                        allowed_ids=candidate_embedding_ids,
+                        # allowed_ids=candidate_embedding_ids,
+                        allowed_ids=None  # 🔥 TEMP DEBUG
                     ),
                     timeout=5,
                 )
             except Exception:
                 logger.exception("Vector search failed")
                 vector_results = []
+        print("vector_results:", vector_results)
 
         keyword_rows = await keyword_search(
             db,

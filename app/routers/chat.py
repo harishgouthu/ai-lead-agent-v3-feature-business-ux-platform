@@ -36,7 +36,7 @@ from app.services.chat_helpers import (
     is_lead_captured,
     record_metrics,
 )
-
+from app.services.retriever import retrieve_with_trace
 from app.core.redis_pool import get_redis_pool
 
 logger = logging.getLogger(__name__)
@@ -149,7 +149,6 @@ async def create_public_chat_token(
 
 
 
-
 @router.post("/{client_id}", response_model=ChatResponse)
 async def chat(
     client_id: str,
@@ -161,16 +160,16 @@ async def chat(
     x_chat_token: str | None = Header(default=None),
 ) -> ChatResponse:
     """
-    🔥 Elite++ Chat Endpoint (Final)
+    ELITE++ Chat Endpoint (Final)
 
-    Features:
-      - Distributed lock (dynamic TTL)
-      - Redis rate limiting (per session)
-      - Tenant + token validation
-      - Safe input sanitization
-      - Timeout-protected orchestrator
-      - Full observability (request_id, metrics)
-      - Strong error handling + rollback
+    ✔ Distributed lock (race-safe)
+    ✔ Rate limiting
+    ✔ Tenant + token validation (strict)
+    ✔ Input sanitization + validation
+    ✔ Timeout-protected orchestrator
+    ✔ Observability
+    ✔ Failure-safe (no leaks)
+    ✔ UI-safe (no response changes)
     """
 
     start_time = time.perf_counter()
@@ -179,7 +178,9 @@ async def chat(
     session_key = f"chat_lock:{client_id}:{session_id}"
 
     settings = get_settings()
-    lock_ttl = max(30, getattr(settings, "chat_timeout_seconds", 30))
+
+    # 🔴 Slight buffer to prevent lock expiry mid-processing
+    lock_ttl = max(60, getattr(settings, "chat_timeout_seconds", 30) + 10)
 
     # ---------------- Distributed Lock ----------------
     try:
@@ -215,20 +216,25 @@ async def chat(
         if not client.is_active:
             raise HTTPException(status_code=403, detail="Tenant inactive.")
 
-        # ---------------- Token Validation ----------------
+        # ---------------- Token Validation (ELITE++) ----------------
         if x_chat_token:
             try:
                 chat_payload = decode_token(x_chat_token)
             except Exception:
                 raise HTTPException(status_code=401, detail="Invalid chat session token.")
 
-            if chat_payload.get("sid") != session_id:
+            # 🔥 STRICT validation
+            if str(chat_payload.get("sid")) != str(session_id):
                 raise HTTPException(status_code=403, detail="Session token mismatch.")
+
+            if str(chat_payload.get("client_id")) != str(client_id):
+                raise HTTPException(status_code=403, detail="Invalid client for token.")
 
         # ---------------- Input Sanitization ----------------
         clean_message = sanitize_text(payload.message or "", max_len=4000)
 
-        if not clean_message:
+        # 🔴 Strong validation (anti-abuse)
+        if not clean_message.strip():
             return ChatResponse(
                 session_id=0,
                 message="",
@@ -237,6 +243,9 @@ async def chat(
                 retrieved_chunk_ids=[],
                 retrieval_trace_id=None,
             )
+
+        if len(clean_message) > 4000:
+            raise HTTPException(status_code=400, detail="Message too long.")
 
         # ---------------- Process Chat (Timeout Protected) ----------------
         try:
@@ -300,7 +309,6 @@ async def chat(
             }
         )
 
-        # record failure metrics
         record_metrics(
             client_id=client_id,
             session_id=session_id,
@@ -319,13 +327,8 @@ async def chat(
             },
         ) from e
 
-
     finally:
-
         try:
-
             await release_distributed_lock(session_key)
-
         except Exception:
-
             logger.warning("Failed to release lock: %s", session_key)

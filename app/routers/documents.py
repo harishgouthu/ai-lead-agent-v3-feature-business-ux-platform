@@ -10,7 +10,8 @@ Admin scope: requires explicit `client_id` query param.
 """
 
 import logging
-
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from fastapi.params import Param
 from sqlalchemy import func, select, update
@@ -104,6 +105,9 @@ def _enforce_document_scope(user: User, doc: Document, scoped_client_id: str | N
     response_model=DocumentUploadResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
+
+
+
 async def upload_document(
     file: UploadFile = File(...),
     client_id: str | None = Query(default=None),
@@ -130,11 +134,11 @@ async def upload_document(
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"File type '.{ext}' not allowed. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}"
+            detail=f"File type '.{ext}' not allowed."
         )
 
     # ─────────────────────────────────────────────
-    # 🔐 STREAM READ + HASH (CRITICAL FIX)
+    # 🔐 STREAM READ + HASH
     # ─────────────────────────────────────────────
     import hashlib
 
@@ -143,17 +147,14 @@ async def upload_document(
     total_size = 0
 
     while True:
-        chunk = await file.read(1024 * 1024)  # 1MB chunks
+        chunk = await file.read(1024 * 1024)
         if not chunk:
             break
 
         total_size += len(chunk)
 
         if total_size > MAX_FILE_SIZE_BYTES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"File too large. Maximum size is {MAX_FILE_SIZE_MB}MB."
-            )
+            raise HTTPException(status_code=400, detail="File too large.")
 
         hasher.update(chunk)
         content_chunks.append(chunk)
@@ -165,14 +166,7 @@ async def upload_document(
     file_hash = hasher.hexdigest()
 
     # ─────────────────────────────────────────────
-    # 🔐 MIME validation
-    # ─────────────────────────────────────────────
-    content_type = file.content_type or ""
-    if not any(t in content_type for t in ["text", "pdf", "html"]):
-        logger.warning("Suspicious MIME type: %s", content_type)
-
-    # ─────────────────────────────────────────────
-    # 🔴 Deduplication
+    # 🔴 FAST DEDUP CHECK
     # ─────────────────────────────────────────────
     existing_doc = (
         await db.execute(
@@ -185,7 +179,7 @@ async def upload_document(
     ).scalar_one_or_none()
 
     if existing_doc:
-        job = await get_latest_job(document_id=existing_doc.id, db=db)
+        job = await get_latest_job(existing_doc.id, db)
 
         return DocumentUploadResponse(
             document_id=existing_doc.id,
@@ -194,56 +188,78 @@ async def upload_document(
         )
 
     # ─────────────────────────────────────────────
-    # 🔴 TRANSACTION
+    # 🔴 SAFE INSERT + FILE SAVE
     # ─────────────────────────────────────────────
     try:
-        async with db.begin():
+        # ✅ STEP 1: DB insert FIRST (no file yet)
+        doc = Document(
+            client_id=scoped_client_id,
+            filename=filename,  # temporary
+            file_type=ext,
+            status=DocumentStatus.pending,
+            version=1,
+            file_hash=file_hash,
+        )
 
-            saved_path = await document_store.save(
-                scoped_client_id,
-                filename,
-                content,
-            )
+        db.add(doc)
+        await db.flush()  # may raise IntegrityError
 
-            doc = Document(
-                client_id=scoped_client_id,
-                filename=saved_path.name,
-                file_type=ext,
-                status=DocumentStatus.pending,
-                version=1,
-                file_hash=file_hash,
-            )
+        # ✅ STEP 2: Save file ONLY after DB success
+        saved_path = await document_store.save(
+            scoped_client_id,
+            filename,
+            content,
+        )
 
-            db.add(doc)
-            await db.flush()
+        doc.filename = saved_path.name
 
-            job = await create_ingestion_job(
-                document_id=doc.id,
-                client_id=scoped_client_id,
-                db=db,
-            )
+        # ✅ STEP 3: Create ingestion job
+        job = await create_ingestion_job(
+            document_id=doc.id,
+            client_id=scoped_client_id,
+            db=db,
+        )
 
-    except Exception:
-        logger.exception("upload_transaction_failed")
+        await db.commit()
 
-        # 🔴 Cleanup file if DB fails
-        try:
-            if "saved_path" in locals():
-                await asyncio.to_thread(
-                    document_store.delete,
-                    scoped_client_id,
-                    saved_path.name,
+    # ─────────────────────────────────────────────
+    # 🔴 RACE CONDITION HANDLING (CRITICAL)
+    # ─────────────────────────────────────────────
+    except IntegrityError:
+        await db.rollback()
+
+        existing_doc = (
+            await db.execute(
+                select(Document).where(
+                    Document.client_id == scoped_client_id,
+                    Document.file_hash == file_hash,
+                    Document.deleted_at.is_(None),
                 )
-        except Exception:
-            logger.exception("file_cleanup_failed_after_upload_error")
+            )
+        ).scalar_one()
+
+        job = await get_latest_job(existing_doc.id, db)
+
+        return DocumentUploadResponse(
+            document_id=existing_doc.id,
+            job_id=job.id if job else None,
+            status=job.status if job else IngestionStatus.queued,
+        )
+
+    # ─────────────────────────────────────────────
+    # 🔴 GENERIC FAILURE
+    # ─────────────────────────────────────────────
+    except Exception as e:
+        logger.exception("upload_transaction_failed")
+        await db.rollback()
 
         raise HTTPException(
             status_code=500,
             detail="Failed to upload document",
-        )
+        ) from e
 
     # ─────────────────────────────────────────────
-    # ✅ Response
+    # ✅ SUCCESS
     # ─────────────────────────────────────────────
     return DocumentUploadResponse(
         document_id=doc.id,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 """
-workers/ingestion_worker.py — ELITE+++ Production Ingestion Worker (FINAL)
+workers/ingestion_worker.py — ELITE+++ Production Ingestion Worker (FINAL FIXED)
 """
 
 import asyncio
@@ -18,8 +18,12 @@ from app.core.redis import get_redis_settings
 from app.core.redis_pool import get_redis_pool, close_redis_pool
 from app.db.session import AsyncSessionLocal
 from app.services.ingestion import run_ingestion_job
-from app.db.models import IngestionJob, FailedJob
-from app.db.models import utcnow  # make sure this exists
+from app.db.models import (
+    IngestionJob,
+    FailedJob,
+    IngestionStatus,
+    utcnow,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +33,7 @@ logger = logging.getLogger(__name__)
 REDIS_JOB_TTL = int(os.getenv("REDIS_JOB_TTL", 86400))
 INGESTION_TIMEOUT = int(os.getenv("INGESTION_TIMEOUT", 600))
 MAX_CONCURRENT_JOBS = int(os.getenv("MAX_CONCURRENT_JOBS", 5))
+
 MODEL_NAME = os.getenv(
     "RERANK_MODEL",
     "cross-encoder/ms-marco-MiniLM-L-6-v2"
@@ -36,41 +41,41 @@ MODEL_NAME = os.getenv(
 
 INGESTION_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
 
+# =========================================================
+# 🔥 LAZY MODEL
+# =========================================================
+_reranker = None
+
+
+async def get_reranker():
+    global _reranker
+    if _reranker is None:
+        loop = asyncio.get_event_loop()
+        _reranker = await loop.run_in_executor(
+            None,
+            lambda: CrossEncoder(MODEL_NAME, device="cpu")
+        )
+        logger.info("reranker_loaded model=%s", MODEL_NAME)
+    return _reranker
+
 
 # =========================================================
-# 🔥 STARTUP
+# 🔥 STARTUP / SHUTDOWN
 # =========================================================
 async def startup(ctx: dict):
-    try:
-        ctx["redis"] = await get_redis_pool()
-        logger.info("redis_connected=true")
-    except Exception:
-        logger.exception("redis_init_failed")
-        raise
-
-    try:
-        ctx["reranker"] = CrossEncoder(MODEL_NAME, device="cpu")
-        logger.info("reranker_loaded model=%s", MODEL_NAME)
-    except Exception:
-        logger.exception("reranker_load_failed")
-        ctx["reranker"] = None
+    ctx["redis"] = await get_redis_pool()
+    ctx["reranker"] = None
+    logger.info("worker_started")
 
 
-# =========================================================
-# 🛑 SHUTDOWN
-# =========================================================
 async def shutdown(ctx: dict):
-    try:
-        await close_redis_pool()
-        logger.info("redis_closed=true")
-    except Exception:
-        logger.exception("redis_close_failed")
+    await close_redis_pool()
+    logger.info("worker_shutdown")
 
 
 # =========================================================
 # 🧠 HELPERS
 # =========================================================
-
 async def _set_status(redis, job_id: str, payload: dict, attempt: int):
     if not redis:
         return
@@ -93,42 +98,46 @@ async def _acquire_job_lock(db, job_id: str):
     return result.scalar_one_or_none()
 
 
-async def _handle_failure(db, job: IngestionJob, client_id: str, error: str):
+async def _handle_failure(db, job: IngestionJob | None, client_id: str, error: str):
     try:
-        db.add(FailedJob(
-            job_id=job.id,
-            client_id=client_id,
-            error=error[:2000],
-            retry_count=job.attempt
-        ))
+        if job:
+            db.add(FailedJob(
+                job_id=job.id,
+                client_id=client_id,
+                error=error[:2000],
+                retry_count=job.attempt,
+            ))
         await db.commit()
     except Exception:
-        logger.exception("failed_job_insert_failed job_id=%s", job.id)
+        job_id_safe = job.id if job else "unknown"
+        logger.exception("failed_job_insert_failed job_id=%s", job_id_safe)
 
 
-async def _schedule_retry(db, job: IngestionJob):
+async def _schedule_retry(db, job: IngestionJob | None):
+    if not job:
+        return
+
     job.attempt += 1
 
     if job.attempt >= job.max_attempts:
-        job.status = "failed"
+        job.status = IngestionStatus.failed
         logger.error("job_max_retries_exceeded job_id=%s", job.id)
     else:
-        delay = 30 * job.attempt  # exponential-ish backoff
+        delay = 30 * job.attempt
         job.next_retry_at = utcnow() + timedelta(seconds=delay)
-        job.status = "queued"
+        job.status = IngestionStatus.queued
 
     await db.commit()
 
-
 # =========================================================
-# 🔹 MAIN JOB
+# 🔹 MAIN JOB (FINAL FIXED)
 # =========================================================
 async def process_document(ctx: dict, job_id: str, client_id: str) -> dict:
     started = perf_counter()
     attempt = ctx.get("job_try", 1)
 
     redis = ctx.get("redis")
-    reranker = ctx.get("reranker")
+    reranker = await get_reranker()
 
     logger.info(
         "ingestion_start job_id=%s client_id=%s attempt=%d",
@@ -137,6 +146,8 @@ async def process_document(ctx: dict, job_id: str, client_id: str) -> dict:
 
     async with INGESTION_SEMAPHORE:
         async with AsyncSessionLocal() as db:
+            job = None
+
             try:
                 # 🔒 Lock job
                 job = await _acquire_job_lock(db, job_id)
@@ -144,28 +155,30 @@ async def process_document(ctx: dict, job_id: str, client_id: str) -> dict:
                 if not job:
                     raise ValueError("Job not found")
 
-                if job.status.value == "done":
+                # ✅ Already done
+                if job.status == IngestionStatus.done:
                     return {
                         "job_id": job_id,
                         "status": "skipped",
-                        "client_id": client_id,
                         "chunks": job.processed_chunks or 0,
                     }
 
-                if job.status.value == "cancelled":
+                # ✅ Cancelled
+                if job.status == IngestionStatus.cancelled:
                     return {"job_id": job_id, "status": "cancelled"}
 
-                # ✅ Update DB status
-                job.status = "processing"
+                # ✅ FIX: proper enum (no "processing")
+                job.status = IngestionStatus.chunking
                 job.worker_id = os.getenv("HOSTNAME", "worker")
+
                 await db.commit()
 
                 await _set_status(redis, job_id, {
-                    "status": "processing",
+                    "status": IngestionStatus.chunking.value,
                     "attempt": attempt,
                 }, attempt)
 
-                # ⏱ Run ingestion
+                # 🔥 RUN ingestion pipeline
                 job = await asyncio.wait_for(
                     run_ingestion_job(
                         job_id=job_id,
@@ -179,33 +192,40 @@ async def process_document(ctx: dict, job_id: str, client_id: str) -> dict:
 
                 duration = int((perf_counter() - started) * 1000)
 
+                # ✅ SAFE handling (NO None crash)
+                chunks = job.processed_chunks if job else 0
+                status = job.status.value if job else "failed"
+                job_id_safe = str(job.id) if job else job_id
+
                 logger.info(
                     "ingestion_complete job_id=%s chunks=%d latency_ms=%d",
-                    job_id,
-                    job.processed_chunks or 0,
+                    job_id_safe,
+                    chunks,
                     duration,
                 )
 
-                await _set_status(redis, job_id, {
-                    "status": job.status.value,
-                    "chunks": job.processed_chunks or 0,
+                await _set_status(redis, job_id_safe, {
+                    "status": status,
+                    "chunks": chunks,
                     "latency_ms": duration,
                 }, attempt)
 
                 return {
-                    "job_id": str(job.id),
-                    "status": job.status.value,
+                    "job_id": job_id_safe,
+                    "status": status,
                     "client_id": client_id,
-                    "chunks": job.processed_chunks or 0,
+                    "chunks": chunks,
                     "latency_ms": duration,
                 }
 
             except asyncio.TimeoutError:
+                job_id_safe = job.id if job else job_id
+
                 await db.rollback()
 
-                logger.error("ingestion_timeout job_id=%s", job_id)
+                logger.error("ingestion_timeout job_id=%s", job_id_safe)
 
-                await _set_status(redis, job_id, {"status": "timeout"}, attempt)
+                await _set_status(redis, job_id_safe, {"status": "timeout"}, attempt)
 
                 await _handle_failure(db, job, client_id, "timeout")
                 await _schedule_retry(db, job)
@@ -213,14 +233,16 @@ async def process_document(ctx: dict, job_id: str, client_id: str) -> dict:
                 raise
 
             except Exception as exc:
+                job_id_safe = job.id if job else job_id
+
                 await db.rollback()
 
                 logger.exception(
                     "ingestion_failed job_id=%s attempt=%d",
-                    job_id, attempt
+                    job_id_safe, attempt
                 )
 
-                await _set_status(redis, job_id, {
+                await _set_status(redis, job_id_safe, {
                     "status": "failed",
                     "error": str(exc)[:300],
                 }, attempt)
@@ -229,8 +251,6 @@ async def process_document(ctx: dict, job_id: str, client_id: str) -> dict:
                 await _schedule_retry(db, job)
 
                 raise
-
-
 # =========================================================
 # ⚙️ WORKER SETTINGS
 # =========================================================
@@ -241,8 +261,9 @@ class WorkerSettings:
     on_startup = startup
     on_shutdown = shutdown
 
+    retry_jobs = True
     max_tries = 3
-    job_timeout = 900
+    job_timeout = 300
     keep_result = 172800
     poll_delay = 0.5
     max_jobs = int(os.getenv("ARQ_MAX_JOBS", 5))

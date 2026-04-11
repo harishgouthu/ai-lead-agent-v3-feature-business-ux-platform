@@ -260,6 +260,9 @@ class VectorStoreManager:
             top_k: int = 5,
             allowed_ids: list[str] | None = None,
     ):
+        print("FAISS SEARCH CALLED")
+        print("client_id:", client_id)
+        print("allowed_ids:", allowed_ids)
 
         prepared = self._to_float32(query_vector)
 

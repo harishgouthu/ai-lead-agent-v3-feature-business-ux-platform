@@ -12,7 +12,6 @@ logger = logging.getLogger(__name__)
 _redis_pool: Optional = None
 _pool_lock = asyncio.Lock()
 
-
 async def get_redis_pool():
     """
     ELITE+++ Redis pool manager
@@ -20,16 +19,21 @@ async def get_redis_pool():
     ✔ Singleton (race-safe)
     ✔ Retry-safe
     ✔ Timeout protected
-    ✔ Auto-reconnect capable
+    ✔ Auto-reconnect capable (FIXED)
     """
 
     global _redis_pool
 
     # ─────────────────────────────────────
-    # 🔴 Fast path
+    # 🔴 Fast path + HEALTH CHECK (NEW)
     # ─────────────────────────────────────
     if _redis_pool is not None:
-        return _redis_pool
+        try:
+            await asyncio.wait_for(_redis_pool.ping(), timeout=2)
+            return _redis_pool
+        except Exception:
+            logger.warning("redis_pool_stale_reconnecting")
+            _redis_pool = None  # force recreate
 
     # ─────────────────────────────────────
     # 🔴 Lock to prevent race condition
@@ -48,6 +52,9 @@ async def get_redis_pool():
                     timeout=5,
                 )
 
+                # 🔥 verify immediately
+                await _redis_pool.ping()
+
                 logger.info("Redis pool created successfully")
                 return _redis_pool
 
@@ -60,7 +67,6 @@ async def get_redis_pool():
                 await asyncio.sleep(1 * (attempt + 1))
 
         raise RuntimeError("Failed to create Redis pool after retries")
-
 
 async def close_redis_pool():
     """

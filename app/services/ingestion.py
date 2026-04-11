@@ -981,6 +981,7 @@ async def recover_failed_chunks(redis) -> int:
         return requeued
 
 
+
 async def run_ingestion_job(
     job_id: str,
     db: AsyncSession,
@@ -990,17 +991,11 @@ async def run_ingestion_job(
     start_time = time.time()
     job = None
     document = None
-    VECTOR_FAILURE_THRESHOLD = 5
-    vector_failures = 0
-    MAX_CHUNKS = 5000  # 🔴 safety limit
 
     try:
-        job_uuid = uuid.UUID(job_id)
-
-        # 🔒 LOCK
         result = await db.execute(
             select(IngestionJob)
-            .where(IngestionJob.id == job_uuid)
+            .where(IngestionJob.id == job_id)
             .with_for_update(skip_locked=True)
         )
         job = result.scalar_one_or_none()
@@ -1009,8 +1004,10 @@ async def run_ingestion_job(
             logger.warning("job_locked_or_missing", extra={"job_id": job_id})
             return None
 
-        if job.status not in [IngestionStatus.queued, IngestionStatus.failed]:
+        if job.status in [IngestionStatus.done, IngestionStatus.cancelled]:
             return job
+
+        logger.info(f"RUN_INGESTION START job_id={job_id} status={job.status}")
 
         # 📄 Document
         document = (
@@ -1031,213 +1028,168 @@ async def run_ingestion_job(
         job.worker_id = _WORKER_ID
         job.last_error = None
 
-        loop = asyncio.get_running_loop()
-
         # =========================================================
         # 🧩 CHUNKING
         # =========================================================
-        async with db.begin():
-            job.status = IngestionStatus.chunking
-            document.status = DocumentStatus.processing
+        job.status = IngestionStatus.chunking
+        document.status = DocumentStatus.processing
+        await db.flush()
 
-            source_path = document_store.safe_path(
-                job.client_id,
-                document.filename
+        loop = asyncio.get_running_loop()
+
+        source_path = document_store.safe_path(
+            job.client_id,
+            document.filename
+        )
+
+        chunk_texts = await asyncio.wait_for(
+            loop.run_in_executor(None, partial(_parse_and_chunk, source_path)),
+            timeout=60
+        )
+
+        if not chunk_texts:
+            raise ValueError("No content extracted")
+
+        job.total_chunks = len(chunk_texts)
+
+        # 🔴 Clean old chunks
+        await db.execute(
+            update(DocumentChunk)
+            .where(
+                DocumentChunk.document_id == job.document_id,
+                DocumentChunk.client_id == job.client_id,
+                DocumentChunk.deleted_at.is_(None),
+                DocumentChunk.document_version < document.version
+            )
+            .values(deleted_at=utcnow())
+        )
+
+        # Create chunks
+        chunk_rows = []
+        seen_hashes = set()
+
+        for idx, (content, ctype) in enumerate(chunk_texts):
+            chunk_hash = hashlib.sha256(content.encode()).hexdigest()
+
+            if chunk_hash in seen_hashes:
+                continue
+            seen_hashes.add(chunk_hash)
+
+            chunk = DocumentChunk(
+                document_id=job.document_id,
+                client_id=job.client_id,
+                chunk_index=idx,
+                chunk_hash=chunk_hash,
+                content=content,
+                token_count=count_tokens(content),
+                content_type=ctype,
+                embedding_model=_EMBEDDING_MODEL,
+                embedding_status="pending",
+                retry_count=0,
+                index_version=document.version,
+                document_version=document.version,
             )
 
-            chunk_texts = await asyncio.wait_for(
-                loop.run_in_executor(None, partial(_parse_and_chunk, source_path)),
-                timeout=60
-            )
+            db.add(chunk)
+            chunk_rows.append(chunk)
 
-            if not chunk_texts:
-                raise ValueError("No content extracted")
-
-            # 🔴 FIX 1: chunk safety limit
-            if len(chunk_texts) > MAX_CHUNKS:
-                raise ValueError("Document too large after chunking")
-
-            job.total_chunks = len(chunk_texts)
-            job.processed_chunks = 0
-
-            # 🔴 Version-safe soft delete
-            await db.execute(
-                update(DocumentChunk)
-                .where(
-                    DocumentChunk.document_id == job.document_id,
-                    DocumentChunk.client_id == job.client_id,
-                    DocumentChunk.deleted_at.is_(None),
-                    DocumentChunk.document_version < document.version
-                )
-                .values(deleted_at=utcnow())
-            )
-
-            # 🔴 Idempotency check
-            existing = await db.execute(
-                select(DocumentChunk.id).where(
-                    DocumentChunk.document_id == job.document_id,
-                    DocumentChunk.client_id == job.client_id,
-                    DocumentChunk.document_version == document.version,
-                    DocumentChunk.deleted_at.is_(None),
-                )
-            )
-            if existing.first():
-                logger.warning("chunks_already_exist_skipping", extra={"job_id": job_id})
-                return job
-
-            chunk_rows = []
-            seen_hashes = set()
-
-            for idx, (content, ctype) in enumerate(chunk_texts):
-                chunk_hash = hashlib.sha256(content.encode()).hexdigest()
-
-                if chunk_hash in seen_hashes:
-                    continue
-                seen_hashes.add(chunk_hash)
-
-                chunk = DocumentChunk(
-                    document_id=job.document_id,
-                    client_id=job.client_id,
-                    chunk_index=idx,
-                    chunk_hash=chunk_hash,
-                    content=content,
-                    token_count=count_tokens(content),
-                    content_type=ctype,
-                    embedding_model=_EMBEDDING_MODEL,
-                    embedding_status="pending",
-                    retry_count=0,
-                    index_version=document.version,
-                    document_version=document.version,
-                )
-
-                db.add(chunk)
-                chunk_rows.append(chunk)
-
+        job.processed_chunks = 0
         await db.commit()
 
         # =========================================================
-        # 🧠 EMBEDDING + INDEXING
+        # 🧠 EMBEDDING (FIXED)
         # =========================================================
+        job.status = IngestionStatus.embedding
+        await db.flush()
 
-        # 🔴 FIX 2: SAFE vector cleanup (version-aware)
+        # 🔥 CLEAN VECTOR STORE
         await vector_store.delete_by_filter(
             job.client_id,
-            {
-                "document_id": job.document_id,
-                "document_version": {"$lt": document.version},
-            }
+            {"document_id": job.document_id}
         )
-
-        async with db.begin():
-            job.status = IngestionStatus.embedding
 
         for batch_start in range(0, len(chunk_rows), _EMBED_BATCH_SIZE):
 
             batch_rows = chunk_rows[batch_start: batch_start + _EMBED_BATCH_SIZE]
             texts = [c.content for c in batch_rows]
 
-            vectors = await asyncio.wait_for(embed_texts(texts), timeout=60)
+            # ✅ RUN IN EXECUTOR
+            vectors = await loop.run_in_executor(
+                None,
+                partial(embed_texts, texts)
+            )
 
-            if not vectors or len(vectors) != len(texts):
-                raise ValueError("Embedding mismatch")
+            # ✅ VALIDATION
+            if not vectors or not isinstance(vectors[0], (list, tuple)):
+                raise ValueError(f"Invalid embeddings: {vectors[:2]}")
+
+            if not isinstance(vectors[0][0], (float, int)):
+                raise ValueError(f"Non-numeric embeddings: {vectors[0]}")
+
+            vectors = [list(map(float, v)) for v in vectors]
 
             batch_ids = []
-            metadata = []
 
             for row in batch_rows:
-                hash_part = hashlib.md5(row.content.encode()).hexdigest()[:8]
-                eid = f"{job.document_id}:{row.chunk_index}:{hash_part}"
-
+                eid = f"{job.document_id}:{row.chunk_index}"
                 row.embedding_id = eid
                 batch_ids.append(eid)
 
-                metadata.append({
-                    "embedding_id": eid,
-                    "document_id": row.document_id,
-                    "content_type": row.content_type.value,
-                    "document_version": document.version,
-                    "embedding_model": _EMBEDDING_MODEL,
-                })
-
-            try:
-                await asyncio.wait_for(
-                    vector_store.add(job.client_id, vectors, batch_ids, metadata),
-                    timeout=60,
+            if len(vectors) != len(batch_ids):
+                raise ValueError(
+                    f"Mismatch → vectors:{len(vectors)} ids:{len(batch_ids)}"
                 )
-                vector_failures = 0
+
+            # ✅ CORRECT CALL
+            try:
+                await vector_store.add(
+                    job.client_id,
+                    vectors,
+                    batch_ids
+                )
+
+                for row in batch_rows:
+                    row.embedding_status = "indexed"
+                    row.embedding_created_at = utcnow()
 
             except Exception:
-                vector_failures += 1
-
                 for row in batch_rows:
                     row.embedding_status = "failed"
                     row.retry_count += 1
-
-                if vector_failures >= VECTOR_FAILURE_THRESHOLD:
-                    job.status = IngestionStatus.failed
-                    job.last_error = "vector_store_unstable"
-
-                    # 🔴 FIX 3: exponential backoff
-                    job.next_retry_at = utcnow() + timedelta(seconds=30 * job.attempt)
-
-                    await db.commit()
-                    raise RuntimeError("Vector store unstable")
-
-                continue
-
-            for row in batch_rows:
-                row.embedding_status = "indexed"
-                row.embedding_created_at = utcnow()
+                raise
 
             job.processed_chunks += len(batch_ids)
-
-            if job.processed_chunks % 200 == 0:
-                await db.commit()
 
         await db.commit()
 
         # =========================================================
         # ✅ FINALIZE
         # =========================================================
-        async with db.begin():
-            job.status = IngestionStatus.done
-            job.finished_at = utcnow()
+        job.status = IngestionStatus.done
+        job.finished_at = utcnow()
 
-            document.status = DocumentStatus.ready
-            document.chunk_count = job.processed_chunks
-            document.processed_at = utcnow()
-            document.error_message = None
+        document.status = DocumentStatus.ready
+        document.chunk_count = job.processed_chunks
+        document.processed_at = utcnow()
 
-        # 🔴 FIX 4: metrics logging
+        await db.commit()
+
         logger.info("ingestion_complete", extra={
             "job_id": job_id,
             "chunks": job.processed_chunks,
-            "duration_sec": round(time.time() - start_time, 2),
         })
 
         return job
 
     except Exception as exc:
-
         logger.exception("ingestion_failed", extra={"job_id": job_id})
 
         if job:
             job.status = IngestionStatus.failed
             job.last_error = str(exc)
-            job.finished_at = utcnow()
-
-            job.next_retry_at = utcnow() + timedelta(seconds=30 * job.attempt)
-
-            db.add(FailedJob(
-                job_id=job.id,
-                client_id=job.client_id,
-                error=str(exc)[:2000],
-                retry_count=job.attempt,
-            ))
 
         if document:
             document.status = DocumentStatus.failed
-            document.error_message = str(exc)
 
         await db.commit()
         return job

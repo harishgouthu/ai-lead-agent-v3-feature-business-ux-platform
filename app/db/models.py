@@ -357,6 +357,7 @@ class Document(Base):
         ),
     )
 
+
 class DocumentChunk(Base):
     __tablename__ = "document_chunks"
 
@@ -376,16 +377,25 @@ class DocumentChunk(Base):
         index=True,
     )
 
+    # 🔴 NEW: CRITICAL (prevents mixing old/new embeddings)
+    document_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        index=True,
+    )
+
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
 
     chunk_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+
     retry_count: Mapped[int] = mapped_column(
         Integer,
         default=0,
         nullable=False,
         index=True
     )
+
     token_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     embedding_id: Mapped[str | None] = mapped_column(
@@ -400,7 +410,6 @@ class DocumentChunk(Base):
         nullable=False,
     )
 
-    # ✅ KEEP STRING BUT SAFE
     embedding_status: Mapped[str] = mapped_column(
         String(16),
         default="pending",
@@ -413,6 +422,12 @@ class DocumentChunk(Base):
         default=1,
         nullable=False,
         index=True,
+    )
+
+    # 🟡 OPTIONAL (future vector DB scaling)
+    vector_namespace: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True
     )
 
     embedding_created_at: Mapped[datetime | None] = mapped_column(
@@ -452,21 +467,21 @@ class DocumentChunk(Base):
 
     __table_args__ = (
 
-        # ✅ CRITICAL FIX: prevent duplicate chunk positions
+        # 🔴 UPDATED: include document_version (CRITICAL FIX)
         UniqueConstraint(
             "document_id",
             "chunk_index",
             "index_version",
+            "document_version",
             name="uq_doc_chunk_position_version",
         ),
 
-        # ✅ SAFE STATUS (no enum used)
         CheckConstraint(
             "embedding_status IN ('pending','indexed','failed')",
             name="ck_embedding_status_valid"
         ),
 
-        # existing indexes ↓
+        # ✅ Prevent duplicate chunks (active only)
         Index(
             "uq_doc_chunk_hash_active",
             "document_id",
@@ -475,6 +490,7 @@ class DocumentChunk(Base):
             postgresql_where=(deleted_at.is_(None)),
         ),
 
+        # ✅ Retrieval optimization
         Index(
             "ix_chunks_retrieval",
             "client_id",
@@ -493,11 +509,15 @@ class DocumentChunk(Base):
         ),
 
         Index("ix_chunks_embedding_status", "client_id", "embedding_status"),
-        Index("ix_chunks_version", "client_id", "index_version"),
+
+        # 🔥 UPDATED: include document_version
+        Index(
+            "ix_chunks_version",
+            "client_id",
+            "index_version",
+            "document_version"
+        ),
     )
-
-
-from sqlalchemy import CheckConstraint, Index
 
 
 class IngestionJob(Base):
@@ -506,6 +526,7 @@ class IngestionJob(Base):
     Supports retries, progress reporting, and worker-level debugging.
     One document may have multiple jobs (e.g. after re-ingestion on model change).
     """
+
     __tablename__ = "ingestion_jobs"
 
     id: Mapped[str] = mapped_column(
@@ -532,7 +553,14 @@ class IngestionJob(Base):
         Enum(IngestionStatus),
         default=IngestionStatus.queued,
         nullable=False,
-        index=True,  # ✅ added for faster filtering
+        index=True,
+    )
+
+    # 🔴 NEW: idempotency protection (CRITICAL)
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        index=True
     )
 
     total_chunks: Mapped[int] = mapped_column(
@@ -565,14 +593,14 @@ class IngestionJob(Base):
         nullable=True
     )
 
-    # ✅ NEW: retry scheduling (important for worker systems)
+    # ✅ Retry scheduling
     next_retry_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
         index=True,
     )
 
-    # ✅ NEW: priority queue support
+    # ✅ Priority queue
     priority: Mapped[int] = mapped_column(
         Integer,
         default=5,
@@ -599,7 +627,7 @@ class IngestionJob(Base):
     worker_id: Mapped[str | None] = mapped_column(
         String(128),
         nullable=True,
-        index=True,  # ✅ helps debugging worker issues
+        index=True,
     )
 
     # ── relationships ─────────────────────────────────────────────────────────
@@ -608,24 +636,46 @@ class IngestionJob(Base):
         passive_deletes=True
     )
 
+    # ── constraints & indexes ─────────────────────────────────────────────────
     __table_args__ = (
 
-        # ✅ CRITICAL: prevent invalid progress state
+        # ✅ Prevent invalid progress
         CheckConstraint(
             "processed_chunks <= total_chunks",
             name="ck_processed_le_total"
         ),
 
-        # ✅ Fast worker pickup queries
+        # 🔴 NEW: prevent duplicate idempotent jobs
+        Index(
+            "uq_ingestion_idempotency",
+            "idempotency_key",
+            unique=True,
+            postgresql_where="idempotency_key IS NOT NULL"
+        ),
+
+        Index(
+            "uq_active_ingestion_job",
+            "document_id",
+            unique=True,
+            postgresql_where="status IN ('queued','chunking','embedding','indexing')"
+        ),
+        # ⚠️ OPTIONAL (use ONLY if not using partial index below)
+        # Prevent multiple active jobs per document
+        # UniqueConstraint(
+        #     "document_id",
+        #     "status",
+        #     name="uq_active_ingestion_job"
+        # ),
+
+        # ✅ Fast worker queries
         Index("ix_ingestion_status_client", "status", "client_id"),
 
-        # ✅ Retry scheduler optimization
+        # ✅ Retry scheduler
         Index("ix_ingestion_retry", "status", "next_retry_at"),
 
-        # ✅ Priority queue optimization
+        # ✅ Priority queue
         Index("ix_ingestion_priority", "priority", "queued_at"),
     )
-
 
 # ═════════════════════════════════════════════════════════════════════════════
 # CONVERSATION — ChatSession, ChatMessage
@@ -681,8 +731,6 @@ class ChatSession(Base):
 
 
 from sqlalchemy import Index, CheckConstraint
-
-
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
 
@@ -701,7 +749,7 @@ class ChatMessage(Base):
     role: Mapped[MessageRole] = mapped_column(
         Enum(MessageRole),
         nullable=False,
-        index=True,  # ✅ NEW: faster filtering (user/assistant/system)
+        index=True,
     )
 
     content: Mapped[str] = mapped_column(
@@ -715,22 +763,34 @@ class ChatMessage(Base):
         nullable=False
     )
 
+    # 🔴 NEW: idempotency protection (CRITICAL)
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        index=True
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utcnow,
         nullable=False,
-        index=True,  # ✅ helps ordering + range queries
+        index=True,
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True
     )
 
     # ── relationships ─────────────────────────────────────────────────────────
     session: Mapped["ChatSession"] = relationship(
         back_populates="messages",
-        passive_deletes=True,  # ✅ safer cascade handling
+        passive_deletes=True,
     )
 
     retrieval_traces: Mapped[list["RetrievalTrace"]] = relationship(
         back_populates="message",
-        passive_deletes=True,  # ✅ prevents orphan issues
+        passive_deletes=True,
     )
 
     intent_decision_logs: Mapped[list["IntentDecisionLog"]] = relationship(
@@ -741,27 +801,35 @@ class ChatMessage(Base):
     # ── indexes & constraints ─────────────────────────────────────────────────
     __table_args__ = (
 
-        # 🔥 CRITICAL: fast chat history retrieval (ordered)
+        # 🔥 Fast chat history retrieval
         Index(
             "ix_chat_messages_session_time",
             "session_id",
             "created_at"
         ),
 
-        # ✅ NEW: role-based queries optimization
+        # ✅ Role filtering
         Index(
             "ix_chat_messages_role",
             "role"
         ),
 
-        # ✅ NEW: combined query optimization (very useful)
+        # ✅ Combined optimization
         Index(
             "ix_chat_messages_session_role",
             "session_id",
             "role"
         ),
 
-        # ✅ NEW: basic safety (tokens should not be negative)
+        # 🔴 NEW: prevent duplicate messages (idempotency safe)
+        Index(
+            "uq_chat_messages_idempotency",
+            "idempotency_key",
+            unique=True,
+            postgresql_where="idempotency_key IS NOT NULL"
+        ),
+
+        # ✅ Safety
         CheckConstraint(
             "tokens_used >= 0",
             name="ck_tokens_non_negative"
@@ -883,7 +951,11 @@ class RetrievalTrace(Base):
     retrieval_ms: Mapped[int]       = mapped_column(Integer, default=0, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True
+    )
     # ── relationships ─────────────────────────────────────────────────────────
     session: Mapped["ChatSession"] = relationship(back_populates="retrieval_traces")
     message: Mapped["ChatMessage"] = relationship(back_populates="retrieval_traces")
@@ -922,7 +994,11 @@ class IntentDecisionLog(Base):
     classifier_ms:    Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True
+    )
     # ── relationships ─────────────────────────────────────────────────────────
     session: Mapped["ChatSession"] = relationship(back_populates="intent_decision_logs")
     message: Mapped["ChatMessage"] = relationship(back_populates="intent_decision_logs")
@@ -1023,7 +1099,6 @@ class Analytics(Base):
 
 from sqlalchemy import Index, ForeignKey
 
-
 class FailedJob(Base):
     __tablename__ = "failed_jobs"
 
@@ -1032,7 +1107,6 @@ class FailedJob(Base):
         primary_key=True
     )
 
-    # ✅ FIX: link to ingestion job (VERY IMPORTANT)
     job_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("ingestion_jobs.id", ondelete="CASCADE"),
@@ -1052,14 +1126,12 @@ class FailedJob(Base):
         nullable=False
     )
 
-    # ✅ NEW: retry tracking
     retry_count: Mapped[int] = mapped_column(
         Integer,
         default=0,
         nullable=False
     )
 
-    # ✅ NEW: retry scheduling
     next_retry_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
@@ -1072,10 +1144,60 @@ class FailedJob(Base):
         nullable=False
     )
 
+    # 🔴 NEW: relationship (IMPORTANT)
+    job: Mapped["IngestionJob"] = relationship(
+        passive_deletes=True
+    )
+
     __table_args__ = (
+
         Index("ix_failed_jobs_client_time", "client_id", "created_at"),
         Index("ix_failed_jobs_job_id", "job_id"),
 
-        # ✅ NEW: retry worker query optimization
+        # ✅ Retry worker optimization
         Index("ix_failed_jobs_retry", "next_retry_at"),
+
+        # 🔴 NEW: prevent duplicate failure spam
+        Index(
+            "ix_failed_jobs_unique_active",
+            "job_id",
+            "retry_count",
+            unique=True
+        ),
+    )
+
+
+class RateLimitLog(Base):
+    __tablename__ = "rate_limit_logs"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True
+    )
+
+    client_id: Mapped[str] = mapped_column(
+        String(36),
+        index=True
+    )
+
+    ip_address: Mapped[str] = mapped_column(
+        String(64),
+        index=True
+    )
+
+    request_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    window_start: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
+        index=True
+    )
+
+    __table_args__ = (
+        Index("ix_rate_limit_lookup", "client_id", "ip_address", "window_start"),
     )

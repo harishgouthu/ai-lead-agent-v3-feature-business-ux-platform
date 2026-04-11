@@ -26,7 +26,7 @@ from time import perf_counter
 from typing import Any
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ContentTypeEnum, DocumentChunk, RetrievalTrace, Document
@@ -336,15 +336,6 @@ async def keyword_search(
     words = list(set(safe_query.split()))
 
     try:
-        # 🔴 FIX: get latest version (CRITICAL)
-        version_result = await db.execute(
-            select(DocumentChunk.document_version)
-            .where(DocumentChunk.client_id == client_id)
-            .order_by(DocumentChunk.document_version.desc())
-            .limit(1)
-        )
-        latest_version = version_result.scalar_one_or_none() or 1
-
         # ─────────────────────────────
         # Build conditions (word boundary safe)
         # ─────────────────────────────
@@ -357,10 +348,18 @@ async def keyword_search(
 
         stmt = (
             select(DocumentChunk)
+            .join(
+                Document,
+                and_(
+                    Document.id == DocumentChunk.document_id,
+                    Document.client_id == DocumentChunk.client_id,
+                ),
+            )
             .where(
                 DocumentChunk.client_id == client_id,
                 DocumentChunk.deleted_at.is_(None),
-                DocumentChunk.document_version == latest_version,  # 🔥 FIX
+                Document.deleted_at.is_(None),
+                DocumentChunk.document_version == Document.version,
                 or_(*conditions),
             )
             .limit(limit * 3)
@@ -519,19 +518,9 @@ async def retrieve_with_trace(
 
     redis = await get_redis_pool()
 
-    # 🔴 FIX 1: Use Document.version (correct source)
-    doc_version_result = await db.execute(
-        select(Document.version)
-        .where(Document.client_id == request.client_id)
-        .order_by(Document.version.desc())
-        .limit(1)
-    )
-    latest_version = doc_version_result.scalar_one_or_none() or 1
-
     query_hash = hashlib.md5(query.encode()).hexdigest()
 
-    # 🔴 FIX 2: version-aware cache
-    cache_key = f"retrieval:{request.client_id}:{request.intent}:{query_hash}:{request.top_k}:{latest_version}"
+    cache_key = f"retrieval:{request.client_id}:{request.intent}:{query_hash}:{request.top_k}"
 
     # ── CACHE READ ─────────────────────────────
     cached = await redis.get(cache_key)
@@ -650,11 +639,20 @@ async def retrieve_with_trace(
         chunk_rows = (
             await asyncio.wait_for(
                 db.execute(
-                    select(DocumentChunk).where(
+                    select(DocumentChunk)
+                    .join(
+                        Document,
+                        and_(
+                            Document.id == DocumentChunk.document_id,
+                            Document.client_id == DocumentChunk.client_id,
+                        ),
+                    )
+                    .where(
                         DocumentChunk.client_id == request.client_id,
                         DocumentChunk.deleted_at.is_(None),
                         DocumentChunk.embedding_id.in_(embedding_ids),
-                        DocumentChunk.document_version == latest_version,
+                        Document.deleted_at.is_(None),
+                        DocumentChunk.document_version == Document.version,
                     )
                 ),
                 timeout=3,

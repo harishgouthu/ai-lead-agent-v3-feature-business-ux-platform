@@ -134,18 +134,35 @@ async def upload_document(
         )
 
     # ─────────────────────────────────────────────
-    # 🔐 Read file (safe + controlled)
+    # 🔐 STREAM READ + HASH (CRITICAL FIX)
     # ─────────────────────────────────────────────
-    content = await file.read()
+    import hashlib
 
-    if not content:
+    hasher = hashlib.sha256()
+    content_chunks = []
+    total_size = 0
+
+    while True:
+        chunk = await file.read(1024 * 1024)  # 1MB chunks
+        if not chunk:
+            break
+
+        total_size += len(chunk)
+
+        if total_size > MAX_FILE_SIZE_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"File too large. Maximum size is {MAX_FILE_SIZE_MB}MB."
+            )
+
+        hasher.update(chunk)
+        content_chunks.append(chunk)
+
+    if total_size == 0:
         raise HTTPException(status_code=400, detail="File is empty.")
 
-    if len(content) > MAX_FILE_SIZE_BYTES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"File too large. Maximum size is {MAX_FILE_SIZE_MB}MB."
-        )
+    content = b"".join(content_chunks)
+    file_hash = hasher.hexdigest()
 
     # ─────────────────────────────────────────────
     # 🔐 MIME validation
@@ -155,11 +172,8 @@ async def upload_document(
         logger.warning("Suspicious MIME type: %s", content_type)
 
     # ─────────────────────────────────────────────
-    # 🔴 Deduplication (hash)
+    # 🔴 Deduplication
     # ─────────────────────────────────────────────
-    import hashlib
-    file_hash = hashlib.sha256(content).hexdigest()
-
     existing_doc = (
         await db.execute(
             select(Document).where(
@@ -180,19 +194,17 @@ async def upload_document(
         )
 
     # ─────────────────────────────────────────────
-    # 🔴 TRANSACTION (CRITICAL FIX)
+    # 🔴 TRANSACTION
     # ─────────────────────────────────────────────
     try:
         async with db.begin():
 
-            # 💾 Save file FIRST (but track for rollback)
             saved_path = await document_store.save(
                 scoped_client_id,
                 filename,
                 content,
             )
 
-            # 📄 Create document
             doc = Document(
                 client_id=scoped_client_id,
                 filename=saved_path.name,
@@ -205,19 +217,16 @@ async def upload_document(
             db.add(doc)
             await db.flush()
 
-            # 🚀 Create ingestion job
             job = await create_ingestion_job(
                 document_id=doc.id,
                 client_id=scoped_client_id,
                 db=db,
             )
 
-        # commit happens automatically here
-
-    except Exception as e:
+    except Exception:
         logger.exception("upload_transaction_failed")
 
-        # 🔴 CLEANUP FILE if DB failed
+        # 🔴 Cleanup file if DB fails
         try:
             if "saved_path" in locals():
                 await asyncio.to_thread(
@@ -474,8 +483,11 @@ async def get_document(
 
 
 
-
-@router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+@router.delete(
+    "/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
 async def delete_document(
     document_id: int,
     client_id: str | None = Query(default=None),
@@ -492,13 +504,12 @@ async def delete_document(
     )
 
     # ─────────────────────────────────────────────
-    # 📄 Fetch document
+    # 📄 Fetch + scope check
     # ─────────────────────────────────────────────
     doc = await _get_document_or_404(db, document_id)
-
     _enforce_document_scope(user, doc, scoped_client_id)
 
-    # 🔴 Idempotency: already deleted → safe return
+    # 🔴 Idempotent: already deleted
     if doc.deleted_at is not None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -506,13 +517,10 @@ async def delete_document(
 
     try:
         # ─────────────────────────────────────────────
-        # 🔴 DB Soft delete (Document)
+        # 🔴 DB transaction (ONLY DB work)
         # ─────────────────────────────────────────────
         doc.deleted_at = deleted_at
 
-        # ─────────────────────────────────────────────
-        # 🔴 DB Soft delete (Chunks)
-        # ─────────────────────────────────────────────
         await db.execute(
             update(DocumentChunk)
             .where(
@@ -523,62 +531,17 @@ async def delete_document(
             .values(deleted_at=deleted_at)
         )
 
-        # ✅ Commit DB FIRST (critical for consistency)
+        # ✅ Commit DB first (consistency boundary)
         await db.commit()
-
-        # ─────────────────────────────────────────────
-        # 🔴 Vector cleanup (outside transaction)
-        # ─────────────────────────────────────────────
-        try:
-            await vector_store.delete_by_filter(
-                doc.client_id,
-                {"document_id": doc.id}
-            )
-        except Exception:
-            logger.exception(
-                "vector_cleanup_failed",
-                extra={
-                    "document_id": doc.id,
-                    "client_id": doc.client_id,
-                },
-            )
-
-        # ─────────────────────────────────────────────
-        # 🔴 File cleanup (physical file)
-        # ─────────────────────────────────────────────
-        try:
-            document_store.delete(doc.client_id, doc.filename)
-        except Exception:
-            logger.exception(
-                "file_delete_failed",
-                extra={
-                    "document_id": doc.id,
-                    "filename": doc.filename,
-                },
-            )
-
-        # ─────────────────────────────────────────────
-        # ✅ Logging
-        # ─────────────────────────────────────────────
-        logger.info(
-            "document_deleted",
-            extra={
-                "document_id": doc.id,
-                "client_id": doc.client_id,
-                "user_id": getattr(user, "id", None),
-            },
-        )
-
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     except Exception as exc:
         await db.rollback()
 
         logger.exception(
-            "document_delete_failed",
+            "document_delete_db_failed",
             extra={
                 "document_id": document_id,
-                "client_id": doc.client_id if doc else None,
+                "client_id": getattr(doc, "client_id", None),
                 "error": str(exc),
             },
         )
@@ -587,6 +550,55 @@ async def delete_document(
             status_code=500,
             detail="Failed to delete document",
         )
+
+    # ─────────────────────────────────────────────
+    # 🔴 Vector cleanup (NON-CRITICAL)
+    # ─────────────────────────────────────────────
+    try:
+        await vector_store.delete_by_filter(
+            doc.client_id,
+            {"document_id": doc.id},
+        )
+    except Exception:
+        logger.exception(
+            "vector_cleanup_failed",
+            extra={
+                "document_id": doc.id,
+                "client_id": doc.client_id,
+            },
+        )
+
+    # ─────────────────────────────────────────────
+    # 🔴 File cleanup (NON-BLOCKING FIX)
+    # ─────────────────────────────────────────────
+    try:
+        await asyncio.to_thread(
+            document_store.delete,
+            doc.client_id,
+            doc.filename,
+        )
+    except Exception:
+        logger.exception(
+            "file_delete_failed",
+            extra={
+                "document_id": doc.id,
+                "filename": doc.filename,
+            },
+        )
+
+    # ─────────────────────────────────────────────
+    # ✅ Logging
+    # ─────────────────────────────────────────────
+    logger.info(
+        "document_deleted",
+        extra={
+            "document_id": doc.id,
+            "client_id": doc.client_id,
+            "user_id": getattr(user, "id", None),
+        },
+    )
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 @router.get("/{document_id}/chunks", response_model=DocumentChunkListResponse)
 async def list_document_chunks(

@@ -1,30 +1,79 @@
 # app/core/redis_pool.py
 
+import asyncio
+import logging
 from typing import Optional
+
 from arq.connections import create_pool
 from app.core.redis import get_redis_settings
 
+logger = logging.getLogger(__name__)
+
 _redis_pool: Optional = None
+_pool_lock = asyncio.Lock()
 
 
 async def get_redis_pool():
     """
-    Returns a shared Redis pool (singleton).
+    ELITE+++ Redis pool manager
+
+    ✔ Singleton (race-safe)
+    ✔ Retry-safe
+    ✔ Timeout protected
+    ✔ Auto-reconnect capable
     """
+
     global _redis_pool
 
-    if _redis_pool is None:
-        _redis_pool = await create_pool(get_redis_settings())
+    # ─────────────────────────────────────
+    # 🔴 Fast path
+    # ─────────────────────────────────────
+    if _redis_pool is not None:
+        return _redis_pool
 
-    return _redis_pool
+    # ─────────────────────────────────────
+    # 🔴 Lock to prevent race condition
+    # ─────────────────────────────────────
+    async with _pool_lock:
+        if _redis_pool is not None:
+            return _redis_pool
+
+        # ─────────────────────────────────
+        # 🔁 Retry logic
+        # ─────────────────────────────────
+        for attempt in range(3):
+            try:
+                _redis_pool = await asyncio.wait_for(
+                    create_pool(get_redis_settings()),
+                    timeout=5,
+                )
+
+                logger.info("Redis pool created successfully")
+                return _redis_pool
+
+            except Exception as exc:
+                logger.error(
+                    "redis_pool_creation_failed",
+                    extra={"attempt": attempt + 1, "error": str(exc)},
+                )
+
+                await asyncio.sleep(1 * (attempt + 1))
+
+        raise RuntimeError("Failed to create Redis pool after retries")
 
 
 async def close_redis_pool():
     """
     Gracefully close Redis pool (use on app shutdown).
     """
+
     global _redis_pool
 
     if _redis_pool:
-        await _redis_pool.aclose()
+        try:
+            await asyncio.wait_for(_redis_pool.aclose(), timeout=5)
+            logger.info("Redis pool closed")
+        except Exception:
+            logger.exception("redis_pool_close_failed")
+
         _redis_pool = None

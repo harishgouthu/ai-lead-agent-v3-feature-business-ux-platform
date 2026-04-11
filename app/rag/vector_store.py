@@ -317,6 +317,51 @@ class VectorStoreManager:
     # Reset Client Store
     # ------------------------------------------------------------------
 
+    async def delete_by_filter(self, client_id: str, filters: dict):
+
+        if "document_id" not in filters:
+            return
+
+        doc_id = filters["document_id"]
+
+        async with self._lock(client_id):
+
+            index, paths = await self._get_index(client_id)
+            meta = self._metadata_cache.get(client_id, {})
+
+            # 🔴 Find vectors belonging to this document
+            to_remove = [
+                idx for idx, eid in meta.items()
+                if eid.startswith(f"{doc_id}:")
+            ]
+
+            if not to_remove:
+                return
+
+            remove_ids = np.array(to_remove, dtype="int64")
+
+            index.remove_ids(remove_ids)
+
+            # 🔴 Remove from metadata
+            for rid in to_remove:
+                meta.pop(rid, None)
+
+            loop = asyncio.get_running_loop()
+
+            await loop.run_in_executor(
+                None,
+                partial(self._save_index_sync, paths, index, meta),
+            )
+
+            logger.info(
+                "vector_cleanup",
+                extra={
+                    "client_id": client_id,
+                    "document_id": doc_id,
+                    "removed_vectors": len(to_remove),
+                },
+            )
+
     async def reset_client(self, client_id: str):
 
         async with self._lock(client_id):

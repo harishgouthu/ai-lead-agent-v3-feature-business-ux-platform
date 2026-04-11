@@ -239,18 +239,16 @@ def _cached_embed(query_hash: str, normalized_query: str) -> list | None:
         return embed_texts([normalized_query])
     except Exception:
         return None
-
-
 async def _embed_query(query: str) -> np.ndarray | None:
     """
-    🔥 Elite++ Embedding Pipeline
+    ELITE+++ Embedding Pipeline
 
-    Features:
-    - Query normalization (better cache hit)
-    - LRU caching (massive speed boost)
-    - Process pool execution (CPU optimized)
-    - Timeout + failure safety
-    - Minimal allocations
+    ✔ Query normalization
+    ✔ LRU caching (fast repeated queries)
+    ✔ Process pool execution
+    ✔ Timeout + failure safety
+    ✔ Vector normalization (CRITICAL for similarity)
+    ✔ Stable numpy output
     """
 
     if not query:
@@ -258,7 +256,7 @@ async def _embed_query(query: str) -> np.ndarray | None:
 
     normalized_query = _normalize_query(query)
 
-    # 🚀 Skip very small / meaningless queries
+    # 🔴 Skip weak queries early
     if len(normalized_query) < 2:
         return None
 
@@ -266,7 +264,7 @@ async def _embed_query(query: str) -> np.ndarray | None:
     loop = asyncio.get_running_loop()
 
     try:
-        # 🔥 Run cached embedding inside process pool
+        # ── Embedding (cached + async safe) ──
         vectors = await asyncio.wait_for(
             loop.run_in_executor(
                 EXECUTOR,
@@ -274,30 +272,37 @@ async def _embed_query(query: str) -> np.ndarray | None:
                 query_hash,
                 normalized_query,
             ),
-            timeout=6,  # slightly tighter
+            timeout=6,
         )
 
-        if not vectors:
-            logger.warning("Empty embedding result for query: %s", normalized_query)
+        if not vectors or not isinstance(vectors, (list, tuple)):
+            logger.warning("Invalid embedding result: %s", normalized_query)
             return None
 
-        # 🔥 Fast numpy conversion
+        # ── Convert to numpy ──
         arr = np.asarray(vectors, dtype=np.float32)
 
+        if arr.size == 0:
+            return None
+
+        # Ensure 2D
         if arr.ndim == 1:
             arr = arr.reshape(1, -1)
+
+        # 🔴 CRITICAL: Normalize vector (cosine similarity safe)
+        norm = np.linalg.norm(arr, axis=1, keepdims=True)
+        norm[norm == 0] = 1  # avoid division by zero
+        arr = arr / norm
 
         return arr
 
     except asyncio.TimeoutError:
-        logger.error("Embedding timeout (6s) for query: %s", normalized_query)
+        logger.error("Embedding timeout (6s): %s", normalized_query)
         return None
 
     except Exception as exc:
         logger.exception("Embedding failed: %s", exc)
         return None
-
-
 
 async def keyword_search(
     db: AsyncSession,
@@ -306,22 +311,22 @@ async def keyword_search(
     limit: int = 20,
 ) -> list[tuple[str, float]]:
     """
-    🔥 Elite++ Keyword Search (Final)
+    ELITE+++ Keyword Search
 
-    Features:
-    - SQL injection safe
-    - Correct SQLAlchemy OR usage
-    - Token-based matching
-    - Dynamic scoring
-    - Stable + safe execution
+    ✔ Version-safe (CRITICAL)
+    ✔ Word-boundary matching (better accuracy)
+    ✔ Score normalization (hybrid-ready)
+    ✔ Noise filtering
+    ✔ Stable ranking
+    ✔ Production-safe
     """
 
     if not query:
         return []
 
-    # ─────────────────────────────────────────────
-    # 🔐 Normalize & sanitize
-    # ─────────────────────────────────────────────
+    # ─────────────────────────────
+    # Normalize
+    # ─────────────────────────────
     safe_query = " ".join(query.lower().strip().split())
     safe_query = safe_query.replace("%", "").replace("_", "")
 
@@ -331,11 +336,22 @@ async def keyword_search(
     words = list(set(safe_query.split()))
 
     try:
-        # ─────────────────────────────────────────────
-        # 🔍 Build OR conditions (FIXED)
-        # ─────────────────────────────────────────────
+        # 🔴 FIX: get latest version (CRITICAL)
+        version_result = await db.execute(
+            select(DocumentChunk.document_version)
+            .where(DocumentChunk.client_id == client_id)
+            .order_by(DocumentChunk.document_version.desc())
+            .limit(1)
+        )
+        latest_version = version_result.scalar_one_or_none() or 1
+
+        # ─────────────────────────────
+        # Build conditions (word boundary safe)
+        # ─────────────────────────────
         conditions = [
-            DocumentChunk.content.ilike(f"%{word}%")
+            DocumentChunk.content.ilike(f"% {word} %") |
+            DocumentChunk.content.ilike(f"{word} %") |
+            DocumentChunk.content.ilike(f"% {word}")
             for word in words
         ]
 
@@ -344,9 +360,10 @@ async def keyword_search(
             .where(
                 DocumentChunk.client_id == client_id,
                 DocumentChunk.deleted_at.is_(None),
-                or_(*conditions),  # ✅ FIXED
+                DocumentChunk.document_version == latest_version,  # 🔥 FIX
+                or_(*conditions),
             )
-            .limit(limit * 2)
+            .limit(limit * 3)
         )
 
         rows = (await db.execute(stmt)).scalars().all()
@@ -355,37 +372,58 @@ async def keyword_search(
         logger.exception("Keyword search failed: %s", exc)
         return []
 
-    # ─────────────────────────────────────────────
-    # 🔥 Smart Scoring
-    # ─────────────────────────────────────────────
+    # ─────────────────────────────
+    # Scoring
+    # ─────────────────────────────
     results: list[tuple[str, float]] = []
 
     for row in rows:
         if not row.embedding_id:
             continue
 
-        text = (row.content or "").lower()
+        text = (row.content or "").lower().strip()
 
-        # 🔥 scoring components
+        # 🔴 Skip weak chunks
+        if len(text) < 30:
+            continue
+
         match_count = sum(word in text for word in words)
         exact_match = safe_query in text
+
         density = match_count / max(len(words), 1)
 
-        # Optional: slight boost for shorter, focused content
-        length_factor = 1 - min(len(text) / 1000, 1)
+        length = len(text)
+        length_factor = 1 - min(length / 1000, 1)
 
         score = (
-            0.4 * density +
-            0.4 * (1 if exact_match else 0) +
+            0.5 * density +
+            0.3 * (1 if exact_match else 0) +
             0.1 * length_factor +
-            0.1 * min(len(text) / 500, 1)
+            0.1 * min(length / 500, 1)
         )
 
         results.append((str(row.embedding_id), float(score)))
 
-    # ─────────────────────────────────────────────
-    # 🔥 Rank + Deduplicate
-    # ─────────────────────────────────────────────
+    if not results:
+        return []
+
+    # ─────────────────────────────
+    # 🔴 Normalize scores (CRITICAL)
+    # ─────────────────────────────
+    scores_only = [s for _, s in results]
+    min_s, max_s = min(scores_only), max(scores_only)
+
+    if max_s - min_s > 1e-6:
+        results = [
+            (eid, (score - min_s) / (max_s - min_s))
+            for eid, score in results
+        ]
+    else:
+        results = [(eid, 1.0) for eid, _ in results]
+
+    # ─────────────────────────────
+    # Deduplicate + Rank
+    # ─────────────────────────────
     score_map: dict[str, float] = {}
 
     for eid, score in results:
@@ -394,7 +432,6 @@ async def keyword_search(
     ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
 
     return ranked[:limit]
-
 
 async def rerank(query: str, chunks, reranker):
     if not chunks:
@@ -463,6 +500,8 @@ async def rerank(query: str, chunks, reranker):
         return chunks, [1.0] * len(chunks)
 
 
+
+
 async def retrieve_with_trace(
     db: AsyncSession,
     request: RetrievalRequest,
@@ -472,55 +511,56 @@ async def retrieve_with_trace(
     started = perf_counter()
     intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
 
-    # ─────────────────────────────
-    # 🔥 Normalize query (ELITE FIX)
-    # ─────────────────────────────
     query = " ".join((request.query or "").lower().strip().split())
-
     if not query or len(query) < 3:
         return RetrievalResult([], [], 0, 0)
 
     redis = await get_redis_pool()
 
-    query_hash = hashlib.md5(query.encode()).hexdigest()
-    cache_key = f"retrieval:{request.client_id}:{request.intent}:{query_hash}:{request.top_k}"
+    # 🔴 FIX 1: Use Document.version (correct source)
+    doc_version_result = await db.execute(
+        select(Document.version)
+        .where(Document.client_id == request.client_id)
+        .order_by(Document.version.desc())
+        .limit(1)
+    )
+    latest_version = doc_version_result.scalar_one_or_none() or 1
 
-    # ─────────────────────────────
-    # 🔥 CACHE READ
-    # ─────────────────────────────
+    query_hash = hashlib.md5(query.encode()).hexdigest()
+
+    # 🔴 FIX 2: version-aware cache
+    cache_key = f"retrieval:{request.client_id}:{request.intent}:{query_hash}:{request.top_k}:{latest_version}"
+
+    # ── CACHE READ ─────────────────────────────
     cached = await redis.get(cache_key)
     if cached:
         try:
             data = json.loads(cached)
+
+            retrieval_ms = data["retrieval_ms"]
+
+            # 🔴 FIX 3: trace logging for cached results
+            trace = RetrievalTrace(
+                client_id=request.client_id,
+                query=query,
+                intent=request.intent,
+                retrieved_count=len(data["chunks"]),
+                latency_ms=retrieval_ms,
+            )
+            db.add(trace)
+            await db.commit()
+
             return RetrievalResult(
                 chunks=[DocumentChunkResponse(**c) for c in data["chunks"]],
                 scores=data["scores"],
-                trace_id=data["trace_id"],
-                retrieval_ms=data["retrieval_ms"],
+                trace_id=0,
+                retrieval_ms=retrieval_ms,
             )
         except Exception:
             logger.warning("Invalid Redis cache → ignoring")
 
-    # ─────────────────────────────
-    # Query Expansion
-    # ─────────────────────────────
-    SYNONYMS = {
-        "price": ["pricing", "cost", "charges", "fees"],
-        "contact": ["phone", "email", "support"],
-        "how": ["process", "steps", "guide"],
-    }
-
-    def expand_query(q: str) -> list[str]:
-        expanded = {q}
-        for key, values in SYNONYMS.items():
-            if key in q:
-                expanded.update(values)
-        return list(expanded)
-
     try:
-        # ─────────────────────────────
-        # Phase 1: Candidates
-        # ─────────────────────────────
+        # ── Phase 1: Candidates ─────────────────
         candidates = await _get_candidates(
             db,
             client_id=request.client_id,
@@ -537,53 +577,32 @@ async def retrieve_with_trace(
             )
             candidates.extend(extra)
 
-        # 🔥 Deduplicate candidates (ELITE FIX)
         candidates = list({(eid, cid) for eid, cid in candidates})
-
-        candidate_embedding_ids = [str(eid) for eid, _ in candidates][:200]
+        candidate_embedding_ids = [str(eid) for eid, _ in candidates][:100]
 
         if not candidate_embedding_ids:
             return RetrievalResult([], [], 0, 0)
 
-        # ─────────────────────────────
-        # Phase 2: Embedding (PARALLEL)
-        # ─────────────────────────────
-        queries = expand_query(query)
+        # ── Phase 2: Embedding ─────────────────
+        query_vec = await _embed_query(query)
 
-        results = await asyncio.gather(*[_embed_query(q) for q in queries])
-
-        all_vectors = []
-        for vec in results:
-            if vec is not None:
-                norm = np.linalg.norm(vec, axis=1, keepdims=True)
-                norm[norm == 0] = 1
-                all_vectors.append(vec / norm)
-
-        if not all_vectors:
-            return RetrievalResult([], [], 0, 0)
-
-        query_vector = np.mean(np.vstack(all_vectors), axis=0, keepdims=True)
-
-        # ─────────────────────────────
-        # Phase 3: Vector Search
-        # ─────────────────────────────
-        try:
-            vector_results = await asyncio.wait_for(
-                vector_store.search(
-                    client_id=request.client_id,
-                    query_vector=query_vector,
-                    top_k=request.top_k * 3,
-                    allowed_ids=candidate_embedding_ids,
-                ),
-                timeout=5,
-            )
-        except Exception:
-            logger.exception("Vector search failed → fallback to keyword")
+        if query_vec is None:
             vector_results = []
+        else:
+            try:
+                vector_results = await asyncio.wait_for(
+                    vector_store.search(
+                        client_id=request.client_id,
+                        query_vector=query_vec,
+                        top_k=request.top_k * 3,
+                        allowed_ids=candidate_embedding_ids,
+                    ),
+                    timeout=5,
+                )
+            except Exception:
+                logger.exception("Vector search failed")
+                vector_results = []
 
-        all_results = [(eid, float(score), "vector") for eid, score in vector_results]
-
-        # Keyword fallback
         keyword_rows = await keyword_search(
             db,
             request.client_id,
@@ -591,29 +610,39 @@ async def retrieve_with_trace(
             limit=20
         )
 
-        all_results.extend([(eid, float(score), "keyword") for eid, score in keyword_rows])
-
-        if not all_results:
-            return RetrievalResult([], [], 0, 0)
-
         # ─────────────────────────────
-        # Hybrid scoring
+        # 🔴 FIX 4: RRF fusion
         # ─────────────────────────────
-        is_long_query = len(query.split()) > 2
-        VECTOR_WEIGHT = 0.7 if is_long_query else 0.5
-        KEYWORD_WEIGHT = 0.3 if is_long_query else 0.5
+        def rrf(rank, k=60):
+            return 1 / (k + rank)
 
         score_map = {}
 
-        for eid, score, source in all_results:
-            weighted = score * (VECTOR_WEIGHT if source == "vector" else KEYWORD_WEIGHT)
-            score_map[eid] = max(score_map.get(eid, 0.0), weighted)
+        for rank, (eid, _) in enumerate(vector_results):
+            score_map[eid] = score_map.get(eid, 0) + rrf(rank)
 
-        ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)[: request.top_k * 3]
+        for rank, (eid, _) in enumerate(keyword_rows):
+            score_map[eid] = score_map.get(eid, 0) + rrf(rank)
 
-        embedding_ids = [eid for eid, _ in ranked]
+        # 🔴 FIX 5: safe MIN_SCORE fallback
+        MIN_SCORE = 0.05
 
-        # 🔥 DB timeout (ELITE FIX)
+        sorted_ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
+
+        filtered_ranked = [
+            (eid, score)
+            for eid, score in sorted_ranked
+            if score >= MIN_SCORE
+        ]
+
+        ranked = filtered_ranked if filtered_ranked else sorted_ranked
+
+        # 🔴 limit ids
+        embedding_ids = [eid for eid, _ in ranked][:100]
+
+        # ─────────────────────────────
+        # 🔴 FIX 6: VERSION SAFE DB FETCH
+        # ─────────────────────────────
         chunk_rows = (
             await asyncio.wait_for(
                 db.execute(
@@ -621,6 +650,7 @@ async def retrieve_with_trace(
                         DocumentChunk.client_id == request.client_id,
                         DocumentChunk.deleted_at.is_(None),
                         DocumentChunk.embedding_id.in_(embedding_ids),
+                        DocumentChunk.document_version == latest_version,
                     )
                 ),
                 timeout=3,
@@ -638,7 +668,19 @@ async def retrieve_with_trace(
             chunks.append(DocumentChunkResponse.model_validate(row))
             scores.append(score)
 
-        # 🔥 Rerank
+        # 🔴 FIX 7: diversity
+        seen_docs = set()
+        filtered_chunks, filtered_scores = [], []
+
+        for c, s in zip(chunks, scores):
+            if c.document_id not in seen_docs:
+                filtered_chunks.append(c)
+                filtered_scores.append(s)
+                seen_docs.add(c.document_id)
+
+        chunks, scores = filtered_chunks, filtered_scores
+
+        # ── Rerank ─────────────────────────────
         if len(chunks) > 1 and reranker:
             chunks, scores = await rerank(query, chunks, reranker)
 
@@ -651,10 +693,8 @@ async def retrieve_with_trace(
             retrieval_ms=retrieval_ms,
         )
 
-        # ─────────────────────────────
-        # 🔥 CACHE WRITE
-        # ─────────────────────────────
-        if scores and scores[0] > 0.5:
+        # ── CACHE WRITE ───────────────────────
+        if scores:
             try:
                 await redis.set(
                     cache_key,
@@ -669,13 +709,24 @@ async def retrieve_with_trace(
             except Exception:
                 logger.warning("Redis write failed")
 
-        # 🔥 Observability (ELITE)
         logger.info(
             "retrieval | client=%s | ms=%d | results=%d",
             request.client_id,
             retrieval_ms,
             len(result.chunks),
         )
+
+        # 🔴 FIX 8: trace logging (non-cached)
+        trace = RetrievalTrace(
+            client_id=request.client_id,
+            query=query,
+            intent=request.intent,
+            retrieved_count=len(result.chunks),
+            latency_ms=retrieval_ms,
+        )
+
+        db.add(trace)
+        await db.commit()
 
         return result
 

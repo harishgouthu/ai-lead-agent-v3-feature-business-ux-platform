@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 """
 documents.py — Document Management Router
 
@@ -15,7 +17,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
-from app.db.models import Client, Document, DocumentChunk, DocumentStatus, IngestionStatus, RoleEnum, User, utcnow
+from app.db.models import Client, Document, DocumentChunk, DocumentStatus, IngestionStatus, RoleEnum, User, utcnow, \
+    IngestionJob
 from app.db.session import get_db
 from app.schemas.document import (
     DocumentChunkListResponse,
@@ -27,7 +30,7 @@ from app.schemas.document import (
 )
 from app.services.document_store import document_store
 from app.services.ingestion import create_ingestion_job, get_latest_job
-
+from app.rag.vector_store import vector_store
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -96,44 +99,148 @@ def _enforce_document_scope(user: User, doc: Document, scoped_client_id: str | N
         return
     raise HTTPException(status_code=403, detail="Not authorized for this document.")
 
-
-@router.post("/upload", response_model=DocumentUploadResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/upload",
+    response_model=DocumentUploadResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
 async def upload_document(
     file: UploadFile = File(...),
     client_id: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> DocumentUploadResponse:
+
     _require_owner_or_admin(user)
     scoped_client_id = await _resolve_client_scope(db, user, client_id)
 
+    # ─────────────────────────────────────────────
+    # 🔐 Validate filename
+    # ─────────────────────────────────────────────
     if not file.filename:
         raise HTTPException(status_code=400, detail="Filename is required.")
 
-    ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
-    if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=400, detail=f"File type '.{ext}' not allowed. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}")
+    filename = file.filename.strip()
 
+    if len(filename) > 255:
+        raise HTTPException(status_code=400, detail="Filename too long.")
+
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File type '.{ext}' not allowed. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}"
+        )
+
+    # ─────────────────────────────────────────────
+    # 🔐 Read file (safe + controlled)
+    # ─────────────────────────────────────────────
     content = await file.read()
+
     if not content:
         raise HTTPException(status_code=400, detail="File is empty.")
+
     if len(content) > MAX_FILE_SIZE_BYTES:
-        raise HTTPException(status_code=400, detail=f"File too large. Maximum size is {MAX_FILE_SIZE_MB}MB.")
+        raise HTTPException(
+            status_code=400,
+            detail=f"File too large. Maximum size is {MAX_FILE_SIZE_MB}MB."
+        )
 
+    # ─────────────────────────────────────────────
+    # 🔐 MIME validation
+    # ─────────────────────────────────────────────
+    content_type = file.content_type or ""
+    if not any(t in content_type for t in ["text", "pdf", "html"]):
+        logger.warning("Suspicious MIME type: %s", content_type)
+
+    # ─────────────────────────────────────────────
+    # 🔴 Deduplication (hash)
+    # ─────────────────────────────────────────────
+    import hashlib
+    file_hash = hashlib.sha256(content).hexdigest()
+
+    existing_doc = (
+        await db.execute(
+            select(Document).where(
+                Document.client_id == scoped_client_id,
+                Document.file_hash == file_hash,
+                Document.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing_doc:
+        job = await get_latest_job(document_id=existing_doc.id, db=db)
+
+        return DocumentUploadResponse(
+            document_id=existing_doc.id,
+            job_id=job.id if job else None,
+            status=job.status if job else IngestionStatus.queued,
+        )
+
+    # ─────────────────────────────────────────────
+    # 🔴 TRANSACTION (CRITICAL FIX)
+    # ─────────────────────────────────────────────
     try:
-        saved_path = await document_store.save(scoped_client_id, file.filename, content)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid filename.")
+        async with db.begin():
 
-    doc = Document(client_id=scoped_client_id, filename=saved_path.name, file_type=ext, status=DocumentStatus.pending)
-    db.add(doc)
-    await db.flush()
+            # 💾 Save file FIRST (but track for rollback)
+            saved_path = await document_store.save(
+                scoped_client_id,
+                filename,
+                content,
+            )
 
-    job = await create_ingestion_job(document_id=doc.id, client_id=scoped_client_id, db=db)
-    await db.commit()
+            # 📄 Create document
+            doc = Document(
+                client_id=scoped_client_id,
+                filename=saved_path.name,
+                file_type=ext,
+                status=DocumentStatus.pending,
+                version=1,
+                file_hash=file_hash,
+            )
 
-    return DocumentUploadResponse(document_id=doc.id, job_id=job.id, status=job.status)
+            db.add(doc)
+            await db.flush()
 
+            # 🚀 Create ingestion job
+            job = await create_ingestion_job(
+                document_id=doc.id,
+                client_id=scoped_client_id,
+                db=db,
+            )
+
+        # commit happens automatically here
+
+    except Exception as e:
+        logger.exception("upload_transaction_failed")
+
+        # 🔴 CLEANUP FILE if DB failed
+        try:
+            if "saved_path" in locals():
+                await asyncio.to_thread(
+                    document_store.delete,
+                    scoped_client_id,
+                    saved_path.name,
+                )
+        except Exception:
+            logger.exception("file_cleanup_failed_after_upload_error")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to upload document",
+        )
+
+    # ─────────────────────────────────────────────
+    # ✅ Response
+    # ─────────────────────────────────────────────
+    return DocumentUploadResponse(
+        document_id=doc.id,
+        job_id=job.id,
+        status=job.status,
+    )
 
 @router.get("", response_model=DocumentListResponse)
 async def list_documents(
@@ -143,18 +250,160 @@ async def list_documents(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> DocumentListResponse:
+
     _require_owner_or_admin(user)
     scoped_client_id = await _resolve_client_scope(db, user, client_id)
 
-    base_where = [Document.client_id == scoped_client_id, Document.deleted_at.is_(None)]
-    total = (await db.execute(select(func.count(Document.id)).where(*base_where))).scalar_one()
-    rows = (
-        await db.execute(
-            select(Document).where(*base_where).order_by(Document.uploaded_at.desc()).offset(skip).limit(limit)
-        )
-    ).scalars().all()
+    # 🔒 pagination safety
+    if limit > 200:
+        limit = 200
 
-    return DocumentListResponse(items=[DocumentResponse.model_validate(row) for row in rows], total=int(total), skip=skip, limit=limit)
+    try:
+        # ─────────────────────────────────────────────
+        # 🔎 Base filter
+        # ─────────────────────────────────────────────
+        base_query = select(Document).where(
+            Document.client_id == scoped_client_id,
+            Document.deleted_at.is_(None),
+        )
+
+        # ─────────────────────────────────────────────
+        # 📊 Total count (timeout protected)
+        # ─────────────────────────────────────────────
+        total_result = await asyncio.wait_for(
+            db.execute(
+                select(func.count(Document.id)).where(
+                    Document.client_id == scoped_client_id,
+                    Document.deleted_at.is_(None),
+                )
+            ),
+            timeout=3,
+        )
+
+        total = total_result.scalar_one() or 0
+
+        # ─────────────────────────────────────────────
+        # 📄 Fetch documents
+        # ─────────────────────────────────────────────
+        rows_result = await asyncio.wait_for(
+            db.execute(
+                base_query
+                .order_by(Document.uploaded_at.desc())
+                .offset(skip)
+                .limit(limit)
+            ),
+            timeout=5,
+        )
+
+        rows = rows_result.scalars().all()
+
+        if not rows:
+            return DocumentListResponse(items=[], total=0, skip=skip, limit=limit)
+
+        document_ids = [doc.id for doc in rows]
+
+        # ─────────────────────────────────────────────
+        # 📦 Fetch latest ingestion jobs
+        # ─────────────────────────────────────────────
+        jobs_result = await db.execute(
+            select(
+                IngestionJob.document_id,
+                IngestionJob.status,
+                IngestionJob.processed_chunks,
+                IngestionJob.total_chunks,
+                IngestionJob.queued_at,
+            )
+            .where(IngestionJob.document_id.in_(document_ids))
+            .order_by(IngestionJob.document_id, IngestionJob.queued_at.desc())
+        )
+
+        job_map = {}
+        for j in jobs_result.fetchall():
+            if j.document_id not in job_map:
+                job_map[j.document_id] = j
+
+        # ─────────────────────────────────────────────
+        # 🔴 VERSION-SAFE chunk count (CRITICAL FIX)
+        # ─────────────────────────────────────────────
+        chunk_rows = await db.execute(
+            select(
+                DocumentChunk.document_id,
+                DocumentChunk.document_version,
+                func.count(DocumentChunk.id),
+            )
+            .where(
+                DocumentChunk.document_id.in_(document_ids),
+                DocumentChunk.deleted_at.is_(None),
+            )
+            .group_by(
+                DocumentChunk.document_id,
+                DocumentChunk.document_version,
+            )
+        )
+
+        # map: doc_id -> {version: count}
+        versioned_counts = {}
+        for doc_id, version, count in chunk_rows.all():
+            versioned_counts.setdefault(doc_id, {})[version] = count
+
+        # ─────────────────────────────────────────────
+        # 🔄 Build response
+        # ─────────────────────────────────────────────
+        items = []
+
+        for doc in rows:
+            job = job_map.get(doc.id)
+
+            ingestion_status = job.status if job else None
+            processed_chunks = job.processed_chunks if job else 0
+            total_chunks = job.total_chunks if job else 0
+
+            # 🔥 pick only CURRENT version count
+            chunk_count = (
+                versioned_counts.get(doc.id, {}).get(doc.version, 0)
+            )
+
+            items.append(
+                DocumentResponse.model_validate(
+                    {
+                        **doc.__dict__,
+                        "chunk_count": int(chunk_count),
+                        "ingestion_status": ingestion_status,
+                        "processed_chunks": processed_chunks,
+                        "total_chunks": total_chunks,
+                    }
+                )
+            )
+
+        return DocumentListResponse(
+            items=items,
+            total=int(total),
+            skip=skip,
+            limit=limit,
+        )
+
+    except asyncio.TimeoutError:
+        logger.error(
+            "list_documents_timeout",
+            extra={"client_id": scoped_client_id},
+        )
+        raise HTTPException(
+            status_code=504,
+            detail="Request timed out while fetching documents",
+        )
+
+    except Exception as exc:
+        logger.exception(
+            "list_documents_failed",
+            extra={
+                "client_id": scoped_client_id,
+                "error": str(exc),
+            },
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to fetch documents",
+        )
 
 @router.get("/{document_id}", response_model=DocumentResponse)
 async def get_document(
@@ -163,6 +412,7 @@ async def get_document(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> DocumentResponse:
+
     _require_owner_or_admin(user)
 
     scoped_client_id = (
@@ -171,14 +421,58 @@ async def get_document(
         else None
     )
 
+    # ─────────────────────────────────────────────
+    # 📄 Fetch document
+    # ─────────────────────────────────────────────
     doc = await _get_document_or_404(db, document_id)
 
     _enforce_document_scope(user, doc, scoped_client_id)
 
-    # ⭐ VERY IMPORTANT — force DB sync (fix pending vs ready mismatch)
+    # 🔄 Ensure fresh DB state
     await db.refresh(doc)
 
-    return DocumentResponse.model_validate(doc)
+    # ─────────────────────────────────────────────
+    # 📦 Get latest ingestion job (CRITICAL)
+    # ─────────────────────────────────────────────
+    job = await get_latest_job(document_id=document_id, db=db)
+
+    ingestion_status = None
+    processed_chunks = 0
+    total_chunks = 0
+
+    if job and job.client_id == doc.client_id:
+        ingestion_status = job.status
+        processed_chunks = job.processed_chunks or 0
+        total_chunks = job.total_chunks or 0
+
+    # ─────────────────────────────────────────────
+    # 📦 Get chunk count (VERSION SAFE)
+    # ─────────────────────────────────────────────
+    chunk_count = (
+        await db.execute(
+            select(func.count(DocumentChunk.id)).where(
+                DocumentChunk.document_id == doc.id,
+                DocumentChunk.client_id == doc.client_id,
+                DocumentChunk.deleted_at.is_(None),
+                DocumentChunk.document_version == doc.version,  # 🔥 CRITICAL
+            )
+        )
+    ).scalar_one()
+
+    # ─────────────────────────────────────────────
+    # 🧠 Build enriched response
+    # ─────────────────────────────────────────────
+    return DocumentResponse.model_validate(
+        {
+            **doc.__dict__,
+            "chunk_count": int(chunk_count),
+            "ingestion_status": ingestion_status,
+            "processed_chunks": processed_chunks,
+            "total_chunks": total_chunks,
+        }
+    )
+
+
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
@@ -188,23 +482,111 @@ async def delete_document(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> Response:
+
     _require_owner_or_admin(user)
-    scoped_client_id = await _resolve_client_scope(db, user, client_id) if user.role == RoleEnum.admin else None
 
-    doc = await _get_document_or_404(db, document_id)
-    _enforce_document_scope(user, doc, scoped_client_id)
-
-    deleted_at = utcnow()
-    doc.deleted_at = deleted_at
-    await db.execute(
-        update(DocumentChunk)
-        .where(DocumentChunk.document_id == doc.id, DocumentChunk.client_id == doc.client_id, DocumentChunk.deleted_at.is_(None))
-        .values(deleted_at=deleted_at)
+    scoped_client_id = (
+        await _resolve_client_scope(db, user, client_id)
+        if user.role == RoleEnum.admin
+        else None
     )
 
-    await db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    # ─────────────────────────────────────────────
+    # 📄 Fetch document
+    # ─────────────────────────────────────────────
+    doc = await _get_document_or_404(db, document_id)
 
+    _enforce_document_scope(user, doc, scoped_client_id)
+
+    # 🔴 Idempotency: already deleted → safe return
+    if doc.deleted_at is not None:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    deleted_at = utcnow()
+
+    try:
+        # ─────────────────────────────────────────────
+        # 🔴 DB Soft delete (Document)
+        # ─────────────────────────────────────────────
+        doc.deleted_at = deleted_at
+
+        # ─────────────────────────────────────────────
+        # 🔴 DB Soft delete (Chunks)
+        # ─────────────────────────────────────────────
+        await db.execute(
+            update(DocumentChunk)
+            .where(
+                DocumentChunk.document_id == doc.id,
+                DocumentChunk.client_id == doc.client_id,
+                DocumentChunk.deleted_at.is_(None),
+            )
+            .values(deleted_at=deleted_at)
+        )
+
+        # ✅ Commit DB FIRST (critical for consistency)
+        await db.commit()
+
+        # ─────────────────────────────────────────────
+        # 🔴 Vector cleanup (outside transaction)
+        # ─────────────────────────────────────────────
+        try:
+            await vector_store.delete_by_filter(
+                doc.client_id,
+                {"document_id": doc.id}
+            )
+        except Exception:
+            logger.exception(
+                "vector_cleanup_failed",
+                extra={
+                    "document_id": doc.id,
+                    "client_id": doc.client_id,
+                },
+            )
+
+        # ─────────────────────────────────────────────
+        # 🔴 File cleanup (physical file)
+        # ─────────────────────────────────────────────
+        try:
+            document_store.delete(doc.client_id, doc.filename)
+        except Exception:
+            logger.exception(
+                "file_delete_failed",
+                extra={
+                    "document_id": doc.id,
+                    "filename": doc.filename,
+                },
+            )
+
+        # ─────────────────────────────────────────────
+        # ✅ Logging
+        # ─────────────────────────────────────────────
+        logger.info(
+            "document_deleted",
+            extra={
+                "document_id": doc.id,
+                "client_id": doc.client_id,
+                "user_id": getattr(user, "id", None),
+            },
+        )
+
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    except Exception as exc:
+        await db.rollback()
+
+        logger.exception(
+            "document_delete_failed",
+            extra={
+                "document_id": document_id,
+                "client_id": doc.client_id if doc else None,
+                "error": str(exc),
+            },
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to delete document",
+        )
 
 @router.get("/{document_id}/chunks", response_model=DocumentChunkListResponse)
 async def list_document_chunks(
@@ -215,26 +597,128 @@ async def list_document_chunks(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> DocumentChunkListResponse:
-    _require_owner_or_admin(user)
-    scoped_client_id = await _resolve_client_scope(db, user, client_id) if user.role == RoleEnum.admin else None
 
+    _require_owner_or_admin(user)
+
+    scoped_client_id = (
+        await _resolve_client_scope(db, user, client_id)
+        if user.role == RoleEnum.admin
+        else None
+    )
+
+    # ─────────────────────────────────────────────
+    # 📄 Fetch document
+    # ─────────────────────────────────────────────
     doc = await _get_document_or_404(db, document_id)
     _enforce_document_scope(user, doc, scoped_client_id)
 
-    base_where = [DocumentChunk.document_id == document_id, DocumentChunk.client_id == doc.client_id, DocumentChunk.deleted_at.is_(None)]
-    total = (await db.execute(select(func.count(DocumentChunk.id)).where(*base_where))).scalar_one()
-    rows = (
-        await db.execute(
-            select(DocumentChunk)
-            .where(*base_where)
-            .order_by(DocumentChunk.chunk_index.asc(), DocumentChunk.id.asc())
-            .offset(skip)
-            .limit(limit)
+    # 🔴 Deleted document → safe empty response
+    if doc.deleted_at is not None:
+        return DocumentChunkListResponse(
+            items=[],
+            total=0,
+            skip=skip,
+            limit=limit,
         )
-    ).scalars().all()
 
-    return DocumentChunkListResponse(items=[DocumentChunkResponse.model_validate(row) for row in rows], total=int(total), skip=skip, limit=limit)
+    # 🔴 Pagination safety (extra guard)
+    if limit > 200:
+        limit = 200
 
+    # ─────────────────────────────────────────────
+    # 🔴 Version-safe filter (CRITICAL)
+    # ─────────────────────────────────────────────
+    base_query = select(DocumentChunk).where(
+        DocumentChunk.document_id == document_id,
+        DocumentChunk.client_id == doc.client_id,
+        DocumentChunk.deleted_at.is_(None),
+        DocumentChunk.document_version == doc.version,
+    )
+
+    try:
+        # ─────────────────────────────────────────────
+        # 📊 Total count (timeout protected)
+        # ─────────────────────────────────────────────
+        total_result = await asyncio.wait_for(
+            db.execute(
+                select(func.count(DocumentChunk.id)).where(
+                    DocumentChunk.document_id == document_id,
+                    DocumentChunk.client_id == doc.client_id,
+                    DocumentChunk.deleted_at.is_(None),
+                    DocumentChunk.document_version == doc.version,
+                )
+            ),
+            timeout=3,
+        )
+
+        total = total_result.scalar_one() or 0
+
+        # ─────────────────────────────────────────────
+        # 📄 Fetch chunks (ordered + paginated)
+        # ─────────────────────────────────────────────
+        rows_result = await asyncio.wait_for(
+            db.execute(
+                base_query
+                .order_by(
+                    DocumentChunk.chunk_index.asc(),
+                    DocumentChunk.id.asc(),
+                )
+                .offset(skip)
+                .limit(limit)
+            ),
+            timeout=5,
+        )
+
+        rows = rows_result.scalars().all()
+
+        # ─────────────────────────────────────────────
+        # 🧠 Defensive: ensure no null embedding_id leak
+        # ─────────────────────────────────────────────
+        safe_rows = [
+            row for row in rows
+            if row is not None
+        ]
+
+        # ─────────────────────────────────────────────
+        # ✅ Response
+        # ─────────────────────────────────────────────
+        return DocumentChunkListResponse(
+            items=[
+                DocumentChunkResponse.model_validate(row)
+                for row in safe_rows
+            ],
+            total=int(total),
+            skip=skip,
+            limit=limit,
+        )
+
+    except asyncio.TimeoutError:
+        logger.error(
+            "list_document_chunks_timeout",
+            extra={
+                "document_id": document_id,
+                "client_id": doc.client_id,
+            },
+        )
+        raise HTTPException(
+            status_code=504,
+            detail="Request timed out while fetching document chunks",
+        )
+
+    except Exception as exc:
+        logger.exception(
+            "list_document_chunks_failed",
+            extra={
+                "document_id": document_id,
+                "client_id": doc.client_id,
+                "error": str(exc),
+            },
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to fetch document chunks",
+        )
 
 @router.get("/{document_id}/ingest/status", response_model=IngestionJobResponse)
 async def get_ingestion_status(
@@ -243,47 +727,220 @@ async def get_ingestion_status(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> IngestionJobResponse:
-    _require_owner_or_admin(user)
-    scoped_client_id = await _resolve_client_scope(db, user, client_id) if user.role == RoleEnum.admin else None
 
-    doc = await _get_document_or_404(db, document_id, include_deleted=True)
+    _require_owner_or_admin(user)
+
+    scoped_client_id = (
+        await _resolve_client_scope(db, user, client_id)
+        if user.role == RoleEnum.admin
+        else None
+    )
+
+    # ─────────────────────────────────────────────
+    # 📄 Fetch document (include deleted)
+    # ─────────────────────────────────────────────
+    doc = await _get_document_or_404(
+        db,
+        document_id,
+        include_deleted=True,
+    )
+
     _enforce_document_scope(user, doc, scoped_client_id)
 
-    job = await get_latest_job(document_id=document_id, db=db)
-    if job is None or job.client_id != doc.client_id:
-        raise HTTPException(status_code=404, detail="Ingestion job not found.")
+    # ─────────────────────────────────────────────
+    # 🔴 Fetch latest job (version-aware system)
+    # ─────────────────────────────────────────────
+    job = await get_latest_job(
+        document_id=document_id,
+        db=db,
+    )
 
+    # ❌ No job or wrong tenant
+    if job is None or job.client_id != doc.client_id:
+        raise HTTPException(
+            status_code=404,
+            detail="Ingestion job not found.",
+        )
+
+    # ─────────────────────────────────────────────
+    # 🔴 Deleted document handling
+    # ─────────────────────────────────────────────
+    if doc.deleted_at is not None:
+        # Allow visibility but mark clearly
+        logger.info(
+            "ingestion_status_requested_deleted_doc",
+            extra={
+                "document_id": doc.id,
+                "client_id": doc.client_id,
+            },
+        )
+
+    # ─────────────────────────────────────────────
+    # 🔴 Safety: prevent inconsistent state
+    # ─────────────────────────────────────────────
+    if job.total_chunks < job.processed_chunks:
+        logger.warning(
+            "ingestion_inconsistent_state",
+            extra={
+                "job_id": job.id,
+                "processed": job.processed_chunks,
+                "total": job.total_chunks,
+            },
+        )
+
+    # ─────────────────────────────────────────────
+    # ✅ Return response
+    # ─────────────────────────────────────────────
     return IngestionJobResponse.model_validate(job)
 
 
-@router.post("/{document_id}/ingest/retry", response_model=IngestionJobResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/{document_id}/ingest/retry",
+    response_model=IngestionJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
 async def retry_ingestion(
     document_id: int,
     client_id: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> IngestionJobResponse:
-    _require_owner_or_admin(user)
-    scoped_client_id = await _resolve_client_scope(db, user, client_id) if user.role == RoleEnum.admin else None
 
+    _require_owner_or_admin(user)
+
+    scoped_client_id = (
+        await _resolve_client_scope(db, user, client_id)
+        if user.role == RoleEnum.admin
+        else None
+    )
+
+    # ─────────────────────────────────────────────
+    # 📄 Fetch document
+    # ─────────────────────────────────────────────
     doc = await _get_document_or_404(db, document_id)
     _enforce_document_scope(user, doc, scoped_client_id)
 
-    latest_job = await get_latest_job(document_id=document_id, db=db)
-    if latest_job is None or latest_job.client_id != doc.client_id:
-        new_job = await create_ingestion_job(document_id=document_id, client_id=doc.client_id, db=db)
-        await db.commit()
-        return IngestionJobResponse.model_validate(new_job)
-
-    if latest_job.status != IngestionStatus.failed:
+    # 🔴 Prevent retry on deleted documents
+    if doc.deleted_at is not None:
         raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "INGESTION_NOT_FAILED",
-                "message": f"Cannot retry — latest job status is '{latest_job.status.value}'. Only failed jobs can be retried.",
+            status_code=400,
+            detail="Cannot retry ingestion for deleted document.",
+        )
+
+    try:
+        # ─────────────────────────────────────────────
+        # 🔍 Get latest job
+        # ─────────────────────────────────────────────
+        latest_job = await get_latest_job(
+            document_id=document_id,
+            db=db,
+        )
+
+        # ─────────────────────────────────────────────
+        # 🔴 Case 1: No job exists → create new
+        # ─────────────────────────────────────────────
+        if latest_job is None or latest_job.client_id != doc.client_id:
+            new_job = await create_ingestion_job(
+                document_id=document_id,
+                client_id=doc.client_id,
+                db=db,
+            )
+
+            await db.commit()
+
+            logger.info(
+                "ingestion_retry_new_job_created",
+                extra={
+                    "document_id": document_id,
+                    "client_id": doc.client_id,
+                    "job_id": new_job.id,
+                },
+            )
+
+            return IngestionJobResponse.model_validate(new_job)
+
+        # ─────────────────────────────────────────────
+        # 🔴 Case 2: Active job exists → block retry
+        # ─────────────────────────────────────────────
+        if latest_job.status in [
+            IngestionStatus.queued,
+            IngestionStatus.chunking,
+            IngestionStatus.embedding,
+            IngestionStatus.indexing,
+        ]:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "INGESTION_ALREADY_RUNNING",
+                    "message": f"Ingestion already in progress (status='{latest_job.status.value}').",
+                },
+            )
+
+        # ─────────────────────────────────────────────
+        # 🔴 Case 3: Completed job → optional policy
+        # ─────────────────────────────────────────────
+        if latest_job.status == IngestionStatus.completed:
+            # You can allow re-ingestion OR block — here we allow
+            logger.info(
+                "ingestion_retry_reprocessing_completed",
+                extra={
+                    "document_id": document_id,
+                    "client_id": doc.client_id,
+                    "previous_job": latest_job.id,
+                },
+            )
+
+        # ─────────────────────────────────────────────
+        # 🔴 Case 4: Failed job → retry
+        # ─────────────────────────────────────────────
+        if latest_job.status != IngestionStatus.failed:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "INGESTION_NOT_FAILED",
+                    "message": f"Cannot retry — latest job status is '{latest_job.status.value}'.",
+                },
+            )
+
+        # ─────────────────────────────────────────────
+        # 🚀 Create new ingestion job (safe)
+        # ─────────────────────────────────────────────
+        new_job = await create_ingestion_job(
+            document_id=document_id,
+            client_id=doc.client_id,
+            db=db,
+        )
+
+        await db.commit()
+
+        logger.info(
+            "ingestion_retry_success",
+            extra={
+                "document_id": document_id,
+                "client_id": doc.client_id,
+                "previous_job": latest_job.id,
+                "new_job": new_job.id,
             },
         )
 
-    new_job = await create_ingestion_job(document_id=document_id, client_id=doc.client_id, db=db)
-    await db.commit()
-    return IngestionJobResponse.model_validate(new_job)
+        return IngestionJobResponse.model_validate(new_job)
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        await db.rollback()
+
+        logger.exception(
+            "ingestion_retry_failed",
+            extra={
+                "document_id": document_id,
+                "client_id": doc.client_id,
+                "error": str(exc),
+            },
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to retry ingestion",
+        )

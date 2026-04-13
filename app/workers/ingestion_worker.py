@@ -13,7 +13,7 @@ from datetime import timedelta
 
 from sentence_transformers import CrossEncoder
 from sqlalchemy import select
-
+from app.services.orchestrator import process_analytics_event
 from app.core.redis import get_redis_settings
 from app.core.redis_pool import get_redis_pool, close_redis_pool
 from app.db.session import AsyncSessionLocal
@@ -254,8 +254,11 @@ async def process_document(ctx: dict, job_id: str, client_id: str) -> dict:
 # =========================================================
 # ⚙️ WORKER SETTINGS
 # =========================================================
+
+
+
 class WorkerSettings:
-    functions = [process_document]
+    functions = [process_document, process_analytics_event,]
     redis_settings = get_redis_settings()
 
     on_startup = startup

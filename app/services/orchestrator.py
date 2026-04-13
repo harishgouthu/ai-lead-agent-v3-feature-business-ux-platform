@@ -29,7 +29,7 @@ from app.db.models import (
     Lead,
     LeadCaptureMode,
     LeadFSMState,
-    MessageRole,
+    MessageRole, ContentTypeEnum,
 )
 from app.schemas.chat import ChatResponse
 from app.services.fsm import FSMTransitionRequest, transition_fsm
@@ -91,7 +91,16 @@ def _coerce_intent_result(
 def _normalize_intent(raw_intent: str) -> str:
     return _INTENT_MAP.get(raw_intent.upper(), "general")
 
-def _build_prompt(client, message, history, retrieved_chunks):
+INTENT_PROMPT_HINTS = {
+    "pricing": "Focus on pricing details, costs, and plans clearly.",
+    "support": "Provide step-by-step troubleshooting or help instructions.",
+    "product_inquiry": "Explain features, benefits, and use cases clearly.",
+    "onboarding": "Explain how to get started in simple steps.",
+    "contact": "Provide contact-related info only if explicitly asked.",
+    "general": "Provide a clear and concise summary with key points.",
+}
+
+def _build_prompt(client, message, history, retrieved_chunks, intent):
     """
     ELITE+++ Prompt Builder
 
@@ -106,6 +115,7 @@ def _build_prompt(client, message, history, retrieved_chunks):
     # ─────────────────────────────────────
     # 🔴 Normalize message (basic safety)
     # ─────────────────────────────────────
+    intent_hint = INTENT_PROMPT_HINTS.get(intent, INTENT_PROMPT_HINTS["general"])
     safe_message = str(message or "").strip()[:2000]
 
     # ─────────────────────────────────────
@@ -132,7 +142,7 @@ def _build_prompt(client, message, history, retrieved_chunks):
     # ─────────────────────────────────────
     safe_chunks = []
 
-    for chunk in retrieved_chunks[:5]:
+    for chunk in retrieved_chunks[:8]:
         if not chunk:
             continue
 
@@ -156,42 +166,58 @@ def _build_prompt(client, message, history, retrieved_chunks):
     # ─────────────────────────────────────
     rules = (
         "1. Use ONLY the provided CONTEXT as the primary source.\n"
-        "2. If CONTEXT contains relevant info → answer from it.\n"
-        "3. If partial info → answer partially.\n"
-        "4. If NO relevant info → respond EXACTLY:\n"
-        "\"I don’t have that information. Please contact our team.\"\n"
-        "5. DO NOT hallucinate.\n"
-        "6. DO NOT use external knowledge.\n"
-        "7. DO NOT fabricate answers."
+        "2. Always prioritize CONTEXT over assumptions or general knowledge.\n"
+        "3. Extract and present specific, concrete, and useful information.\n"
+        "4. If contact details (email, phone, address, working hours) exist in CONTEXT:\n"
+        "   → Extract them clearly and present them directly.\n"
+        "   → Do NOT ignore them.\n"
+        "5. If multiple points exist, structure the answer in bullet points.\n"
+        "6. If the user explicitly asks for contact, pricing, or specific details:\n"
+        "   → Always return them if present in CONTEXT.\n"
+        "7. If partial information exists → provide partial answer.\n"
+        "8. If no relevant information exists → respond helpfully and suggest contacting the team.\n"
+        "9. Never say 'I don’t have information' if any relevant context is present.\n"
+        "10. Do NOT hallucinate or invent details.\n"
+        "11. Do NOT use external knowledge.\n"
+        "12. Keep answers clear, structured, and user-friendly.\n"
+        "13. For entity questions, start with a short summary, then add key details.\n"
     )
 
     # ─────────────────────────────────────
     # 🔥 Final prompt
     # ─────────────────────────────────────
     prompt = (
-        f"You are an AI assistant for: {client.name}\n\n"
+        f"You are a helpful and professional AI assistant for: {client.name}.\n"
+        "Your goal is to provide clear, accurate, and well-structured answers.\n"
+        f"Instruction: {intent_hint}\n\n"
+
         "========================\n"
         "📚 CONTEXT (PRIMARY)\n"
         "========================\n"
         f"{chunks_text}\n\n"
+
         "========================\n"
         "🕘 CONVERSATION HISTORY\n"
         "========================\n"
         f"{history_text}\n\n"
+
         "========================\n"
         "📌 RULES (STRICT)\n"
         "========================\n"
         f"{rules}\n\n"
+
         "========================\n"
         "💬 USER QUESTION\n"
         "========================\n"
         f"{safe_message}\n\n"
+
         "========================\n"
         "🧠 FINAL ANSWER\n"
         "========================\n"
+        "Answer clearly and concisely.\n"
     )
-
     return prompt
+
 def _get_required_fields(client: Client) -> list[str]:
     fields = list(client.required_lead_fields) if client.required_lead_fields else ["name", "phone", "requirement"]
     return fields
@@ -558,7 +584,12 @@ async def enqueue_analytics_event(
         await asyncio.wait_for(
             redis.enqueue_job(
                 "process_analytics_event",
-                payload,
+                payload["client_id"],
+                payload["intent"],
+                payload["total_tokens"],
+                payload["retrieval_ms"],
+                payload["lead_captured"],
+                payload["event_id"],
             ),
             timeout=5,
         )
@@ -629,7 +660,7 @@ async def process_analytics_event(
                     # 👉 If you upgrade _update_analytics to accept event_id:
                     event_id=event_id,
                 ),
-                timeout=5,
+                timeout=8,
             )
 
             await db.commit()
@@ -826,16 +857,13 @@ async def process_chat_message(
     lock_acquired = False
 
     try:
-        # 🔴 Acquire lock safely
         lock_acquired = await acquire_distributed_lock(pipeline_lock_key, ttl=120)
         if not lock_acquired:
             raise HTTPException(429, "Pipeline busy. Retry later.")
 
         async with asyncio.timeout(60):
 
-            # ─────────────────────────────────────
-            # Input sanitize
-            # ─────────────────────────────────────
+            # ───────────── INPUT ─────────────
             clean_message = sanitize_text(message or "", max_len=4000)
 
             if not clean_message:
@@ -848,11 +876,8 @@ async def process_chat_message(
                     retrieval_trace_id=None,
                 )
 
-            # ─────────────────────────────────────
-            # 🔴 Idempotency (Redis)
-            # ─────────────────────────────────────
+            # ───────────── IDEMPOTENCY ─────────────
             redis = await get_redis_pool()
-
 
             idem_key = f"idem:{client_id}:{session_external_id}:{hashlib.sha256(clean_message.encode()).hexdigest()}"
 
@@ -861,9 +886,7 @@ async def process_chat_message(
 
             await redis.set(idem_key, "1", ex=120)
 
-            # ─────────────────────────────────────
-            # Session (LOCKED)
-            # ─────────────────────────────────────
+            # ───────────── SESSION ─────────────
             session = (
                 await db.execute(
                     select(ChatSession)
@@ -888,9 +911,7 @@ async def process_chat_message(
 
             session_id = session.id
 
-            # ─────────────────────────────────────
-            # Store user message
-            # ─────────────────────────────────────
+            # ───────────── USER MESSAGE ─────────────
             user_message = ChatMessage(
                 session_id=session_id,
                 role=MessageRole.user,
@@ -899,20 +920,17 @@ async def process_chat_message(
             )
             db.add(user_message)
             await db.flush()
+
             message_id = user_message.id
             event_id = f"{session_id}:{message_id}"
 
-            # ─────────────────────────────────────
-            # Intent
-            # ─────────────────────────────────────
+            # ───────────── INTENT ─────────────
             raw_intent, confidence, runner_up, runner_up_score = _coerce_intent_result(
                 classify_intent(clean_message)
             )
             intent = _normalize_intent(raw_intent)
 
-            # ─────────────────────────────────────
-            # FSM
-            # ─────────────────────────────────────
+            # ───────────── FSM ─────────────
             fsm_state_before = session.lead_fsm_state
             context_data = dict(session.context_data or {})
 
@@ -928,9 +946,7 @@ async def process_chat_message(
             session.context_data = context_data
             await db.flush()
 
-            # ─────────────────────────────────────
-            # ✅ Persist lead (CRITICAL FIX)
-            # ─────────────────────────────────────
+            # ───────────── LEAD ─────────────
             lead_captured = fsm_state_after == LeadFSMState.captured
 
             if lead_captured:
@@ -942,9 +958,7 @@ async def process_chat_message(
                     )
                 )
 
-            # ─────────────────────────────────────
-            # Intent log
-            # ─────────────────────────────────────
+            # ───────────── INTENT LOG ─────────────
             db.add(
                 IntentDecisionLog(
                     session_id=session_id,
@@ -961,9 +975,7 @@ async def process_chat_message(
             )
             await db.flush()
 
-            # ─────────────────────────────────────
-            # Retrieval (SAFE TIMEOUT)
-            # ─────────────────────────────────────
+            # ───────────── RETRIEVAL ─────────────
             retrieved_chunks = []
             retrieved_chunk_ids = []
             retrieval_trace_id = None
@@ -992,7 +1004,7 @@ async def process_chat_message(
                                 top_k=5,
                             ),
                         ),
-                        timeout=5,
+                        timeout=10,
                     )
 
                     if retrieval and retrieval.chunks:
@@ -1004,9 +1016,19 @@ async def process_chat_message(
                                 seen.add(c.id)
                                 unique_chunks.append(c)
 
+                        # 🔥 PRIORITIZE STRUCTURED DATA
+                        structured_chunks = [
+                            c for c in unique_chunks
+                            if getattr(c, "content_type", None)
+                            in [ContentTypeEnum.contact, ContentTypeEnum.pricing]
+                        ]
+
+                        if structured_chunks:
+                            unique_chunks = structured_chunks + unique_chunks
+
                         retrieved_chunks = [
                             str(c.content).strip()[:1000]
-                            for c in unique_chunks
+                            for c in unique_chunks[:8]
                             if getattr(c, "content", None)
                         ]
 
@@ -1014,12 +1036,14 @@ async def process_chat_message(
                         retrieval_trace_id = retrieval.trace_id
                         retrieval_ms = retrieval.retrieval_ms
 
+                        logger.info(
+                            f"Chunks to LLM: {len(retrieved_chunks)} | types={[c.content_type for c in unique_chunks]}"
+                        )
+
                 except Exception:
                     logger.exception("retrieval_failed")
 
-            # ─────────────────────────────────────
-            # History
-            # ─────────────────────────────────────
+            # ───────────── HISTORY ─────────────
             history = (
                 await db.execute(
                     select(ChatMessage)
@@ -1031,22 +1055,19 @@ async def process_chat_message(
 
             history = list(reversed(history))
 
-            # ─────────────────────────────────────
-            # Prompt
-            # ─────────────────────────────────────
+            # ───────────── PROMPT ─────────────
             prompt = _build_prompt(
                 client=client,
                 message=clean_message,
                 history=history,
-                retrieved_chunks=retrieved_chunks[:5],
+                retrieved_chunks=retrieved_chunks,
+                intent=intent,
             )
 
             if token_count(prompt) > 6000:
                 prompt = prompt[:6000]
 
-            # ─────────────────────────────────────
-            # LLM (SAFE FALLBACK)
-            # ─────────────────────────────────────
+            # ───────────── LLM ─────────────
             try:
                 assistant_text = await asyncio.wait_for(
                     complete(
@@ -1076,14 +1097,9 @@ async def process_chat_message(
 
             db.add(assistant_message)
 
-            # ─────────────────────────────────────
-            # ✅ Commit
-            # ─────────────────────────────────────
             await db.commit()
 
-            # ─────────────────────────────────────
-            # Analytics (FIXED)
-            # ─────────────────────────────────────
+            # ───────────── ANALYTICS ─────────────
             try:
                 await enqueue_analytics_event(
                     client_id=client_id,
@@ -1112,6 +1128,5 @@ async def process_chat_message(
         raise
 
     finally:
-        # 🔴 Safe release
         if lock_acquired:
             await release_distributed_lock(pipeline_lock_key)

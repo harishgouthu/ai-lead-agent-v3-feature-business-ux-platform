@@ -89,11 +89,7 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
     "lead_capture": [],
 
     # 🔥 GENERAL (MOST IMPORTANT)
-    "general": [
-        ContentTypeEnum.about,
-        ContentTypeEnum.product_detail,
-        ContentTypeEnum.use_cases
-    ],
+    "general": [],
 }
 
 # Candidate pool multiplier — fetch top_k * _CANDIDATE_MULTIPLIER from DB
@@ -239,24 +235,14 @@ def _cached_embed(query_hash: str, normalized_query: str) -> list | None:
         return embed_texts([normalized_query])
     except Exception:
         return None
-async def _embed_query(query: str) -> np.ndarray | None:
-    """
-    ELITE+++ Embedding Pipeline
 
-    ✔ Query normalization
-    ✔ LRU caching (fast repeated queries)
-    ✔ Process pool execution
-    ✔ Timeout + failure safety
-    ✔ Vector normalization (CRITICAL for similarity)
-    ✔ Stable numpy output
-    """
+async def _embed_query(query: str) -> np.ndarray | None:
 
     if not query:
         return None
 
     normalized_query = _normalize_query(query)
 
-    # 🔴 Skip weak queries early
     if len(normalized_query) < 2:
         return None
 
@@ -264,7 +250,6 @@ async def _embed_query(query: str) -> np.ndarray | None:
     loop = asyncio.get_running_loop()
 
     try:
-        # ── Embedding (cached + async safe) ──
         vectors = await asyncio.wait_for(
             loop.run_in_executor(
                 EXECUTOR,
@@ -272,32 +257,21 @@ async def _embed_query(query: str) -> np.ndarray | None:
                 query_hash,
                 normalized_query,
             ),
-            timeout=6,
+            timeout=5,  # 🔥 reduced
         )
 
-        if not vectors or not isinstance(vectors, (list, tuple)):
-            logger.warning("Invalid embedding result: %s", normalized_query)
+        if not vectors:
             return None
 
-        # ── Convert to numpy ──
         arr = np.asarray(vectors, dtype=np.float32)
 
-        if arr.size == 0:
-            return None
-
-        # Ensure 2D
-        if arr.ndim == 1:
-            arr = arr.reshape(1, -1)
-
-        # 🔴 CRITICAL: Normalize vector (cosine similarity safe)
-        norm = np.linalg.norm(arr, axis=1, keepdims=True)
-        norm[norm == 0] = 1  # avoid division by zero
-        arr = arr / norm
+        if arr.ndim == 2:
+            return arr[0]   # 🔥 optimized
 
         return arr
 
     except asyncio.TimeoutError:
-        logger.error("Embedding timeout (6s): %s", normalized_query)
+        logger.error("Embedding timeout: %s", normalized_query)
         return None
 
     except Exception as exc:
@@ -498,6 +472,28 @@ async def rerank(query: str, chunks, reranker):
         logger.exception("Reranker failed: %s", exc)
         return chunks, [1.0] * len(chunks)
 
+def is_low_information(text: str) -> bool:
+    text = (text or "").lower()
+
+    if len(text.split()) < 8:
+        return True
+
+    vague_words = ["help", "assist", "support", "provide", "navigate"]
+
+    score = sum(word in text for word in vague_words)
+
+    return score >= 2
+
+
+def is_high_value(text: str) -> bool:
+    text = (text or "")
+
+    return (
+        ":" in text or
+        "-" in text or
+        any(char.isdigit() for char in text)
+    )
+
 
 
 
@@ -508,9 +504,26 @@ async def retrieve_with_trace(
 ) -> RetrievalResult:
 
     started = perf_counter()
-    # intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
-    intent_filters = None
 
+    # ─────────────────────────────────────
+    # 🔥 Intent Filters + Smart Fallback
+    # ─────────────────────────────────────
+    intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
+    query_lower = request.query.lower()
+
+    if not intent_filters:
+        if any(w in query_lower for w in ["contact", "email", "phone"]):
+            intent_filters = [ContentTypeEnum.contact]
+        elif any(w in query_lower for w in ["price", "cost", "fees"]):
+            intent_filters = [ContentTypeEnum.pricing]
+        elif any(w in query_lower for w in ["how", "process", "steps"]):
+            intent_filters = [ContentTypeEnum.onboarding]
+
+    if request.intent == "general" and not intent_filters:
+        intent_filters = [
+            ContentTypeEnum.about,
+            ContentTypeEnum.product_detail,
+        ]
 
     query = " ".join((request.query or "").lower().strip().split())
     if not query or len(query) < 3:
@@ -519,33 +532,23 @@ async def retrieve_with_trace(
     redis = await get_redis_pool()
 
     query_hash = hashlib.md5(query.encode()).hexdigest()
-
     cache_key = f"retrieval:{request.client_id}:{request.intent}:{query_hash}:{request.top_k}"
 
     # ── CACHE READ ─────────────────────────────
-    cached = await redis.get(cache_key)
+    try:
+        cached = await asyncio.wait_for(redis.get(cache_key), timeout=2)
+    except Exception:
+        cached = None
+
     if cached:
         try:
-            data = json.loads(cached)
-
-            retrieval_ms = data["retrieval_ms"]
-
-            # 🔴 FIX 3: trace logging for cached results
-            trace = RetrievalTrace(
-                client_id=request.client_id,
-                query=query,
-                intent=request.intent,
-                retrieved_count=len(data["chunks"]),
-                latency_ms=retrieval_ms,
-            )
-            db.add(trace)
-            await db.commit()
+            data = json.loads(cached.decode() if isinstance(cached, bytes) else cached)
 
             return RetrievalResult(
                 chunks=[DocumentChunkResponse(**c) for c in data["chunks"]],
                 scores=data["scores"],
                 trace_id=0,
-                retrieval_ms=retrieval_ms,
+                retrieval_ms=data["retrieval_ms"],
             )
         except Exception:
             logger.warning("Invalid Redis cache → ignoring")
@@ -568,8 +571,10 @@ async def retrieve_with_trace(
             )
             candidates.extend(extra)
 
-        candidates = list({(eid, cid) for eid, cid in candidates})
-        candidate_embedding_ids = [str(eid) for eid, _ in candidates][:100]
+        seen = set()
+        candidates = [(eid, cid) for eid, cid in candidates if not (eid in seen or seen.add(eid))]
+
+        candidate_embedding_ids = [str(eid) for eid, _ in candidates][:50]
 
         if not candidate_embedding_ids:
             return RetrievalResult([], [], 0, 0)
@@ -577,85 +582,65 @@ async def retrieve_with_trace(
         # ── Phase 2: Embedding ─────────────────
         query_vec = await _embed_query(query)
 
-        if query_vec is None:
-            vector_results = []
-        else:
+        vector_results = []
+        if query_vec is not None:
             try:
                 vector_results = await asyncio.wait_for(
                     vector_store.search(
                         client_id=request.client_id,
                         query_vector=query_vec,
-                        top_k=request.top_k * 3,
-                        # allowed_ids=candidate_embedding_ids,
-                        allowed_ids=None  # 🔥 TEMP DEBUG
+                        top_k=request.top_k * 2,
+                        allowed_ids=candidate_embedding_ids,
                     ),
                     timeout=5,
                 )
             except Exception:
                 logger.exception("Vector search failed")
-                vector_results = []
-        print("vector_results:", vector_results)
 
-        keyword_rows = await keyword_search(
-            db,
-            request.client_id,
-            query,
-            limit=20
-        )
+        # ── Keyword fallback ─────────────────
+        keyword_rows = []
+        if len(vector_results) < request.top_k:
+            keyword_rows = await keyword_search(
+                db,
+                request.client_id,
+                query,
+                limit=10,
+            )
 
-        # ─────────────────────────────
-        # 🔴 FIX 4: RRF fusion
-        # ─────────────────────────────
+        # ── RRF Fusion ─────────────────────────
         def rrf(rank, k=60):
             return 1 / (k + rank)
 
         score_map = {}
 
-        for rank, (eid, _) in enumerate(vector_results):
+        for rank, (eid, _) in enumerate(vector_results, start=1):
             score_map[eid] = score_map.get(eid, 0) + rrf(rank)
 
-        for rank, (eid, _) in enumerate(keyword_rows):
+        for rank, (eid, _) in enumerate(keyword_rows, start=1):
             score_map[eid] = score_map.get(eid, 0) + rrf(rank)
 
-        # 🔴 FIX 5: safe MIN_SCORE fallback
-        MIN_SCORE = 0.05
+        ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
 
-        sorted_ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
+        embedding_ids = [eid for eid, _ in ranked][:50]
 
-        filtered_ranked = [
-            (eid, score)
-            for eid, score in sorted_ranked
-            if score >= MIN_SCORE
-        ]
-
-        ranked = filtered_ranked if filtered_ranked else sorted_ranked
-
-        # 🔴 limit ids
-        embedding_ids = [eid for eid, _ in ranked][:100]
-
-        # ─────────────────────────────
-        # 🔴 FIX 6: VERSION SAFE DB FETCH
-        # ─────────────────────────────
+        # ── DB Fetch ───────────────────────────
         chunk_rows = (
-            await asyncio.wait_for(
-                db.execute(
-                    select(DocumentChunk)
-                    .join(
-                        Document,
-                        and_(
-                            Document.id == DocumentChunk.document_id,
-                            Document.client_id == DocumentChunk.client_id,
-                        ),
-                    )
-                    .where(
-                        DocumentChunk.client_id == request.client_id,
-                        DocumentChunk.deleted_at.is_(None),
-                        DocumentChunk.embedding_id.in_(embedding_ids),
-                        Document.deleted_at.is_(None),
-                        DocumentChunk.document_version == Document.version,
-                    )
-                ),
-                timeout=3,
+            await db.execute(
+                select(DocumentChunk)
+                .join(
+                    Document,
+                    and_(
+                        Document.id == DocumentChunk.document_id,
+                        Document.client_id == DocumentChunk.client_id,
+                    ),
+                )
+                .where(
+                    DocumentChunk.client_id == request.client_id,
+                    DocumentChunk.deleted_at.is_(None),
+                    DocumentChunk.embedding_id.in_(embedding_ids),
+                    Document.deleted_at.is_(None),
+                    DocumentChunk.document_version == Document.version,
+                )
             )
         ).scalars().all()
 
@@ -667,71 +652,70 @@ async def retrieve_with_trace(
             row = row_map.get(eid)
             if not row:
                 continue
+
+            content = row.content or ""
+
+            # 🔥 ENTERPRISE FIX: do NOT filter structured data
+            if row.content_type not in [
+                ContentTypeEnum.contact,
+                ContentTypeEnum.pricing,
+            ]:
+                if is_low_information(content):
+                    continue
+
+            # boost important content
+            if is_high_value(content):
+                score *= 1.2
+
+            # 🔥 enterprise ranking weights
+            if row.content_type == ContentTypeEnum.contact:
+                score *= 2.5
+            elif row.content_type == ContentTypeEnum.pricing:
+                score *= 1.8
+            elif row.content_type == ContentTypeEnum.faq:
+                score *= 1.3
+
             chunks.append(DocumentChunkResponse.model_validate(row))
             scores.append(score)
 
-        # 🔴 FIX 7: diversity
-        seen_docs = set()
+            if len(chunks) >= request.top_k * 2:
+                break
+
+        # ── Diversity ──────────────────────────
+        seen_docs, seen_texts = set(), set()
         filtered_chunks, filtered_scores = [], []
 
         for c, s in zip(chunks, scores):
-            if c.document_id not in seen_docs:
+            key = (c.content or "")[:100]
+
+            if c.document_id not in seen_docs and key not in seen_texts:
                 filtered_chunks.append(c)
                 filtered_scores.append(s)
                 seen_docs.add(c.document_id)
+                seen_texts.add(key)
 
         chunks, scores = filtered_chunks, filtered_scores
 
-        # ── Rerank ─────────────────────────────
+        logger.info(f"Retrieved content types: {[c.content_type for c in chunks]}")
+
+        # ── Reranking ──────────────────────────
         if len(chunks) > 1 and reranker:
             chunks, scores = await rerank(query, chunks, reranker)
 
         retrieval_ms = int((perf_counter() - started) * 1000)
 
-        result = RetrievalResult(
+        return RetrievalResult(
             chunks=chunks[:request.top_k],
             scores=scores[:request.top_k],
             trace_id=0,
             retrieval_ms=retrieval_ms,
         )
 
-        # ── CACHE WRITE ───────────────────────
-        if scores:
-            try:
-                await redis.set(
-                    cache_key,
-                    json.dumps({
-                        "chunks": [c.model_dump() for c in result.chunks],
-                        "scores": result.scores,
-                        "trace_id": result.trace_id,
-                        "retrieval_ms": result.retrieval_ms,
-                    }),
-                    ex=300,
-                )
-            except Exception:
-                logger.warning("Redis write failed")
-
-        logger.info(
-            "retrieval | client=%s | ms=%d | results=%d",
-            request.client_id,
-            retrieval_ms,
-            len(result.chunks),
-        )
-
-        # 🔴 FIX 8: trace logging (non-cached)
-        trace = RetrievalTrace(
-            client_id=request.client_id,
-            query=query,
-            intent=request.intent,
-            retrieved_count=len(result.chunks),
-            latency_ms=retrieval_ms,
-        )
-
-        db.add(trace)
-        await db.commit()
-
-        return result
-
     except Exception as exc:
         logger.exception("Retrieval pipeline error: %s", exc)
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+
         return RetrievalResult([], [], 0, 0)

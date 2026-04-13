@@ -192,40 +192,58 @@ class VectorStoreManager:
     # ------------------------------------------------------------------
     # Add Vector
     # ------------------------------------------------------------------
-
-    async def add(self, client_id: str, vectors, embedding_ids: list[str]):
-
+    async def add(
+            self,
+            client_id: str,
+            vectors,
+            embedding_ids: list[str],
+            metadatas: list[dict] | None = None,
+    ):
         prepared = self._to_float32(vectors)
 
         if len(prepared) != len(embedding_ids):
             raise ValueError("vector/embedding_id length mismatch")
 
+        if metadatas and len(metadatas) != len(embedding_ids):
+            raise ValueError("metadata length mismatch")
+
+        # fallback if metadata not provided
+        if metadatas is None:
+            metadatas = [{} for _ in embedding_ids]
+
         async with self._lock(client_id):
 
             index, paths = await self._get_index(client_id)
 
+            # 🔥 CHANGE: meta now stores FULL metadata (not just id)
             meta = self._metadata_cache.get(client_id, {})
 
-            # ✅ FIX: prevent duplicate embedding_ids
-            existing_ids = set(meta.values())
+            # prevent duplicates
+            existing_ids = {v.get("embedding_id") for v in meta.values()}
 
             filtered_vectors = []
             filtered_ids = []
+            filtered_meta = []
 
-            for vec, eid in zip(prepared, embedding_ids):
+            for vec, eid, md in zip(prepared, embedding_ids, metadatas):
                 if eid in existing_ids:
                     continue
                 filtered_vectors.append(vec)
                 filtered_ids.append(eid)
 
-            # nothing new to insert
+                # ensure embedding_id always present
+                md = md or {}
+                md["embedding_id"] = eid
+                filtered_meta.append(md)
+
             if not filtered_vectors:
                 return
 
             prepared = np.array(filtered_vectors, dtype="float32")
             embedding_ids = filtered_ids
+            metadatas = filtered_meta
 
-            # ✅ FIX: normalize vectors for cosine similarity
+            # normalize for cosine similarity
             faiss.normalize_L2(prepared)
 
             start_id = index.ntotal
@@ -238,8 +256,9 @@ class VectorStoreManager:
 
             index.add_with_ids(prepared, ids)
 
-            for i, embedding_id in zip(ids.tolist(), embedding_ids):
-                meta[int(i)] = embedding_id
+            # 🔥 STORE FULL METADATA
+            for i, md in zip(ids.tolist(), metadatas):
+                meta[int(i)] = md
 
             self._metadata_cache[client_id] = meta
 
@@ -249,10 +268,10 @@ class VectorStoreManager:
                 None,
                 partial(self._save_index_sync, paths, index, meta),
             )
+
     # ------------------------------------------------------------------
     # Search Path
     # ------------------------------------------------------------------
-
     async def search(
             self,
             client_id: str,
@@ -260,14 +279,12 @@ class VectorStoreManager:
             top_k: int = 5,
             allowed_ids: list[str] | None = None,
     ):
-        print("FAISS SEARCH CALLED")
-        print("client_id:", client_id)
-        print("allowed_ids:", allowed_ids)
+        logger.debug("FAISS search called", extra={"client_id": client_id})
 
         prepared = self._to_float32(query_vector)
 
-        # ✅ FIX: normalize query vector (for cosine similarity)
-        faiss.normalize_L2(prepared)
+        # ❌ REMOVED: already normalized in embedding step
+        # faiss.normalize_L2(prepared)
 
         index, _ = await self._get_index(client_id)
 
@@ -275,12 +292,13 @@ class VectorStoreManager:
             return []
 
         # ✅ Optimize allowed_ids lookup
-        allowed_set = set(allowed_ids) if allowed_ids else None
+        allowed_set = set(map(str, allowed_ids)) if allowed_ids else None
 
-        # 🔥 Increase internal search size when filtering
-        internal_k = top_k
+        # 🔥 Optimized internal_k (BALANCED)
         if allowed_set:
-            internal_k = min(index.ntotal, max(top_k * 5, top_k))
+            internal_k = min(index.ntotal, max(top_k * 3, top_k))
+        else:
+            internal_k = min(index.ntotal, top_k * 2)
 
         loop = asyncio.get_running_loop()
 
@@ -299,10 +317,17 @@ class VectorStoreManager:
                 continue
 
             embedding_id = meta.get(int(idx))
+
+            # 🔥 FIX: correct metadata extraction
+            if isinstance(embedding_id, dict):
+                embedding_id = embedding_id.get("embedding_id")
+
             if not embedding_id:
                 continue
 
-            # ✅ Fast filtering using set
+            embedding_id = str(embedding_id)
+
+            # ✅ filtering
             if allowed_set and embedding_id not in allowed_set:
                 continue
 
@@ -312,6 +337,7 @@ class VectorStoreManager:
             results.append((embedding_id, float(score)))
             seen.add(embedding_id)
 
+            # 🔥 EARLY EXIT (IMPORTANT)
             if len(results) >= top_k:
                 break
 

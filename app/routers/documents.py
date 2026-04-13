@@ -822,6 +822,8 @@ async def get_ingestion_status(
     return IngestionJobResponse.model_validate(job)
 
 
+
+
 @router.post(
     "/{document_id}/ingest/retry",
     response_model=IngestionJobResponse,
@@ -880,7 +882,7 @@ async def retry_ingestion(
                 "ingestion_retry_new_job_created",
                 extra={
                     "document_id": document_id,
-                    "client_id": doc.client_id,
+                    "client_id": getattr(doc, "client_id", None),
                     "job_id": new_job.id,
                 },
             )
@@ -900,38 +902,40 @@ async def retry_ingestion(
                 status_code=409,
                 detail={
                     "code": "INGESTION_ALREADY_RUNNING",
-                    "message": f"Ingestion already in progress (status='{latest_job.status.value}').",
+                    "message": f"Ingestion already in progress (status='{latest_job.status.value if latest_job.status else None}').",
                 },
             )
 
         # ─────────────────────────────────────────────
-        # 🔴 Case 3: Completed job → optional policy
+        # 🔴 Case 3: DONE job → allow reprocessing (IMPORTANT FIX)
         # ─────────────────────────────────────────────
-        if latest_job.status == IngestionStatus.completed:
-            # You can allow re-ingestion OR block — here we allow
+        if latest_job.status == IngestionStatus.done:
             logger.info(
-                "ingestion_retry_reprocessing_completed",
+                "ingestion_retry_reprocessing_done",
                 extra={
                     "document_id": document_id,
-                    "client_id": doc.client_id,
+                    "client_id": getattr(doc, "client_id", None),
                     "previous_job": latest_job.id,
                 },
             )
 
         # ─────────────────────────────────────────────
-        # 🔴 Case 4: Failed job → retry
+        # 🔴 Case 4: Allow retry ONLY for failed OR done
         # ─────────────────────────────────────────────
-        if latest_job.status != IngestionStatus.failed:
+        if latest_job.status not in [
+            IngestionStatus.failed,
+            IngestionStatus.done,
+        ]:
             raise HTTPException(
                 status_code=409,
                 detail={
-                    "code": "INGESTION_NOT_FAILED",
-                    "message": f"Cannot retry — latest job status is '{latest_job.status.value}'.",
+                    "code": "INGESTION_NOT_RETRYABLE",
+                    "message": f"Cannot retry — latest job status is '{latest_job.status.value if latest_job.status else None}'.",
                 },
             )
 
         # ─────────────────────────────────────────────
-        # 🚀 Create new ingestion job (safe)
+        # 🚀 Create new ingestion job
         # ─────────────────────────────────────────────
         new_job = await create_ingestion_job(
             document_id=document_id,
@@ -945,7 +949,7 @@ async def retry_ingestion(
             "ingestion_retry_success",
             extra={
                 "document_id": document_id,
-                "client_id": doc.client_id,
+                "client_id": getattr(doc, "client_id", None),
                 "previous_job": latest_job.id,
                 "new_job": new_job.id,
             },
@@ -963,7 +967,7 @@ async def retry_ingestion(
             "ingestion_retry_failed",
             extra={
                 "document_id": document_id,
-                "client_id": doc.client_id,
+                "client_id": getattr(doc, "client_id", None),
                 "error": str(exc),
             },
         )

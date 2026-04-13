@@ -1140,12 +1140,21 @@ async def run_ingestion_job(
                     f"Mismatch → vectors:{len(vectors)} ids:{len(batch_ids)}"
                 )
 
-            # ✅ CORRECT CALL
+
             try:
                 await vector_store.add(
                     job.client_id,
                     vectors,
-                    batch_ids
+                    batch_ids,
+                    [
+                        {
+                            "embedding_id": row.embedding_id,
+                            "document_id": job.document_id,
+                            "content_type": row.content_type.value,
+                            "document_version": document.version,
+                        }
+                        for row in batch_rows
+                    ]
                 )
 
                 for row in batch_rows:

@@ -285,12 +285,13 @@ async def keyword_search(
     limit: int = 20,
 ) -> list[tuple[str, float]]:
     """
-    ELITE+++ Keyword Search
+    ELITE+++ Keyword Search (FINAL)
 
     ✔ Version-safe (CRITICAL)
     ✔ Word-boundary matching (better accuracy)
     ✔ Score normalization (hybrid-ready)
-    ✔ Noise filtering
+    ✔ Noise filtering (fixed)
+    ✔ Contact-safe (CRITICAL FIX)
     ✔ Stable ranking
     ✔ Production-safe
     """
@@ -311,12 +312,13 @@ async def keyword_search(
 
     try:
         # ─────────────────────────────
-        # Build conditions (word boundary safe)
+        # Build conditions (improved matching)
         # ─────────────────────────────
         conditions = [
             DocumentChunk.content.ilike(f"% {word} %") |
             DocumentChunk.content.ilike(f"{word} %") |
-            DocumentChunk.content.ilike(f"% {word}")
+            DocumentChunk.content.ilike(f"% {word}") |
+            DocumentChunk.content.ilike(f"%{word}%")   # 🔥 NEW: catch all cases
             for word in words
         ]
 
@@ -356,8 +358,11 @@ async def keyword_search(
 
         text = (row.content or "").lower().strip()
 
-        # 🔴 Skip weak chunks
-        if len(text) < 30:
+        if not text:
+            continue
+
+        # 🔥 CRITICAL FIX: DO NOT DROP CONTACT
+        if len(text) < 30 and row.content_type != ContentTypeEnum.contact:
             continue
 
         match_count = sum(word in text for word in words)
@@ -375,13 +380,19 @@ async def keyword_search(
             0.1 * min(length / 500, 1)
         )
 
+        # 🔥 BOOST STRUCTURED DATA (ENTERPRISE)
+        if row.content_type == ContentTypeEnum.contact:
+            score *= 2.0
+        elif row.content_type == ContentTypeEnum.pricing:
+            score *= 1.5
+
         results.append((str(row.embedding_id), float(score)))
 
     if not results:
         return []
 
     # ─────────────────────────────
-    # 🔴 Normalize scores (CRITICAL)
+    # Normalize scores
     # ─────────────────────────────
     scores_only = [s for _, s in results]
     min_s, max_s = min(scores_only), max(scores_only)
@@ -485,6 +496,7 @@ def is_low_information(text: str) -> bool:
     return score >= 2
 
 
+
 def is_high_value(text: str) -> bool:
     text = (text or "")
 
@@ -494,7 +506,13 @@ def is_high_value(text: str) -> bool:
         any(char.isdigit() for char in text)
     )
 
-
+def _is_contact_query(q: str) -> bool:
+    q = q.lower()
+    return any(w in q for w in [
+        "contact", "email", "phone",
+        "mobile", "call", "reach",
+        "support", "connect"
+    ])
 
 
 async def retrieve_with_trace(
@@ -511,8 +529,9 @@ async def retrieve_with_trace(
     intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
     query_lower = request.query.lower()
 
+    # 🔥 FIXED: use strong detection
     if not intent_filters:
-        if any(w in query_lower for w in ["contact", "email", "phone"]):
+        if _is_contact_query(query_lower):
             intent_filters = [ContentTypeEnum.contact]
         elif any(w in query_lower for w in ["price", "cost", "fees"]):
             intent_filters = [ContentTypeEnum.pricing]
@@ -523,6 +542,8 @@ async def retrieve_with_trace(
         intent_filters = [
             ContentTypeEnum.about,
             ContentTypeEnum.product_detail,
+            ContentTypeEnum.contact,
+            ContentTypeEnum.faq,
         ]
 
     query = " ".join((request.query or "").lower().strip().split())
@@ -578,6 +599,23 @@ async def retrieve_with_trace(
 
         if not candidate_embedding_ids:
             return RetrievalResult([], [], 0, 0)
+
+        # =========================================================
+        # 🔥 CRITICAL FIX: INCLUDE CONTACT BEFORE RANKING
+        # =========================================================
+        if _is_contact_query(query):
+            contact_rows = await db.execute(
+                select(DocumentChunk.embedding_id)
+                .where(
+                    DocumentChunk.client_id == request.client_id,
+                    DocumentChunk.deleted_at.is_(None),
+                    DocumentChunk.content_type == ContentTypeEnum.contact,
+                )
+                .limit(5)
+            )
+
+            contact_ids = [str(r[0]) for r in contact_rows if r[0]]
+            candidate_embedding_ids = list(set(candidate_embedding_ids + contact_ids))
 
         # ── Phase 2: Embedding ─────────────────
         query_vec = await _embed_query(query)
@@ -655,7 +693,6 @@ async def retrieve_with_trace(
 
             content = row.content or ""
 
-            # 🔥 ENTERPRISE FIX: do NOT filter structured data
             if row.content_type not in [
                 ContentTypeEnum.contact,
                 ContentTypeEnum.pricing,
@@ -663,13 +700,12 @@ async def retrieve_with_trace(
                 if is_low_information(content):
                     continue
 
-            # boost important content
             if is_high_value(content):
                 score *= 1.2
 
-            # 🔥 enterprise ranking weights
+            # 🔥 Stronger boost
             if row.content_type == ContentTypeEnum.contact:
-                score *= 2.5
+                score *= 3.0
             elif row.content_type == ContentTypeEnum.pricing:
                 score *= 1.8
             elif row.content_type == ContentTypeEnum.faq:
@@ -695,8 +731,6 @@ async def retrieve_with_trace(
                 seen_texts.add(key)
 
         chunks, scores = filtered_chunks, filtered_scores
-
-        logger.info(f"Retrieved content types: {[c.content_type for c in chunks]}")
 
         # ── Reranking ──────────────────────────
         if len(chunks) > 1 and reranker:

@@ -205,13 +205,13 @@ _CONTENT_TYPE_KEYWORDS: dict[ContentTypeEnum, list[str]] = {
 
 def _split_by_sections(text: str):
     """
-    ELITE+++ section splitter
+    ELITE+++ FINAL section splitter
 
-    ✔ Handles messy PDFs + OCR noise
-    ✔ Strong heading detection (multi-pattern)
-    ✔ Bullet grouping preserved
-    ✔ Prevents micro-sections
-    ✔ Retrieval-friendly output
+    ✔ No section collapse (CRITICAL FIX)
+    ✔ Strong heading detection
+    ✔ Contact block preserved
+    ✔ Bullet grouping safe
+    ✔ Clean structured output
     """
 
     import re
@@ -225,25 +225,21 @@ def _split_by_sections(text: str):
 
     lines = text.split("\n")
 
+    # ── Helpers ─────────────────────────────
+
     def is_heading(line: str) -> bool:
         if not line:
             return False
 
         word_count = len(line.split())
 
-        # Too long → not heading
-        if word_count > 12:
-            return False
-
-        # Weak short lines
-        if word_count <= 2 and not line.isupper():
+        if word_count > 10:
             return False
 
         return (
-            line.isupper()
-            or line.endswith(":")
+            line.isupper()  # CONTACT & SUPPORT
+            or line.endswith(":")  # Services:
             or re.match(r"^\d+(\.\d+)*\s+[A-Z]", line)
-            or re.match(r"^[A-Z][A-Za-z0-9\s\-\(\)]{3,80}$", line)
         )
 
     def is_noise(line: str) -> bool:
@@ -251,6 +247,11 @@ def _split_by_sections(text: str):
 
     def is_bullet(line: str) -> bool:
         return bool(re.match(r"^[\-\*\•]\s+", line))
+
+    def is_contact_line(line: str) -> bool:
+        return any(k in line.lower() for k in ["email", "@", "phone", "+91", "contact"])
+
+    # ── Main loop ───────────────────────────
 
     for raw_line in lines:
         line = raw_line.strip()
@@ -261,47 +262,56 @@ def _split_by_sections(text: str):
         if is_noise(line):
             continue
 
+        # 🔥 Force CONTACT section detection
+        if is_contact_line(line) and current_title != "CONTACT":
+            if current_content:
+                content = "\n".join(current_content).strip()
+                if len(content) > 50:
+                    sections.append((current_title, content))
+                current_content = []
+
+            current_title = "CONTACT"
+            current_content.append(line)
+            continue
+
         # ── Heading detection ──
         if is_heading(line):
             if current_content:
                 content = "\n".join(current_content).strip()
-
-                # 🔥 prevent tiny sections
-                if len(content) > 80:
+                if len(content) > 50:
                     sections.append((current_title, content))
-
                 current_content = []
 
             current_title = re.sub(r"[:\-]+$", "", line).strip()
             continue
 
-        # ── Bullet grouping ──
+        # ── Bullet cleanup ──
         if is_bullet(line):
             line = re.sub(r"^[\-\*\•]\s+", "", line)
 
         current_content.append(line)
 
-    # Last section
+    # ── Final section ───────────────────────
     if current_content:
         content = "\n".join(current_content).strip()
-        if len(content) > 80:
+        if len(content) > 50:
             sections.append((current_title, content))
 
-    # 🔥 Fallback
-    if not sections or len(sections) < 2:
+    # 🔥 CRITICAL FIX: DO NOT COLLAPSE SECTIONS
+    if not sections:
         return [("general", text.strip())]
 
     return sections
-
 def classify_content(title: str, content: str) -> ContentTypeEnum:
     """
-    ELITE+++ classifier
+    ELITE+++ FINAL classifier
 
-    ✔ Strong title-based detection (high confidence)
-    ✔ Weighted content scoring
+    ✔ Hard detection for contact (CRITICAL)
+    ✔ Title + content hybrid scoring
+    ✔ Regex-based structured detection
     ✔ Reduced false positives
     ✔ Better tie-breaking
-    ✔ Retrieval-optimized classification
+    ✔ Retrieval-optimized
     """
 
     import re
@@ -315,7 +325,28 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
 
     normalized = re.sub(r"\s+", " ", f"{t} {c}")
 
-    # ── Strong TITLE signals (priority) ───────
+    # =========================================================
+    # 🔥 1. HARD DETECTION (HIGHEST PRIORITY)
+    # =========================================================
+
+    # Email detection
+    if re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", normalized):
+        return ContentTypeEnum.contact
+
+    # Phone detection
+    if re.search(r"\+?\d[\d\s\-]{8,}", normalized):
+        return ContentTypeEnum.contact
+
+    # Strong contact keywords
+    if any(k in normalized for k in [
+        "contact us", "reach us", "get in touch", "call us", "email us"
+    ]):
+        return ContentTypeEnum.contact
+
+    # =========================================================
+    # 🔥 2. STRONG TITLE SIGNALS (HIGH CONFIDENCE)
+    # =========================================================
+
     TITLE_RULES = {
         ContentTypeEnum.about: ["about", "company", "who we are", "overview"],
         ContentTypeEnum.product_detail: ["service", "services", "solutions", "offerings"],
@@ -330,7 +361,10 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
         if any(k in t for k in keywords):
             return ctype
 
-    # ── Content scoring (weighted) ────────────
+    # =========================================================
+    # 🔥 3. CONTENT SCORING (WEIGHTED)
+    # =========================================================
+
     scores = {}
 
     for content_type, keywords in _CONTENT_TYPE_KEYWORDS.items():
@@ -339,37 +373,43 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
         for kw in keywords:
             kw = kw.lower()
 
-            # Strong phrase match
+            # Exact phrase match (strong)
             if kw in normalized:
                 score += 3
 
-            # Word-level match
+            # Partial word match
             words = kw.split()
             if all(word in normalized for word in words):
                 score += 1
 
         scores[content_type] = score
 
-    # ── Select best match ─────────────────────
+    # =========================================================
+    # 🔥 4. SELECT BEST MATCH
+    # =========================================================
+
     best_type = max(scores, key=scores.get)
     max_score = scores[best_type]
 
-    # 🔥 Stronger threshold (reduces noise)
+    # Stronger threshold
     if max_score < 3:
         return ContentTypeEnum.general
 
-    # ── Tie-breaking ─────────────────────────
+    # =========================================================
+    # 🔥 5. TIE-BREAKING (IMPORTANT FIX)
+    # =========================================================
+
     top_matches = [k for k, v in scores.items() if v == max_score]
 
     if len(top_matches) > 1:
         priority_order = [
+            ContentTypeEnum.contact,        # 🔥 boosted priority
             ContentTypeEnum.pricing,
             ContentTypeEnum.product_detail,
             ContentTypeEnum.faq,
             ContentTypeEnum.onboarding,
             ContentTypeEnum.troubleshooting,
             ContentTypeEnum.use_cases,
-            ContentTypeEnum.contact,
             ContentTypeEnum.policy,
             ContentTypeEnum.about,
         ]
@@ -381,20 +421,20 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
         return ContentTypeEnum.general
 
     return best_type
-
 def _parse_and_chunk(source_path):
     """
-    ELITE+++ document parser + semantic chunker
+    ELITE+++ FINAL document parser + semantic chunker
 
-    ✔ Token-aware chunking (LLM safe)
-    ✔ Section-aware enrichment
-    ✔ Strong deduplication (hash + semantic safety)
-    ✔ Noise filtering (high signal chunks only)
-    ✔ Robust fallback
+    ✔ Clean chunking (no title pollution)
+    ✔ Section-safe (no collapse bug)
+    ✔ Contact extraction (CRITICAL FIX)
+    ✔ Noise filtering (high signal only)
+    ✔ Strong dedup (hash-based)
     ✔ Retrieval-optimized output
     """
 
     import hashlib
+    import re
 
     # ── Step 1: Parse ─────────────────────────────
     parsed = parse_document(source_path)
@@ -411,11 +451,30 @@ def _parse_and_chunk(source_path):
     # ── Step 3: Section split ─────────────────────
     sections = _split_by_sections(cleaned)
 
-    if not sections or len(sections) < 2:
+    # 🔥 FIX: do NOT collapse valid sections
+    if not sections:
         sections = [("general", cleaned)]
 
     all_chunks = []
     seen_hashes = set()
+
+    # ── Helper: clean contact ─────────────────────
+    def clean_contact(text: str) -> str:
+        email = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text)
+        phone = re.search(r"\+?\d[\d\s\-]{8,}", text)
+
+        parts = []
+
+        if email:
+            parts.append(f"Email: {email.group()}")
+
+        if phone:
+            parts.append(f"Phone: {phone.group()}")
+
+        if parts:
+            return "Contact Details:\n" + "\n".join(parts)
+
+        return text.strip()
 
     # ── Step 4: Process sections ──────────────────
     for title, content in sections:
@@ -423,14 +482,17 @@ def _parse_and_chunk(source_path):
         title = (title or "general").strip()
         content = (content or "").strip()
 
-        # Skip weak sections
-        if len(content) < 80:
+        if not content:
             continue
 
-        # 🔥 Better classification (context aware)
+        # Skip very weak sections
+        if len(content) < 60:
+            continue
+
+        # ── Classification ─────────────────────────
         content_type = classify_content(title, content)
 
-        # ── Chunking (token-safe) ─────────────────
+        # ── Chunking ──────────────────────────────
         chunks = chunk_text(
             content,
             chunk_size=_CHUNK_SIZE,
@@ -446,30 +508,29 @@ def _parse_and_chunk(source_path):
             # ── Noise filtering ───────────────────
             word_count = len(chunk.split())
 
-            if word_count < 12:
+            if word_count < 10:
                 continue
 
-            if len(chunk) > 2000:
+            if len(chunk) > 1500:
                 continue
 
-            # Avoid low-signal junk
             if chunk.count(" ") < 5:
                 continue
 
-            # Avoid repeated characters / garbage
             if len(set(chunk)) < 10:
                 continue
 
-            # ── Context enrichment ────────────────
-            enriched_chunk = f"{title}\n{chunk}"
+            # ── 🔥 CRITICAL FIX: NO TITLE MERGE ─────
+            enriched_chunk = " ".join(chunk.split())
 
-            # Normalize whitespace
-            enriched_chunk = " ".join(enriched_chunk.split())
+            # ── 🔥 CRITICAL FIX: CLEAN CONTACT ─────
+            if content_type == ContentTypeEnum.contact:
+                enriched_chunk = clean_contact(enriched_chunk)
 
             if len(enriched_chunk) < 40:
                 continue
 
-            # ── Deduplication (strong) ───────────
+            # ── Deduplication ──────────────────────
             chunk_hash = hashlib.sha256(enriched_chunk.encode()).hexdigest()
 
             if chunk_hash in seen_hashes:
@@ -505,7 +566,6 @@ def _parse_and_chunk(source_path):
         raise ValueError("No valid chunks generated from document")
 
     return all_chunks
-
 # ── Job management helpers ─────────────────────────────────────────────────────
 async def create_ingestion_job(
     document_id: int,
@@ -981,12 +1041,14 @@ async def recover_failed_chunks(redis) -> int:
         return requeued
 
 
-
 async def run_ingestion_job(
     job_id: str,
     db: AsyncSession,
     reranker=None,
 ) -> IngestionJob:
+
+    import hashlib
+    import time
 
     start_time = time.time()
     job = None
@@ -1052,33 +1114,54 @@ async def run_ingestion_job(
 
         job.total_chunks = len(chunk_texts)
 
-        # 🔴 Clean old chunks
+        # 🔥 HARD DELETE OLD CHUNKS (CLEAN STATE)
         await db.execute(
             update(DocumentChunk)
             .where(
                 DocumentChunk.document_id == job.document_id,
                 DocumentChunk.client_id == job.client_id,
-                DocumentChunk.deleted_at.is_(None),
-                DocumentChunk.document_version < document.version
             )
             .values(deleted_at=utcnow())
         )
 
-        # Create chunks
+        await db.flush()
+
+        # =========================================================
+        # 🧠 CREATE CHUNKS (FIXED DEDUP)
+        # =========================================================
         chunk_rows = []
         seen_hashes = set()
 
         for idx, (content, ctype) in enumerate(chunk_texts):
+
+            content = content.strip()
+            if not content:
+                continue
+
             chunk_hash = hashlib.sha256(content.encode()).hexdigest()
 
+            # 🔥 MEMORY DEDUP
             if chunk_hash in seen_hashes:
                 continue
+
+            # 🔥 DB DEDUP (CRITICAL FIX)
+            exists = await db.execute(
+                select(DocumentChunk.id).where(
+                    DocumentChunk.chunk_hash == chunk_hash,
+                    DocumentChunk.client_id == job.client_id,
+                    DocumentChunk.deleted_at.is_(None)
+                )
+            )
+
+            if exists.scalar_one_or_none():
+                continue
+
             seen_hashes.add(chunk_hash)
 
             chunk = DocumentChunk(
                 document_id=job.document_id,
                 client_id=job.client_id,
-                chunk_index=idx,
+                chunk_index=len(chunk_rows),  # 🔥 FIX: continuous index
                 chunk_hash=chunk_hash,
                 content=content,
                 token_count=count_tokens(content),
@@ -1097,7 +1180,7 @@ async def run_ingestion_job(
         await db.commit()
 
         # =========================================================
-        # 🧠 EMBEDDING (FIXED)
+        # 🧠 EMBEDDING
         # =========================================================
         job.status = IngestionStatus.embedding
         await db.flush()
@@ -1113,13 +1196,11 @@ async def run_ingestion_job(
             batch_rows = chunk_rows[batch_start: batch_start + _EMBED_BATCH_SIZE]
             texts = [c.content for c in batch_rows]
 
-            # ✅ RUN IN EXECUTOR
             vectors = await loop.run_in_executor(
                 None,
                 partial(embed_texts, texts)
             )
 
-            # ✅ VALIDATION
             if not vectors or not isinstance(vectors[0], (list, tuple)):
                 raise ValueError(f"Invalid embeddings: {vectors[:2]}")
 
@@ -1139,7 +1220,6 @@ async def run_ingestion_job(
                 raise ValueError(
                     f"Mismatch → vectors:{len(vectors)} ids:{len(batch_ids)}"
                 )
-
 
             try:
                 await vector_store.add(

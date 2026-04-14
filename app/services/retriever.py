@@ -691,22 +691,54 @@ def is_high_value(text: str) -> bool:
 # ─────────────────────────────────────
 # 🔥 NEW: Query understanding helpers
 # ─────────────────────────────────────
+# ─────────────────────────────────────
+# 🔥 UPDATED: Query understanding helpers (FINAL)
+# ─────────────────────────────────────
 def _is_about_query(q: str) -> bool:
-    q = q.lower()
-    return any(w in q for w in [
-        "what is", "who is", "about",
-        "company", "overview"
+    q = (q or "").lower().strip()
+
+    return any(phrase in q for phrase in [
+        "what is",
+        "who is",
+        "about",
+        "about us",
+        "company",
+        "company info",
+        "company information",
+        "overview",
+        "introduction",
+        "tell me about",
+        "background",
+        "what about your company",
+        "about your company",
     ])
 
 
 def _is_contact_query(q: str) -> bool:
-    q = q.lower()
-    return any(w in q for w in [
-        "contact", "email", "phone",
-        "mobile", "call", "reach",
-        "support", "connect"
-    ])
+    q = (q or "").lower().strip()
 
+    if not q:
+        return False
+
+    return any(phrase in q for phrase in [
+        "contact",
+        "contact details",
+        "contact info",
+        "email",
+        "phone",
+        "phone number",
+        "mobile",
+        "call",
+        "reach",
+        "reach out",
+        "get in touch",
+        "support",
+        "customer support",
+        "connect",
+        "how to contact",
+        "talk to",
+        "speak to",
+    ])
 
 async def retrieve_with_trace(
     db: AsyncSession,
@@ -796,7 +828,12 @@ async def retrieve_with_trace(
             content_types=intent_filters or None,
         )
 
-        if (not candidates or len(candidates) < request.top_k) and intent_filters:
+        # 🔥 FIX 1: BLOCK FALLBACK FOR CONTACT
+        if (
+            request.intent != "contact"
+            and (not candidates or len(candidates) < request.top_k)
+            and intent_filters
+        ):
             extra = await _get_candidates(
                 db,
                 client_id=request.client_id,
@@ -847,7 +884,6 @@ async def retrieve_with_trace(
                     timeout=5,
                 )
 
-                # 🔥 NORMALIZE RESULTS (CRITICAL FIX)
                 normalized = []
                 for item in raw_results:
                     if isinstance(item, dict):
@@ -865,10 +901,10 @@ async def retrieve_with_trace(
                 logger.exception("Vector search failed")
 
         # ─────────────────────────────────────
-        # 🔥 KEYWORD FALLBACK
+        # 🔥 FIX 2: DISABLE KEYWORD FOR CONTACT
         # ─────────────────────────────────────
         keyword_rows = []
-        if len(vector_results) < request.top_k:
+        if request.intent != "contact" and len(vector_results) < request.top_k:
             keyword_rows = await keyword_search(
                 db,
                 request.client_id,
@@ -891,11 +927,12 @@ async def retrieve_with_trace(
             score_map[eid] = score_map.get(eid, 0) + rrf(rank)
 
         ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
-        embedding_ids = [eid for eid, _ in ranked][:50]
 
         # ─────────────────────────────────────
-        # 🔥 DB FETCH
+        # 🔥 DB FETCH FIRST (NEEDED FOR FILTER)
         # ─────────────────────────────────────
+        embedding_ids = [eid for eid, _ in ranked][:50]
+
         chunk_rows = (
             await db.execute(
                 select(DocumentChunk)
@@ -917,6 +954,14 @@ async def retrieve_with_trace(
         ).scalars().all()
 
         row_map = {str(r.embedding_id): r for r in chunk_rows if r.embedding_id}
+
+        # 🔥 FIX 3: STRICT CONTACT FILTER AFTER RANKING
+        if request.intent == "contact":
+            ranked = [
+                (eid, score)
+                for eid, score in ranked
+                if row_map.get(eid) and row_map[eid].content_type == ContentTypeEnum.contact
+            ]
 
         chunks, scores = [], []
         MAX_FETCH = min(request.top_k * 3, 20)
@@ -957,7 +1002,7 @@ async def retrieve_with_trace(
         retrieval_ms = int((perf_counter() - started) * 1000)
 
         # ─────────────────────────────────────
-        # 🔥 CACHE WRITE (FIXED)
+        # 🔥 CACHE WRITE
         # ─────────────────────────────────────
         if redis:
             try:

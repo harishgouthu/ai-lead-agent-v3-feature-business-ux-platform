@@ -192,6 +192,7 @@ _CONTENT_TYPE_KEYWORDS: dict[ContentTypeEnum, list[str]] = {
         "success story",
     ],
 }
+
 def _split_by_sections(text: str):
     import re
 
@@ -223,12 +224,28 @@ def _split_by_sections(text: str):
     def is_bullet(line: str) -> bool:
         return bool(re.match(r"^[\-\*\•]\s+", line))
 
-    # 🔥 STRICT CONTACT DETECTION (ONLY REAL SIGNALS)
+    # 🔥 FINAL CONTACT DETECTION (BALANCED + SAFE)
     def is_contact_line(line: str) -> bool:
-        return bool(re.search(
-            r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\+?\d[\d\s\-]{8,}",
-            line
-        ))
+        line_lower = (line or "").lower().strip()
+
+        # 🔴 Strong signals (primary)
+        if re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", line):
+            return True
+
+        if re.search(r"\+?\d[\d\s\-]{8,}", line):
+            return True
+
+        # 🟡 Context signals (secondary, controlled)
+        return any(k in line_lower for k in [
+            "contact:",
+            "contact details",
+            "email:",
+            "phone:",
+            "mobile:",
+            "sales enquiries",
+            "working hours",  # 🔥 REQUIRED
+            "response time",  # 🔥 REQUIRED
+        ])
 
     # ── Main Loop ───────────────────────────
 

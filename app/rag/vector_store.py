@@ -345,36 +345,80 @@ class VectorStoreManager:
     # ------------------------------------------------------------------
     # Reset Client Store
     # ------------------------------------------------------------------
-
     async def delete_by_filter(self, client_id: str, filters: dict):
+
+        import numpy as np
 
         if "document_id" not in filters:
             return
 
-        doc_id = filters["document_id"]
+        doc_id = str(filters["document_id"])
 
         async with self._lock(client_id):
 
             index, paths = await self._get_index(client_id)
             meta = self._metadata_cache.get(client_id, {})
 
-            # 🔴 Find vectors belonging to this document
-            to_remove = [
-                idx for idx, eid in meta.items()
-                if eid.startswith(f"{doc_id}:")
-            ]
+            to_remove = []
+
+            # ─────────────────────────────────────
+            # 🔥 FIX: Safe handling of metadata values
+            # ─────────────────────────────────────
+            for idx, value in meta.items():
+
+                try:
+                    # Case 1: dict (unexpected but happening)
+                    if isinstance(value, dict):
+                        eid = str(
+                            value.get("id")
+                            or value.get("embedding_id")
+                            or ""
+                        )
+
+                    # Case 2: already string (expected)
+                    else:
+                        eid = str(value)
+
+                    if not eid:
+                        continue
+
+                    if eid.startswith(f"{doc_id}:"):
+                        to_remove.append(idx)
+
+                except Exception as e:
+                    logger.warning(
+                        "vector_cleanup_skip_invalid_meta",
+                        extra={"idx": idx, "value": str(value), "error": str(e)},
+                    )
+                    continue
 
             if not to_remove:
+                logger.info(
+                    "vector_cleanup_no_match",
+                    extra={"client_id": client_id, "document_id": doc_id},
+                )
                 return
 
+            # ─────────────────────────────────────
+            # Remove from FAISS index
+            # ─────────────────────────────────────
             remove_ids = np.array(to_remove, dtype="int64")
 
-            index.remove_ids(remove_ids)
+            try:
+                index.remove_ids(remove_ids)
+            except Exception:
+                logger.exception("faiss_remove_failed")
+                raise
 
-            # 🔴 Remove from metadata
+            # ─────────────────────────────────────
+            # Remove from metadata cache
+            # ─────────────────────────────────────
             for rid in to_remove:
                 meta.pop(rid, None)
 
+            # ─────────────────────────────────────
+            # Persist changes
+            # ─────────────────────────────────────
             loop = asyncio.get_running_loop()
 
             await loop.run_in_executor(

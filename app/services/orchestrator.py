@@ -529,6 +529,12 @@ async def _update_analytics(
             "analytics_update_timeout",
             extra={"client_id": client_id},
         )
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        return  # ✅ DO NOT RAISE
+
 
     except Exception as exc:
         logger.exception(
@@ -538,6 +544,11 @@ async def _update_analytics(
                 "error": str(exc),
             },
         )
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        return  # ✅ DO NOT RAISE
 
 async def enqueue_analytics_event(
     client_id: str,
@@ -618,21 +629,22 @@ async def process_analytics_event(
     total_tokens: int,
     retrieval_ms: int,
     lead_captured: bool,
-    event_id: str | None = None,  # ✅ optional idempotency key
+    event_id: str | None = None,
 ):
     """
-    FINAL ELITE+++ analytics worker
+    FINAL ELITE+++ analytics worker (FIXED)
 
     ✔ Timeout-safe
     ✔ Retry-safe (ARQ compatible)
     ✔ Idempotent-ready
     ✔ Defensive input validation
-    ✔ Safe DB lifecycle
-    ✔ Controlled failure handling
+    ✔ Safe DB lifecycle (FIXED)
+    ✔ Automatic rollback (FIXED)
+    ✔ No dirty transactions (FIXED)
     """
 
     # ─────────────────────────────────────
-    # 🔴 Basic validation (cheap + critical)
+    # 🔴 Basic validation
     # ─────────────────────────────────────
     if not client_id:
         logger.warning("analytics_event_invalid_client_id")
@@ -644,51 +656,72 @@ async def process_analytics_event(
     lead_captured = bool(lead_captured)
 
     try:
+        # ✅ NEW SESSION PER JOB (CRITICAL FIX)
         async with AsyncSessionLocal() as db:
 
-            # ─────────────────────────────────
-            # 🔴 Timeout protection
-            # ─────────────────────────────────
-            await asyncio.wait_for(
-                _update_analytics(
-                    db=db,
-                    client_id=client_id,
-                    intent=intent,
-                    total_tokens=total_tokens,
-                    retrieval_ms=retrieval_ms,
-                    lead_captured=lead_captured,
-                    # 👉 If you upgrade _update_analytics to accept event_id:
-                    event_id=event_id,
-                ),
-                timeout=8,
-            )
+            try:
+                # ✅ AUTO TRANSACTION MANAGEMENT (NO manual commit)
+                async with db.begin():
 
-            await db.commit()
+                    # ─────────────────────────────
+                    # 🔴 Timeout protection
+                    # ─────────────────────────────
+                    await asyncio.wait_for(
+                        _update_analytics(
+                            db=db,
+                            client_id=client_id,
+                            intent=intent,
+                            total_tokens=total_tokens,
+                            retrieval_ms=retrieval_ms,
+                            lead_captured=lead_captured,
+                            event_id=event_id,
+                        ),
+                        timeout=8,
+                    )
 
-    except asyncio.TimeoutError:
-        logger.error(
-            "analytics_event_timeout",
-            extra={
-                "client_id": client_id,
-                "intent": intent,
-            },
-        )
+                # ✅ commit handled automatically by db.begin()
 
-        # ✅ Let ARQ retry (IMPORTANT)
-        raise
+            except asyncio.TimeoutError:
+                # 🔴 IMPORTANT: rollback before re-raise
+                await db.rollback()
 
-    except Exception as exc:
+                logger.error(
+                    "analytics_event_timeout",
+                    extra={
+                        "client_id": client_id,
+                        "intent": intent,
+                    },
+                )
+
+                raise  # allow ARQ retry
+
+            except Exception as inner_exc:
+                # 🔴 CRITICAL FIX: rollback dirty transaction
+                await db.rollback()
+
+                logger.exception(
+                    "analytics_event_failed_inner",
+                    extra={
+                        "client_id": client_id,
+                        "intent": intent,
+                        "error": str(inner_exc),
+                    },
+                )
+
+                raise
+
+    except Exception as outer_exc:
+        # 🔴 Outer safety (no DB access here)
         logger.exception(
             "analytics_event_failed",
             extra={
                 "client_id": client_id,
                 "intent": intent,
-                "error": str(exc),
+                "error": str(outer_exc),
             },
         )
 
-        # ✅ Retry only for transient errors
-        # (network/db issues should retry, logic errors should not)
+        # ✅ Let ARQ retry
         raise
 async def process_analytics_batch(ctx, events: list):
     """

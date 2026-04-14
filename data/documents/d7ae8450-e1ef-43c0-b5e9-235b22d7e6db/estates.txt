@@ -7,6 +7,7 @@ ABOUT ACME CORP
 Acme Corp is a full-service real estate agency specialising in residential and commercial property across major metro areas. We help buyers, sellers, landlords, and tenants navigate the property market with confidence.
 
 Contact: sales@example.com
+Phone: +91 9876543210
 Working Hours: Monday to Saturday, 9:00 AM – 7:00 PM (UTC)
 
 
@@ -161,6 +162,7 @@ A: Yes. We assist with utility transfers, society membership, and interior refer
 CONTACT & SUPPORT
 -----------------
 Sales Enquiries: sales@example.com
+Phone: +91 9876543210
 Response Time: Within 2 business hours on weekdays
 
 To speak with an advisor or schedule a property visit, please share your name, phone number, and requirement with our chat assistant and our team will contact you shortly.

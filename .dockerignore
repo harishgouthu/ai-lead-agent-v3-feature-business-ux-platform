@@ -1,20 +1,24 @@
-__pycache__
+__pycache__/
 *.pyc
 *.pyo
 *.pyd
 *.log
+
 .env
 
 .git
 .gitignore
 
 .venv
-venv
+venv/
 
-node_modules
-dist
-build
+node_modules/
+dist/
+build/
 
-data/vector_store
-media
-uploads
+data/
+media/
+uploads/
+
+.pytest_cache/
+.DS_Store

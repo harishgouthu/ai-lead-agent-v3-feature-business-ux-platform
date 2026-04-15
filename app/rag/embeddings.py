@@ -117,67 +117,55 @@
 #     # Avoids callers depending on numpy types
 #     return vectors.tolist()
 
-
 from __future__ import annotations
 
 """
-rag/embeddings.py — Gemini Embedding Utility (UPDATED)
+rag/embeddings.py — Gemini Embedding Utility (FINAL)
 
-Replaces SentenceTransformer with Gemini API.
-
-- Uses Google Gemini embedding model
-- No heavy ML dependencies (torch removed)
-- Returns 3072-dimension vectors
-- Production-ready (API-based)
-
-Usage:
-    vectors = await loop.run_in_executor(None, partial(embed_texts, chunks))
+- Uses centralized config (get_settings)
+- Safe for workers + API
+- No direct os.getenv usage
 """
 
 import logging
-import os
 from functools import lru_cache
 
 from google import genai
 
+from app.core.config import get_settings
+
 logger = logging.getLogger(__name__)
 
-# ── Constants ────────────────────────────────────────────────────────────────
+# ── Constants ─────────────────────────────────────────────
 
 _MODEL_NAME = "models/gemini-embedding-001"
 EMBEDDING_DIM = 3072
 
 
-# ── Client Singleton ─────────────────────────────────────────────────────────
+# ── Client Singleton ──────────────────────────────────────
 
 @lru_cache(maxsize=1)
 def get_client() -> genai.Client:
     """
     Create and cache Gemini client.
-
-    Ensures only one client instance per process.
     """
-    api_key = os.getenv("GEMINI_API_KEY")
+
+    settings = get_settings()
+    api_key = settings.gemini_api_key
 
     if not api_key:
-        raise ValueError("GEMINI_API_KEY not set in environment")
+        raise ValueError("GEMINI_API_KEY not configured in settings")
 
     logger.info("Initializing Gemini embedding client")
 
     return genai.Client(api_key=api_key)
 
 
-# ── Public API ───────────────────────────────────────────────────────────────
+# ── Public API ────────────────────────────────────────────
 
 def embed_texts(texts: list[str]) -> list[list[float]]:
     """
     Embed texts using Gemini API.
-
-    Args:
-        texts: list of strings
-
-    Returns:
-        list of embedding vectors (list[list[float]])
     """
 
     if not texts:
@@ -194,12 +182,13 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
     try:
         response = client.models.embed_content(
             model=_MODEL_NAME,
-            contents=texts   # ✅ IMPORTANT: must be list
+            contents=texts
         )
 
-        embeddings = [
-            emb.values for emb in response.embeddings
-        ]
+        embeddings = [emb.values for emb in response.embeddings]
+
+        if not embeddings:
+            logger.warning("No embeddings returned from Gemini")
 
         logger.debug(
             "embed_texts: embedded %d texts (dim=%d)",
@@ -210,5 +199,9 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
         return embeddings
 
     except Exception as e:
-        logger.error("Gemini embedding failed: %s", str(e))
+        logger.exception("Gemini embedding failed")
+
+        # Optional: graceful fallback (future)
+        # return fallback_embeddings(texts)
+
         raise RuntimeError("Embedding failed") from e

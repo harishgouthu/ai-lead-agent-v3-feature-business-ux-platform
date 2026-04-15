@@ -32,6 +32,7 @@ class Settings(BaseSettings):
 
     groq_api_key: str = Field(default='')
     groq_model: str = Field(default='llama-3.1-8b-instant')
+    gemini_api_key: str = Field(default='')
 
     redis_url: str = Field(default='redis://localhost:6379/0')
     rate_limit_per_minute: int = Field(default=30)

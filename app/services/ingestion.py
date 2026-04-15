@@ -497,26 +497,14 @@ async def create_ingestion_job(
     client_id: str,
     db: AsyncSession,
 ) -> IngestionJob:
-    """
-    ELITE+++ VERSION
 
-    ✔ Prevents duplicate active jobs (DB + logic safe)
-    ✔ Version-safe re-ingestion
-    ✔ Idempotent-safe
-    ✔ No ghost jobs (enqueue failure handled)
-    ✔ Transaction-safe
-    ✔ Race-condition safe (FOR UPDATE)
-    ✔ Clean structured logging
-    """
-
-    # ── Validate ───────────────────────────────────
     if not document_id:
         raise ValueError("document_id is required")
 
     if not client_id:
         raise ValueError("client_id is required")
 
-    # 🔒 Lock document row (prevents race condition on version increment)
+    # 🔒 Lock document row (prevents race condition)
     document = await db.get(
         Document,
         document_id,
@@ -526,7 +514,7 @@ async def create_ingestion_job(
     if not document:
         raise ValueError("Document not found")
 
-    # ── Prevent duplicate active jobs (DB-safe) ─────
+    # ── Prevent duplicate active jobs ─────
     result = await db.execute(
         select(IngestionJob)
         .where(
@@ -539,27 +527,18 @@ async def create_ingestion_job(
                 IngestionStatus.indexing,
             ])
         )
-        .with_for_update(skip_locked=True)  # 🔥 prevents race duplication
+        .with_for_update(skip_locked=True)
     )
 
     existing_job = result.scalar_one_or_none()
 
     if existing_job:
-        logger.info(
-            "ingestion_job_exists",
-            extra={
-                "job_id": existing_job.id,
-                "document_id": document_id,
-                "client_id": client_id,
-            }
-        )
         return existing_job
 
-    # 🔥 CRITICAL: version increment (safe under lock)
+    # 🔥 version increment
     document.version += 1
-    new_version = document.version
 
-    # ── Create job ─────────────────────────────────
+    # ── Create job ─────────────────────────
     job = IngestionJob(
         document_id=document_id,
         client_id=client_id,
@@ -568,20 +547,12 @@ async def create_ingestion_job(
     )
 
     db.add(job)
-    await db.flush()  # ensures job.id
+    await db.flush()   # ✅ KEEP THIS
 
-    # ── Get Redis ──────────────────────────────────
+    # ── Enqueue job ────────────────────────
     try:
         redis = await get_redis_pool()
-    except Exception as e:
-        logger.error(
-            "redis_connection_failed",
-            extra={"error": str(e)}
-        )
-        raise RuntimeError("Redis connection failed") from e
 
-    # ── Enqueue job ────────────────────────────────
-    try:
         await asyncio.wait_for(
             redis.enqueue_job(
                 "process_document",
@@ -591,37 +562,15 @@ async def create_ingestion_job(
             timeout=10,
         )
 
-        logger.info(
-            "ingestion_job_enqueued",
-            extra={
-                "job_id": job.id,
-                "document_id": document_id,
-                "client_id": client_id,
-                "version": new_version,  # 🔥 important for tracing
-            }
-        )
-
     except Exception as e:
-        # 🔴 Prevent ghost job
+        # ❌ No commit here
         job.status = IngestionStatus.failed
         job.last_error = f"enqueue_failed: {str(e)}"
 
         await db.flush()
-
-        logger.error(
-            "ingestion_enqueue_failed",
-            extra={
-                "job_id": job.id,
-                "document_id": document_id,
-                "client_id": client_id,
-                "error": str(e),
-            }
-        )
-
         raise RuntimeError("Failed to enqueue ingestion job") from e
 
-    # ── Final commit ───────────────────────────────
-    await db.commit()
+    # ❌ REMOVE COMMIT COMPLETELY
 
     return job
 

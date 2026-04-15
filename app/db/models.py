@@ -350,25 +350,21 @@ class Document(Base):
         passive_deletes=True
     )
 
+
     __table_args__ = (
 
-        # 🔥 Deduplication (CRITICAL)
-        UniqueConstraint(
+        Index(
+            "uq_client_file_hash_active",
             "client_id",
             "file_hash",
-            name="uq_client_file_hash"
+            unique=True,
+            postgresql_where=(deleted_at.is_(None))
         ),
 
-        # 🔥 Active documents filter
         Index("ix_documents_client_active", "client_id", "deleted_at"),
 
-        # 🔥 Processing queries
         Index("ix_documents_processing", "status", "client_id"),
 
-        # 🔥 Fast dedup lookup
-        Index("ix_documents_client_hash", "client_id", "file_hash"),
-
-        # ✅ Status safety
         CheckConstraint(
             "status IN ('pending','processing','ready','failed')",
             name="ck_document_status_valid"

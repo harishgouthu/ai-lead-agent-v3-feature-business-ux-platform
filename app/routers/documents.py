@@ -100,14 +100,13 @@ def _enforce_document_scope(user: User, doc: Document, scoped_client_id: str | N
         return
     raise HTTPException(status_code=403, detail="Not authorized for this document.")
 
+
+
 @router.post(
     "/upload",
     response_model=DocumentUploadResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
-
-
-
 async def upload_document(
     file: UploadFile = File(...),
     client_id: str | None = Query(default=None),
@@ -168,15 +167,14 @@ async def upload_document(
     # ─────────────────────────────────────────────
     # 🔴 FAST DEDUP CHECK
     # ─────────────────────────────────────────────
-    existing_doc = (
-        await db.execute(
-            select(Document).where(
-                Document.client_id == scoped_client_id,
-                Document.file_hash == file_hash,
-                Document.deleted_at.is_(None),
-            )
+    result = await db.execute(
+        select(Document).where(
+            Document.client_id == scoped_client_id,
+            Document.file_hash == file_hash,
+            Document.deleted_at.is_(None),
         )
-    ).scalar_one_or_none()
+    )
+    existing_doc = result.scalar_one_or_none()
 
     if existing_doc:
         job = await get_latest_job(existing_doc.id, db)
@@ -191,10 +189,9 @@ async def upload_document(
     # 🔴 SAFE INSERT + FILE SAVE
     # ─────────────────────────────────────────────
     try:
-        # ✅ STEP 1: DB insert FIRST (no file yet)
         doc = Document(
             client_id=scoped_client_id,
-            filename=filename,  # temporary
+            filename=filename,
             file_type=ext,
             status=DocumentStatus.pending,
             version=1,
@@ -202,41 +199,67 @@ async def upload_document(
         )
 
         db.add(doc)
-        await db.flush()  # may raise IntegrityError
+        await db.flush()
 
-        # ✅ STEP 2: Save file ONLY after DB success
-        saved_path = await document_store.save(
+        logger.info(
+            "Saving file: client_id=%s filename=%s size=%d",
             scoped_client_id,
             filename,
-            content,
+            len(content),
         )
+
+        # ✅ FILE SAVE (FIXED WITH ROLLBACK)
+        try:
+            saved_path = await document_store.save(
+                scoped_client_id,
+                filename,
+                content,
+            )
+        except ValueError as e:
+            await db.rollback()  # 🔥 CRITICAL FIX
+            logger.exception("DOCUMENT_STORE_VALIDATION_FAILED")
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            await db.rollback()  # 🔥 CRITICAL FIX
+            logger.exception("DOCUMENT_STORE_FAILED")
+            raise HTTPException(status_code=500, detail="File storage failed")
 
         doc.filename = saved_path.name
 
-        # ✅ STEP 3: Create ingestion job
-        job = await create_ingestion_job(
-            document_id=doc.id,
-            client_id=scoped_client_id,
-            db=db,
-        )
+        # ✅ JOB CREATION (FIXED WITH ROLLBACK)
+        try:
+            job = await create_ingestion_job(
+                document_id=doc.id,
+                client_id=scoped_client_id,
+                db=db,
+            )
+        except Exception as e:
+            await db.rollback()  # 🔥 CRITICAL FIX
+            logger.exception("JOB_CREATION_FAILED")
+            raise HTTPException(status_code=500, detail="Job creation failed")
 
         await db.commit()
 
     # ─────────────────────────────────────────────
-    # 🔴 RACE CONDITION HANDLING (CRITICAL)
+    # 🔴 RACE CONDITION HANDLING
     # ─────────────────────────────────────────────
     except IntegrityError:
         await db.rollback()
 
-        existing_doc = (
-            await db.execute(
-                select(Document).where(
-                    Document.client_id == scoped_client_id,
-                    Document.file_hash == file_hash,
-                    Document.deleted_at.is_(None),
-                )
+        result = await db.execute(
+            select(Document).where(
+                Document.client_id == scoped_client_id,
+                Document.file_hash == file_hash,
+                Document.deleted_at.is_(None),
             )
-        ).scalar_one()
+        )
+        existing_doc = result.scalar_one_or_none()
+
+        if not existing_doc:
+            raise HTTPException(
+                status_code=500,
+                detail="Document conflict occurred but could not be recovered",
+            )
 
         job = await get_latest_job(existing_doc.id, db)
 
@@ -244,6 +267,18 @@ async def upload_document(
             document_id=existing_doc.id,
             job_id=job.id if job else None,
             status=job.status if job else IngestionStatus.queued,
+        )
+
+    # ─────────────────────────────────────────────
+    # 🔴 HANDLE VALUE ERROR
+    # ─────────────────────────────────────────────
+    except ValueError as e:
+        await db.rollback()
+        logger.exception("VALIDATION_ERROR")
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(e),
         )
 
     # ─────────────────────────────────────────────
@@ -266,6 +301,7 @@ async def upload_document(
         job_id=job.id,
         status=job.status,
     )
+
 
 @router.get("", response_model=DocumentListResponse)
 async def list_documents(

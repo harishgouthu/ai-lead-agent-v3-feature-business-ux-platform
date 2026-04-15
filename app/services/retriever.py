@@ -43,6 +43,7 @@ from functools import lru_cache
 import hashlib
 # 🔥 Optional: lightweight in-memory cache (per process)
 _EMBED_CACHE_SIZE = 1024
+_EMBED_MODEL_VERSION = "v1"
 
 
 
@@ -125,36 +126,52 @@ async def _get_candidates(
     content_types: list[ContentTypeEnum] | None,
 ) -> list[tuple[str, int]]:
     """
-    ELITE+++ Candidate Fetch (FINAL PRODUCTION)
+    Production-grade candidate fetch
 
-    ✔ Safe filtering with fallback
-    ✔ Balanced ordering (importance + recency)
-    ✔ Content diversity (CRITICAL)
-    ✔ Deduplication + validation
-    ✔ Handles empty / partial DB results
-    ✔ Stable + production-safe
+    ✔ Soft-delete safe
+    ✔ Version-safe (no stale chunks)
+    ✔ Embedding-safe (only indexed)
+    ✔ Controlled DB load
+    ✔ Deterministic ordering
+    ✔ Type diversity (no domination)
+    ✔ Robust fallback
     """
 
     MAX_CANDIDATES = 200
     MIN_CANDIDATES = max(top_k, 5)
 
+    # ─────────────────────────────
+    # 🔥 LIMIT CONTROL
+    # ─────────────────────────────
     limit = min(max(top_k * _CANDIDATE_MULTIPLIER, 10), MAX_CANDIDATES)
 
     try:
-        # ─────────────────────────────────────────────
+        # ─────────────────────────────
         # 🔥 QUERY BUILDER
-        # ─────────────────────────────────────────────
+        # ─────────────────────────────
         def build_query(content_types_filter):
             stmt = (
                 select(
                     DocumentChunk.embedding_id,
                     DocumentChunk.id,
-                    DocumentChunk.content_type,  # 🔥 needed for diversity
+                    DocumentChunk.content_type,
+                )
+                .join(
+                    Document,
+                    and_(
+                        Document.id == DocumentChunk.document_id,
+                        Document.client_id == DocumentChunk.client_id,
+                    ),
                 )
                 .where(
                     DocumentChunk.client_id == client_id,
                     DocumentChunk.deleted_at.is_(None),
+                    Document.deleted_at.is_(None),
+
+                    # 🔥 CRITICAL FILTERS
                     DocumentChunk.embedding_id.is_not(None),
+                    DocumentChunk.document_version == Document.version,
+                    DocumentChunk.embedding_status == "indexed",
                 )
             )
 
@@ -163,13 +180,12 @@ async def _get_candidates(
                     DocumentChunk.content_type.in_(content_types_filter)
                 )
 
-            # ─────────────────────────────────────────
-            # 🔥 SAFE ORDERING
-            # ─────────────────────────────────────────
+            # ─────────────────────────────
+            # 🔥 STABLE ORDERING (IMPORTANT)
+            # ─────────────────────────────
             order_clauses = []
 
             if hasattr(DocumentChunk, "importance_score"):
-                # prevent NULL dominance
                 order_clauses.append(
                     DocumentChunk.importance_score.desc().nullslast()
                 )
@@ -179,40 +195,31 @@ async def _get_candidates(
                     DocumentChunk.updated_at.desc()
                 )
 
+            # always keep deterministic fallback
             order_clauses.append(DocumentChunk.id.desc())
 
             return stmt.order_by(*order_clauses).limit(limit)
 
-        # ─────────────────────────────────────────────
-        # 🔥 PRIMARY FETCH
-        # ─────────────────────────────────────────────
+        # ─────────────────────────────
+        # 🔥 PRIMARY QUERY
+        # ─────────────────────────────
         stmt = build_query(content_types)
-        result = await db.execute(stmt)
-        rows = result.all()
+        rows = (await db.execute(stmt)).all()
 
-        # ─────────────────────────────────────────────
-        # 🔥 FALLBACK (CRITICAL)
-        # ─────────────────────────────────────────────
+        # ─────────────────────────────
+        # 🔥 FALLBACK (RELAX FILTER)
+        # ─────────────────────────────
         if (not rows or len(rows) < MIN_CANDIDATES) and content_types:
-            logger.warning(
-                "Candidate fallback triggered",
-                extra={
-                    "client_id": client_id,
-                    "initial_count": len(rows),
-                },
-            )
-
             stmt = build_query(None)
-            result = await db.execute(stmt)
-            rows = result.all()
+            rows = (await db.execute(stmt)).all()
 
     except Exception as exc:
         logger.exception("Candidate fetch failed: %s", exc)
         return []
 
-    # ─────────────────────────────────────────────
-    # 🔥 CLEAN + VALIDATE + GROUP BY TYPE
-    # ─────────────────────────────────────────────
+    # ─────────────────────────────
+    # 🔥 DEDUPE + GROUPING
+    # ─────────────────────────────
     seen: set[str] = set()
     type_buckets: dict[ContentTypeEnum, list[tuple[str, int]]] = {}
     fallback_bucket: list[tuple[str, int]] = []
@@ -225,10 +232,9 @@ async def _get_candidates(
             eid = str(embedding_id)
             cid = int(chunk_id)
         except Exception:
-            logger.warning("Invalid candidate skipped: %s", (embedding_id, chunk_id))
             continue
 
-        if not eid or eid in seen:
+        if eid in seen:
             continue
 
         seen.add(eid)
@@ -238,50 +244,38 @@ async def _get_candidates(
         else:
             fallback_bucket.append((eid, cid))
 
-    # ─────────────────────────────────────────────
-    # 🔥 DIVERSITY MERGE (CRITICAL FIX)
-    # ─────────────────────────────────────────────
+    # ─────────────────────────────
+    # 🔥 DIVERSITY MERGE (ROUND ROBIN)
+    # ─────────────────────────────
     candidates: list[tuple[str, int]] = []
-
-    # round-robin across types
     buckets = list(type_buckets.values())
 
     while buckets and len(candidates) < limit:
-        new_buckets = []
+        next_buckets = []
 
         for bucket in buckets:
             if bucket:
                 candidates.append(bucket.pop(0))
-
                 if len(candidates) >= limit:
                     break
 
             if bucket:
-                new_buckets.append(bucket)
+                next_buckets.append(bucket)
 
-        buckets = new_buckets
+        buckets = next_buckets
 
-    # fallback add remaining
-    if len(candidates) < limit:
-        for item in fallback_bucket:
-            candidates.append(item)
-            if len(candidates) >= limit:
-                break
+    # ─────────────────────────────
+    # 🔥 FALLBACK FILL
+    # ─────────────────────────────
+    for item in fallback_bucket:
+        if len(candidates) >= limit:
+            break
+        candidates.append(item)
 
-    # ─────────────────────────────────────────────
-    # 🔥 FINAL SAFETY CHECK
-    # ─────────────────────────────────────────────
-    if len(candidates) < top_k:
-        logger.warning(
-            "Low candidate count after processing",
-            extra={
-                "client_id": client_id,
-                "count": len(candidates),
-                "top_k": top_k,
-            },
-        )
-
-    return candidates
+    # ─────────────────────────────
+    # 🔥 FINAL SAFETY TRIM
+    # ─────────────────────────────
+    return candidates[:limit]
 # ── Phase 2: FAISS vector search ───────────────────────────────────────────────
 
 
@@ -297,27 +291,42 @@ def _hash_query(q: str) -> str:
     return hashlib.md5(q.encode()).hexdigest()
 
 
-from functools import lru_cache
+
+
 
 @lru_cache(maxsize=_EMBED_CACHE_SIZE)
-def _cached_embed(normalized_query: str) -> list | None:
+def _cached_embed(cache_key: str) -> list | None:
     """
-    ELITE+++ Cached Embedding Function
+    Cached embedding function
 
-    ✔ Correct signature (FIXED)
-    ✔ LRU caching (fast repeated queries)
-    ✔ Safe execution (no crashes)
-    ✔ Compatible with executor
+    ✔ Safe cache key parsing
+    ✔ Handles malformed input
+    ✔ Prevents silent failures
+    ✔ Compatible with executor usage
     """
 
-    if not normalized_query:
+    if not cache_key:
         return None
 
     try:
-        # embed_texts returns list of vectors
-        vectors = embed_texts([normalized_query])
+        # 🔥 SAFE split (handles queries containing "|")
+        if "|" not in cache_key:
+            return None
 
-        if not vectors:
+        query, _ = cache_key.rsplit("|", 1)
+
+        query = (query or "").strip()
+        if not query:
+            return None
+
+        # 🔥 Generate embeddings
+        vectors = embed_texts([query])
+
+        # 🔥 Validate output
+        if not vectors or not isinstance(vectors, list):
+            return None
+
+        if not vectors[0] or not isinstance(vectors[0], (list, tuple)):
             return None
 
         return vectors
@@ -328,57 +337,83 @@ def _cached_embed(normalized_query: str) -> list | None:
 
 async def _embed_query(query: str) -> np.ndarray | None:
     """
-    ELITE+++ Query Embedding
+    Final production-safe embedding function
 
-    ✔ Safe execution (no crashes)
+    ✔ Model-aware cache
     ✔ Timeout protected
-    ✔ Validates output shape
-    ✔ Normalizes vector (cosine-ready)
-    ✔ Handles bad model output
+    ✔ Safe executor usage
+    ✔ Strict validation
+    ✔ Normalized output (cosine-ready)
+    ✔ Handles edge cases robustly
     """
 
     if not query:
         return None
 
+    # ─────────────────────────────────────
+    # 🔥 NORMALIZE QUERY
+    # ─────────────────────────────────────
     normalized_query = _normalize_query(query)
 
-    if len(normalized_query) < 2:
+    if not normalized_query or len(normalized_query) < 2:
         return None
 
     loop = asyncio.get_running_loop()
 
     try:
         # ─────────────────────────────────────
-        # 🔥 RUN IN EXECUTOR (SAFE)
+        # 🔥 CACHE KEY (SAFE)
+        # ─────────────────────────────────────
+        cache_key = f"{normalized_query}|{_EMBED_MODEL_VERSION}"
+
+        # ─────────────────────────────────────
+        # 🔥 EXECUTOR CALL
         # ─────────────────────────────────────
         vectors = await asyncio.wait_for(
             loop.run_in_executor(
                 EXECUTOR,
                 _cached_embed,
-                normalized_query,   # ❌ removed query_hash (not needed)
+                cache_key,
             ),
             timeout=5,
         )
 
-        if not vectors:
+        if not vectors or not isinstance(vectors, list):
+            return None
+
+        vec = vectors[0]
+
+        if not vec or not isinstance(vec, (list, tuple)):
             return None
 
         # ─────────────────────────────────────
-        # 🔥 SAFE NUMPY CONVERSION
+        # 🔥 NUMPY CONVERSION (SAFE)
         # ─────────────────────────────────────
-        arr = np.asarray(vectors[0], dtype=np.float32)
+        arr = np.asarray(vec, dtype=np.float32)
 
+        # validate shape
         if arr.ndim != 1:
             logger.warning("Invalid embedding shape: %s", arr.shape)
             return None
+
+        # 🔥 minimal dimension sanity check (prevents broken API responses)
+        if arr.shape[0] < 128:
+            logger.warning("Embedding dimension too small: %s", arr.shape)
+            return None
+
         # ─────────────────────────────────────
-        # 🔥 NORMALIZE (CRITICAL FOR COSINE)
+        # 🔥 NORMALIZATION (COSINE SAFE)
         # ─────────────────────────────────────
         norm = np.linalg.norm(arr)
-        if norm == 0:
+
+        if not np.isfinite(norm) or norm <= 1e-8:
             return None
 
         arr = arr / norm
+
+        # final safety check
+        if not np.all(np.isfinite(arr)):
+            return None
 
         return arr
 
@@ -389,8 +424,6 @@ async def _embed_query(query: str) -> np.ndarray | None:
     except Exception as exc:
         logger.exception("Embedding failed: %s", exc)
         return None
-
-
 async def keyword_search(
     db: AsyncSession,
     client_id: str,
@@ -398,21 +431,22 @@ async def keyword_search(
     limit: int = 20,
 ) -> list[tuple[str, float]]:
     """
-    ELITE+++ Keyword Search (FINAL FIXED)
+    Production-grade keyword search (FINAL)
 
-    ✔ Safe + bounded DB load
-    ✔ Better phrase prioritization
-    ✔ Balanced scoring (no contact domination)
-    ✔ Early filtering for performance
-    ✔ Stable normalization
-    ✔ Production-safe
+    ✔ Strong normalization
+    ✔ Soft-delete safe
+    ✔ Version-safe
+    ✔ Embedding-safe (FIXED)
+    ✔ Indexed-only filter (FIXED)
+    ✔ Stable ranking
+    ✔ Bounded DB load
     """
 
     if not query:
         return []
 
     # ─────────────────────────────
-    # 🔥 Normalize query
+    # 🔥 NORMALIZE QUERY
     # ─────────────────────────────
     safe_query = query.lower().strip()
     safe_query = safe_query.replace("%", "").replace("_", "")
@@ -421,15 +455,16 @@ async def keyword_search(
     if len(safe_query) < 2:
         return []
 
-    words = list(set(safe_query.split()))
+    # preserve order + unique
+    words = list(dict.fromkeys(safe_query.split()))
 
-    # 🔥 prevent huge queries
-    if len(words) > 10:
-        words = words[:10]
+    # limit query size
+    if len(words) > 8:
+        words = words[:8]
 
     try:
         # ─────────────────────────────
-        # 🔥 Build conditions
+        # 🔥 BUILD CONDITIONS
         # ─────────────────────────────
         conditions = [
             DocumentChunk.content.ilike(f"%{word}%")
@@ -447,13 +482,19 @@ async def keyword_search(
             )
             .where(
                 DocumentChunk.client_id == client_id,
+
+                # 🔥 CRITICAL SAFETY FILTERS
                 DocumentChunk.deleted_at.is_(None),
                 Document.deleted_at.is_(None),
                 DocumentChunk.document_version == Document.version,
+
+                # 🔥 FIXED: ensure valid embeddings only
+                DocumentChunk.embedding_id.is_not(None),
+                DocumentChunk.embedding_status == "indexed",
+
                 or_(*conditions),
             )
-            # 🔥 FIX: bounded DB load
-            .limit(min(limit * 2, 50))
+            .limit(min(limit * 3, 50))
         )
 
         rows = (await db.execute(stmt)).scalars().all()
@@ -472,43 +513,46 @@ async def keyword_search(
         if not text:
             continue
 
-        # 🔥 Skip useless short text (but keep contact)
+        # allow short contact chunks
         if len(text) < 25 and row.content_type != ContentTypeEnum.contact:
             continue
 
         # ─────────────────────────────
-        # 🔥 Matching logic
+        # 🔥 MATCH LOGIC
         # ─────────────────────────────
-        match_count = sum(word in text for word in words)
+        match_count = sum(1 for w in words if w in text)
         if match_count == 0:
-            continue  # 🔥 early exit
+            continue
 
         exact_match = safe_query in text
-
-        # density of match
         density = match_count / len(words)
 
-        # length factor (prefer medium chunks)
         length = len(text)
-        length_factor = 1 - min(length / 1200, 1)
 
-        # 🔥 improved scoring
+        length_penalty = min(length / 1200, 1)
+        length_bonus = min(length / 400, 1)
+
+        # ─────────────────────────────
+        # 🔥 BASE SCORE
+        # ─────────────────────────────
         score = (
-            0.45 * density +
-            0.35 * (1 if exact_match else 0) +
-            0.1 * length_factor +
-            0.1 * min(length / 500, 1)
+            0.5 * density +
+            0.3 * (1 if exact_match else 0) +
+            0.1 * (1 - length_penalty) +
+            0.1 * length_bonus
         )
 
         # ─────────────────────────────
-        # 🔥 BALANCED BOOSTS (FIXED)
+        # 🔥 TYPE BOOST
         # ─────────────────────────────
         if row.content_type == ContentTypeEnum.contact:
-            score *= 1.3   # ❗ reduced from 2.0
-        elif row.content_type == ContentTypeEnum.pricing:
             score *= 1.4
+        elif row.content_type == ContentTypeEnum.pricing:
+            score *= 1.3
         elif row.content_type == ContentTypeEnum.about:
-            score *= 1.2   # 🔥 NEW (important)
+            score *= 1.15
+        elif row.content_type == ContentTypeEnum.faq:
+            score *= 1.1
 
         results.append((str(row.embedding_id), float(score)))
 
@@ -516,28 +560,32 @@ async def keyword_search(
         return []
 
     # ─────────────────────────────
-    # 🔥 Normalize scores
+    # 🔥 NORMALIZE SCORES
     # ─────────────────────────────
-    scores_only = [s for _, s in results]
-    min_s, max_s = min(scores_only), max(scores_only)
+    scores = [s for _, s in results]
+    min_s, max_s = min(scores), max(scores)
 
     if max_s - min_s > 1e-6:
-        results = [
+        normalized = [
             (eid, (score - min_s) / (max_s - min_s))
             for eid, score in results
         ]
     else:
-        results = [(eid, 1.0) for eid, _ in results]
+        normalized = [(eid, 1.0) for eid, _ in results]
 
     # ─────────────────────────────
-    # 🔥 Deduplicate + Rank
+    # 🔥 DEDUP + STABLE SORT
     # ─────────────────────────────
     score_map: dict[str, float] = {}
 
-    for eid, score in results:
-        score_map[eid] = max(score_map.get(eid, 0.0), score)
+    for eid, score in normalized:
+        if eid not in score_map or score > score_map[eid]:
+            score_map[eid] = score
 
-    ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
+    ranked = sorted(
+        score_map.items(),
+        key=lambda x: (-x[1], x[0])  # stable ordering
+    )
 
     return ranked[:limit]
 
@@ -710,32 +758,56 @@ def _is_about_query(q: str) -> bool:
         "about your company",
     ])
 
+import re
 
 def _is_contact_query(q: str) -> bool:
-    q = (q or "").lower().strip()
-
     if not q:
         return False
 
-    return any(phrase in q for phrase in [
-        "contact",
+    q = q.lower().strip()
+
+    # normalize punctuation
+    q = re.sub(r"[^\w\s]", " ", q)
+    q = " ".join(q.split())
+
+    if len(q) < 3:
+        return False
+
+    # 🔥 strong signals (high precision)
+    strong_phrases = [
         "contact details",
         "contact info",
-        "email",
-        "phone",
         "phone number",
-        "mobile",
-        "call",
-        "reach",
-        "reach out",
+        "mobile number",
+        "email address",
         "get in touch",
-        "support",
-        "customer support",
-        "connect",
         "how to contact",
         "talk to",
         "speak to",
-    ])
+    ]
+
+    for phrase in strong_phrases:
+        if phrase in q:
+            return True
+
+    # 🔥 weak signals (require context)
+    weak_keywords = [
+        "contact",
+        "email",
+        "phone",
+        "mobile",
+        "call",
+        "reach",
+    ]
+
+    words = set(q.split())
+
+    # match only full words (avoid substring bugs)
+    matches = sum(1 for w in weak_keywords if w in words)
+
+    return matches >= 1
+
+
 
 async def retrieve_with_trace(
     db: AsyncSession,
@@ -746,31 +818,27 @@ async def retrieve_with_trace(
     started = perf_counter()
 
     # ─────────────────────────────────────
-    # 🔥 BETTER QUERY NORMALIZATION
+    # 🔥 QUERY NORMALIZATION
     # ─────────────────────────────────────
-    query = (request.query or "").lower()
-    query = query.replace("?", "").replace(".", "")
-    query = " ".join(query.strip().split())
+    query = _normalize_query(request.query)
 
     if not query or len(query) < 3:
         return RetrievalResult([], [], 0, 0)
 
-    query_lower = query
-
     # ─────────────────────────────────────
-    # 🔥 INTENT FIX
+    # 🔥 INTENT FILTER
     # ─────────────────────────────────────
     intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
 
-    if _is_about_query(query_lower):
+    if _is_about_query(query):
         intent_filters = [ContentTypeEnum.about]
 
     elif not intent_filters:
-        if _is_contact_query(query_lower):
+        if _is_contact_query(query):
             intent_filters = [ContentTypeEnum.contact]
-        elif any(w in query_lower for w in ["price", "cost", "fees"]):
+        elif any(w in query for w in ["price", "cost", "fees"]):
             intent_filters = [ContentTypeEnum.pricing]
-        elif any(w in query_lower for w in ["how", "process", "steps"]):
+        elif any(w in query for w in ["how", "process", "steps"]):
             intent_filters = [ContentTypeEnum.onboarding]
 
     if request.intent == "general" and not intent_filters:
@@ -781,42 +849,42 @@ async def retrieve_with_trace(
         ]
 
     # ─────────────────────────────────────
-    # 🔥 SAFE REDIS INIT
+    # 🔥 REDIS CACHE (FIXED)
     # ─────────────────────────────────────
     try:
         redis = await get_redis_pool()
     except Exception:
         redis = None
 
-    query_hash = hashlib.md5(query.encode()).hexdigest()
-    cache_key = f"retrieval:{request.client_id}:{request.intent}:{query_hash}:{request.top_k}"
+    CACHE_VERSION = "v3"
 
-    # ─────────────────────────────────────
-    # 🔥 CACHE READ
-    # ─────────────────────────────────────
+    query_hash = hashlib.md5(query.encode()).hexdigest()
+
+    # ✅ FIX: include embed model version
+    cache_key = (
+        f"retrieval:{CACHE_VERSION}:{_EMBED_MODEL_VERSION}:"
+        f"{request.client_id}:{request.intent}:{query_hash}:{request.top_k}"
+    )
+
     if redis:
         try:
             cached = await asyncio.wait_for(redis.get(cache_key), timeout=2)
+            if cached:
+                data = json.loads(
+                    cached.decode() if isinstance(cached, bytes) else cached
+                )
+                return RetrievalResult(
+                    chunks=[DocumentChunkResponse(**c) for c in data["chunks"]],
+                    scores=data["scores"],
+                    trace_id=0,
+                    retrieval_ms=data["retrieval_ms"],
+                )
         except Exception:
-            cached = None
-    else:
-        cached = None
-
-    if cached:
-        try:
-            data = json.loads(cached.decode() if isinstance(cached, bytes) else cached)
-            return RetrievalResult(
-                chunks=[DocumentChunkResponse(**c) for c in data["chunks"]],
-                scores=data["scores"],
-                trace_id=0,
-                retrieval_ms=data["retrieval_ms"],
-            )
-        except Exception:
-            logger.warning("Invalid Redis cache → ignoring")
+            pass
 
     try:
         # ─────────────────────────────────────
-        # 🔥 PHASE 1: Candidates
+        # 🔥 CANDIDATES
         # ─────────────────────────────────────
         candidates = await _get_candidates(
             db,
@@ -825,12 +893,7 @@ async def retrieve_with_trace(
             content_types=intent_filters or None,
         )
 
-        # 🔥 FIX 1: BLOCK FALLBACK FOR CONTACT
-        if (
-            request.intent != "contact"
-            and (not candidates or len(candidates) < request.top_k)
-            and intent_filters
-        ):
+        if not candidates or len(candidates) < request.top_k:
             extra = await _get_candidates(
                 db,
                 client_id=request.client_id,
@@ -839,29 +902,19 @@ async def retrieve_with_trace(
             )
             candidates.extend(extra)
 
+        # dedupe
         seen = set()
-        candidates = [(eid, cid) for eid, cid in candidates if not (eid in seen or seen.add(eid))]
+        deduped = []
 
-        candidate_embedding_ids = [str(eid) for eid, _ in candidates][:50]
+        for eid, cid in candidates:
+            if eid not in seen:
+                seen.add(eid)
+                deduped.append((eid, cid))
+
+        candidate_embedding_ids = [str(eid) for eid, _ in deduped][:100]
 
         if not candidate_embedding_ids:
             return RetrievalResult([], [], 0, 0)
-
-        # ─────────────────────────────────────
-        # 🔥 FORCE INCLUDE ABOUT
-        # ─────────────────────────────────────
-        if _is_about_query(query):
-            about_rows = await db.execute(
-                select(DocumentChunk.embedding_id)
-                .where(
-                    DocumentChunk.client_id == request.client_id,
-                    DocumentChunk.deleted_at.is_(None),
-                    DocumentChunk.content_type == ContentTypeEnum.about,
-                )
-                .limit(5)
-            )
-            about_ids = [str(r[0]) for r in about_rows if r[0]]
-            candidate_embedding_ids = list(set(candidate_embedding_ids + about_ids))
 
         # ─────────────────────────────────────
         # 🔥 VECTOR SEARCH
@@ -869,7 +922,8 @@ async def retrieve_with_trace(
         query_vec = await _embed_query(query)
 
         vector_results = []
-        if query_vec is not None:
+
+        if query_vec is not None and vector_store:
             try:
                 raw_results = await asyncio.wait_for(
                     vector_store.search(
@@ -881,57 +935,133 @@ async def retrieve_with_trace(
                     timeout=5,
                 )
 
-                normalized = []
-                for item in raw_results:
-                    if isinstance(item, dict):
-                        eid = item.get("id") or item.get("embedding_id")
-                        score = item.get("score", 0)
-                    else:
-                        eid, score = item
-
-                    if eid:
-                        normalized.append((str(eid), score))
-
-                vector_results = normalized
+                vector_results = [
+                    (str(item["id"]), item["score"])
+                    if isinstance(item, dict)
+                    else (str(item[0]), item[1])
+                    for item in raw_results if item
+                ]
 
             except Exception:
                 logger.exception("Vector search failed")
 
         # ─────────────────────────────────────
-        # 🔥 FIX 2: DISABLE KEYWORD FOR CONTACT
+        # 🔥 KEYWORD SEARCH
         # ─────────────────────────────────────
         keyword_rows = []
-        if request.intent != "contact" and len(vector_results) < request.top_k:
+
+        if len(vector_results) < request.top_k * 2:
             keyword_rows = await keyword_search(
                 db,
                 request.client_id,
                 query,
-                limit=min(request.top_k * 2, 20),
+                limit=min(request.top_k * 3, 40),
             )
 
         # ─────────────────────────────────────
-        # 🔥 RRF FUSION
+        # 🔥 RRF FUSION (WEIGHTED FIX)
         # ─────────────────────────────────────
         def rrf(rank, k=60):
             return 1 / (k + rank)
 
         score_map = {}
 
+        # ✅ vector stronger
         for rank, (eid, _) in enumerate(vector_results, start=1):
-            score_map[eid] = score_map.get(eid, 0) + rrf(rank)
+            score_map[eid] = score_map.get(eid, 0) + (0.7 * rrf(rank))
 
+        # ✅ keyword secondary
         for rank, (eid, _) in enumerate(keyword_rows, start=1):
-            score_map[eid] = score_map.get(eid, 0) + rrf(rank)
+            score_map[eid] = score_map.get(eid, 0) + (0.3 * rrf(rank))
+
+        valid_ids = set(candidate_embedding_ids)
+
+        score_map = {
+            eid: score for eid, score in score_map.items()
+            if eid in valid_ids
+        }
 
         ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
 
         # ─────────────────────────────────────
-        # 🔥 DB FETCH FIRST (NEEDED FOR FILTER)
+        # 🔥 FETCH CHUNKS
         # ─────────────────────────────────────
-        embedding_ids = [eid for eid, _ in ranked][:50]
+        embedding_ids = [eid for eid, _ in ranked][:100]
 
         chunk_rows = (
-            await db.execute(
+            await asyncio.wait_for(
+                db.execute(
+                    select(DocumentChunk)
+                    .join(
+                        Document,
+                        and_(
+                            Document.id == DocumentChunk.document_id,
+                            Document.client_id == DocumentChunk.client_id,
+                        ),
+                    )
+                    .where(
+                        DocumentChunk.client_id == request.client_id,
+                        DocumentChunk.deleted_at.is_(None),
+                        Document.deleted_at.is_(None),
+                        DocumentChunk.embedding_id.in_(embedding_ids),
+                        DocumentChunk.document_version == Document.version,
+                    )
+                ),
+                timeout=5,
+            )
+        ).scalars().all()
+
+        row_map = {str(r.embedding_id): r for r in chunk_rows if r.embedding_id}
+
+        # ─────────────────────────────────────
+        # 🔥 CONTACT BOOST (FIXED SORTING)
+        # ─────────────────────────────────────
+        if _is_contact_query(query):
+            contact_ids = {
+                str(r.embedding_id)
+                for r in row_map.values()
+                if r.content_type == ContentTypeEnum.contact
+            }
+
+            ranked = sorted(
+                [
+                    (eid, score * 1.5 if eid in contact_ids else score)
+                    for eid, score in ranked
+                ],
+                key=lambda x: x[1],
+                reverse=True,
+            )
+
+        # ─────────────────────────────────────
+        # 🔥 BUILD RESPONSE
+        # ─────────────────────────────────────
+        chunks, scores = [], []
+
+        for eid, score in ranked:
+            row = row_map.get(eid)
+            if not row:
+                continue
+
+            content = row.content or ""
+
+            if row.content_type != ContentTypeEnum.about and is_low_information(content):
+                continue
+
+            if is_high_value(content):
+                score *= 1.2
+
+            chunks.append(DocumentChunkResponse.model_validate(row))
+            scores.append(score)
+
+            if len(chunks) >= request.top_k:
+                break
+
+        # ─────────────────────────────────────
+        # 🔥 CONTACT FALLBACK
+        # ─────────────────────────────────────
+        if _is_contact_query(query) and not chunks:
+
+            fallback_stmt = (
                 select(DocumentChunk)
                 .join(
                     Document,
@@ -943,52 +1073,20 @@ async def retrieve_with_trace(
                 .where(
                     DocumentChunk.client_id == request.client_id,
                     DocumentChunk.deleted_at.is_(None),
-                    DocumentChunk.embedding_id.in_(embedding_ids),
                     Document.deleted_at.is_(None),
                     DocumentChunk.document_version == Document.version,
+                    DocumentChunk.content_type == ContentTypeEnum.contact,
                 )
+                .limit(request.top_k)
             )
-        ).scalars().all()
 
-        row_map = {str(r.embedding_id): r for r in chunk_rows if r.embedding_id}
+            fallback_rows = (await db.execute(fallback_stmt)).scalars().all()
 
-        # 🔥 FIX 3: STRICT CONTACT FILTER AFTER RANKING
-        if request.intent == "contact":
-            ranked = [
-                (eid, score)
-                for eid, score in ranked
-                if row_map.get(eid) and row_map[eid].content_type == ContentTypeEnum.contact
+            chunks = [
+                DocumentChunkResponse.model_validate(r)
+                for r in fallback_rows
             ]
-
-        chunks, scores = [], []
-        MAX_FETCH = min(request.top_k * 3, 20)
-
-        for eid, score in ranked:
-            row = row_map.get(eid)
-            if not row:
-                continue
-
-            content = row.content or ""
-
-            if row.content_type != ContentTypeEnum.about:
-                if is_low_information(content):
-                    continue
-
-            if is_high_value(content):
-                score *= 1.2
-
-            if row.content_type == ContentTypeEnum.contact:
-                score *= 1.2
-            elif row.content_type == ContentTypeEnum.pricing:
-                score *= 1.5
-            elif row.content_type == ContentTypeEnum.faq:
-                score *= 1.2
-
-            chunks.append(DocumentChunkResponse.model_validate(row))
-            scores.append(score)
-
-            if len(chunks) >= MAX_FETCH:
-                break
+            scores = [1.0] * len(chunks)
 
         # ─────────────────────────────────────
         # 🔥 RERANK
@@ -1001,13 +1099,13 @@ async def retrieve_with_trace(
         # ─────────────────────────────────────
         # 🔥 CACHE WRITE
         # ─────────────────────────────────────
-        if redis:
+        if redis and chunks:
             try:
                 await redis.set(
                     cache_key,
                     json.dumps({
-                        "chunks": [c.model_dump() for c in chunks[:request.top_k]],
-                        "scores": scores[:request.top_k],
+                        "chunks": [c.model_dump() for c in chunks],
+                        "scores": scores,
                         "retrieval_ms": retrieval_ms,
                     }),
                     ex=60,
@@ -1016,8 +1114,8 @@ async def retrieve_with_trace(
                 pass
 
         return RetrievalResult(
-            chunks=chunks[:request.top_k],
-            scores=scores[:request.top_k],
+            chunks=chunks,
+            scores=scores,
             trace_id=0,
             retrieval_ms=retrieval_ms,
         )

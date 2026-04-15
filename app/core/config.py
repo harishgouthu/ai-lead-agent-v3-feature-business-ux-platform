@@ -43,7 +43,7 @@ class Settings(BaseSettings):
         ]
     )
     trusted_hosts: list[str] = Field(
-        default_factory=lambda: ["localhost", "127.0.0.1", "test", "testserver"]
+        default_factory=lambda: ["https://ai-lead-agent-enhance-1.onrender.com", "localhost", "127.0.0.1", "test", "testserver"]
     )
 
     whatsapp_verify_token: str = Field(default='')

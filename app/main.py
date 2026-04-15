@@ -6,7 +6,7 @@ from collections import Counter
 import uuid
 from pathlib import Path
 from contextlib import asynccontextmanager
-from app.rag.embeddings import get_model
+
 import structlog
 from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
@@ -85,20 +85,9 @@ async def _is_schema_at_head(session) -> bool:
 async def lifespan(app: FastAPI):
     settings = get_settings()
     logger.info("startup_begin", app_name=settings.app_name, environment=settings.environment)
-    # 🔥 PRELOAD EMBEDDING MODEL (CRITICAL FIX)
-    try:
-        await asyncio.to_thread(get_model)
-        logger.info("embedding_model_preloaded")
-
-        # 🔥 STEP 2: Warmup (ADD HERE ONLY)
-        from app.rag.embeddings import embed_texts
-        await asyncio.to_thread(embed_texts, ["hello world"])
-        logger.info("embedding_model_warmed_up")
-
-    except Exception:
-        logger.exception("embedding_model_preload_failed")
 
     active_client_ids: list[str] = []
+
     try:
         async with asyncio.timeout(10):
             async with sessionmanager.session() as session:
@@ -112,7 +101,6 @@ async def lifespan(app: FastAPI):
                 ).scalars().all()
     except Exception:
         logger.exception("startup_db_check_failed")
-
 
     if settings.environment == "production":
         for client_id in active_client_ids:

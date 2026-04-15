@@ -56,13 +56,13 @@ import time
 from app.db.session import AsyncSessionLocal
 import hashlib
 from sqlalchemy.exc import IntegrityError
-import tiktoken
+
 from sqlalchemy import delete, select, update
 
 
 # ── Add this constant at module level (fix #9) ────────────────────────────────
-_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
-
+# _EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+_EMBEDDING_MODEL = "gemini-embedding-001"
 # ── Move this to module-level imports (fix #10) ───────────────────────────────
 
 logger = logging.getLogger(__name__)
@@ -86,14 +86,17 @@ def generate_id(chunk):
     return f"{chunk.document_id}:{chunk.chunk_index}:{hash_part}"
 
 
-_tokenizer = None
+# _tokenizer = None
+#
+# def count_tokens(text: str) -> int:
+#     global _tokenizer
+#     if _tokenizer is None:
+#         import tiktoken
+#         _tokenizer = tiktoken.get_encoding("cl100k_base")
+#     return len(_tokenizer.encode(text))
 
 def count_tokens(text: str) -> int:
-    global _tokenizer
-    if _tokenizer is None:
-        import tiktoken
-        _tokenizer = tiktoken.get_encoding("cl100k_base")
-    return len(_tokenizer.encode(text))
+    return len(text.split())
 
 _CONTENT_TYPE_KEYWORDS: dict[ContentTypeEnum, list[str]] = {
 
@@ -699,20 +702,167 @@ async def get_latest_job(
             extra={"document_id": document_id}
         )
         return None
+
+#
+# async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
+#     """
+#     ELITE+++ FINAL VERSION
+#
+#     ✔ Fully idempotent
+#     ✔ Version-aware (CRITICAL)
+#     ✔ Retry-safe with exponential backoff ready
+#     ✔ Skips stale / deleted chunks
+#     ✔ Avoids empty content processing
+#     ✔ Vector metadata complete (retrieval-safe)
+#     ✔ Deterministic ID (collision-safe)
+#     ✔ Timeout protected
+#     ✔ DB consistency guaranteed
+#     """
+#
+#     MAX_RETRIES = 3
+#
+#     async with AsyncSessionLocal() as db:
+#         chunk = await db.get(DocumentChunk, chunk_id)
+#
+#         # ── Safety ───────────────────────────────
+#         if not chunk:
+#             return
+#
+#         # 🔴 Skip soft-deleted
+#         if getattr(chunk, "deleted_at", None) is not None:
+#             return
+#
+#         # 🔴 Skip empty content (NEW FIX)
+#         if not chunk.content or not chunk.content.strip():
+#             return
+#
+#         # 🔴 Strong idempotency
+#         if chunk.embedding_status == "indexed" and chunk.embedding_id:
+#             return
+#
+#         retry_count = getattr(chunk, "retry_count", 0)
+#
+#         if retry_count >= MAX_RETRIES:
+#             logger.warning(
+#                 "embed_chunk_retry_exceeded",
+#                 extra={"chunk_id": chunk.id}
+#             )
+#             return
+#
+#         # 🔴 Version safety EARLY (NEW OPTIMIZATION)
+#         doc_version = getattr(chunk, "document_version", 1)
+#         idx_version = getattr(chunk, "index_version", doc_version)
+#
+#         if doc_version != idx_version:
+#             logger.info(
+#                 "embed_chunk_skipped_stale",
+#                 extra={
+#                     "chunk_id": chunk.id,
+#                     "doc_version": doc_version,
+#                     "index_version": idx_version,
+#                 }
+#             )
+#             return
+#
+#         try:
+#             # ── Embedding ────────────────────────
+#             vectors = await asyncio.wait_for(
+#                 embed_texts([chunk.content]),
+#                 timeout=30
+#             )
+#
+#             if not vectors or not isinstance(vectors, list):
+#                 raise ValueError("Invalid embedding response")
+#
+#             vector = vectors[0]
+#
+#             if not vector:
+#                 raise ValueError("Empty embedding vector")
+#
+#             # ── Deterministic ID ─────────────────
+#             hash_part = hashlib.md5(chunk.content.encode()).hexdigest()[:8]
+#             eid = f"{chunk.document_id}:{chunk.chunk_index}:{hash_part}"
+#
+#             chunk.embedding_id = eid
+#
+#             # ── Vector insert ───────────────────
+#             await asyncio.wait_for(
+#                 vector_store.add(
+#                     chunk.client_id,
+#                     [vector],
+#                     [eid],
+#                     [{
+#                         "embedding_id": eid,
+#                         "document_id": chunk.document_id,
+#                         "content_type": getattr(chunk.content_type, "value", "general"),
+#                         "document_version": doc_version,
+#                         "embedding_model": chunk.embedding_model,
+#                     }]
+#                 ),
+#                 timeout=60
+#             )
+#
+#             # ── Success ─────────────────────────
+#             chunk.embedding_status = "indexed"
+#             chunk.embedding_created_at = utcnow()
+#             chunk.processing_error = None
+#
+#             logger.info(
+#                 "embed_chunk_success",
+#                 extra={
+#                     "chunk_id": chunk.id,
+#                     "job_id": job_id,
+#                     "version": doc_version,
+#                 }
+#             )
+#
+#         except asyncio.TimeoutError:
+#             chunk.retry_count = retry_count + 1
+#             chunk.embedding_status = "failed"
+#             chunk.processing_error = "timeout"
+#
+#             logger.error(
+#                 "embed_chunk_timeout",
+#                 extra={
+#                     "chunk_id": chunk.id,
+#                     "job_id": job_id,
+#                     "retry_count": chunk.retry_count,
+#                 }
+#             )
+#
+#         except Exception as e:
+#             chunk.retry_count = retry_count + 1
+#             chunk.embedding_status = "failed"
+#             chunk.processing_error = str(e)
+#
+#             logger.error(
+#                 "embed_chunk_failed",
+#                 extra={
+#                     "chunk_id": chunk.id,
+#                     "job_id": job_id,
+#                     "retry_count": chunk.retry_count,
+#                     "error": str(e),
+#                 }
+#             )
+#
+#         # ── Persist ─────────────────────────────
+#         await db.commit()
+
 async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
     """
-    ELITE+++ FINAL VERSION
+    ELITE+++ FINAL VERSION (Gemini Embeddings)
 
     ✔ Fully idempotent
     ✔ Version-aware (CRITICAL)
-    ✔ Retry-safe with exponential backoff ready
+    ✔ Retry-safe
     ✔ Skips stale / deleted chunks
     ✔ Avoids empty content processing
-    ✔ Vector metadata complete (retrieval-safe)
-    ✔ Deterministic ID (collision-safe)
+    ✔ Vector metadata complete
+    ✔ Deterministic ID
     ✔ Timeout protected
     ✔ DB consistency guaranteed
     """
+
 
     MAX_RETRIES = 3
 
@@ -727,7 +877,7 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
         if getattr(chunk, "deleted_at", None) is not None:
             return
 
-        # 🔴 Skip empty content (NEW FIX)
+        # 🔴 Skip empty content
         if not chunk.content or not chunk.content.strip():
             return
 
@@ -744,7 +894,7 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
             )
             return
 
-        # 🔴 Version safety EARLY (NEW OPTIMIZATION)
+        # 🔴 Version safety
         doc_version = getattr(chunk, "document_version", 1)
         idx_version = getattr(chunk, "index_version", doc_version)
 
@@ -760,14 +910,11 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
             return
 
         try:
-            # ── Embedding ────────────────────────
+
             vectors = await asyncio.wait_for(
-                embed_texts([chunk.content]),
+                asyncio.to_thread(embed_texts, [chunk.content]),
                 timeout=30
             )
-
-            if not vectors or not isinstance(vectors, list):
-                raise ValueError("Invalid embedding response")
 
             vector = vectors[0]
 
@@ -775,8 +922,9 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
                 raise ValueError("Empty embedding vector")
 
             # ── Deterministic ID ─────────────────
-            hash_part = hashlib.md5(chunk.content.encode()).hexdigest()[:8]
-            eid = f"{chunk.document_id}:{chunk.chunk_index}:{hash_part}"
+            # hash_part = hashlib.md5(chunk.content.encode()).hexdigest()[:8]
+            # eid = f"{chunk.document_id}:{chunk.chunk_index}:{hash_part}"
+            eid = f"{chunk.document_id}:{chunk.chunk_index}:{chunk.document_version}"
 
             chunk.embedding_id = eid
 
@@ -791,7 +939,7 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
                         "document_id": chunk.document_id,
                         "content_type": getattr(chunk.content_type, "value", "general"),
                         "document_version": doc_version,
-                        "embedding_model": chunk.embedding_model,
+                        "embedding_model": "gemini-embedding-001",  # ✅ UPDATED
                     }]
                 ),
                 timeout=60
@@ -970,8 +1118,7 @@ async def run_ingestion_job(
     reranker=None,
 ) -> IngestionJob:
 
-    import hashlib
-    import time
+
 
     start_time = time.time()
     job = None
@@ -1029,7 +1176,7 @@ async def run_ingestion_job(
 
         job.total_chunks = len(chunk_texts)
 
-        # 🔥 SOFT DELETE OLD CHUNKS (CORRECT)
+        # 🔥 SOFT DELETE OLD CHUNKS
         await db.execute(
             update(DocumentChunk)
             .where(
@@ -1044,20 +1191,15 @@ async def run_ingestion_job(
         chunk_rows = []
         seen_hashes = set()
 
-        # ─────────────────────────────────────
-        # 🔥 INSERT CHUNKS (FIXED — NO DB DEDUP)
-        # ─────────────────────────────────────
         for idx, (content, ctype) in enumerate(chunk_texts):
             content = content.strip()
             if not content:
                 continue
 
-            # 🔥 HASH WITH TYPE TO PREVENT COLLISION
             chunk_hash = hashlib.sha256(
                 (content + "::" + ctype.value).encode()
             ).hexdigest()
 
-            # 🔥 ONLY IN-MEMORY DEDUP
             if chunk_hash in seen_hashes:
                 continue
 
@@ -1071,7 +1213,7 @@ async def run_ingestion_job(
                 content=content,
                 token_count=count_tokens(content),
                 content_type=ctype,
-                embedding_model=_EMBEDDING_MODEL,
+                embedding_model="gemini-embedding-001",  # ✅ UPDATED
                 embedding_status="pending",
                 retry_count=0,
                 index_version=document.version,
@@ -1087,50 +1229,52 @@ async def run_ingestion_job(
         job.status = IngestionStatus.embedding
         await db.flush()
 
-        # 🔥 CLEAN VECTOR STORE (CRITICAL)
+        # 🔥 CLEAN VECTOR STORE
         await vector_store.delete_by_filter(
             job.client_id,
             {"document_id": job.document_id}
         )
 
         # ─────────────────────────────────────
-        # 🔥 EMBEDDING LOOP (SAFE)
+        # 🔥 GEMINI EMBEDDING LOOP (UPDATED)
         # ─────────────────────────────────────
         for batch_start in range(0, len(chunk_rows), _EMBED_BATCH_SIZE):
             batch_rows = chunk_rows[batch_start: batch_start + _EMBED_BATCH_SIZE]
             texts = [c.content for c in batch_rows]
 
-            vectors = await loop.run_in_executor(
-                None,
-                partial(embed_texts, texts)
-            )
+            # ✅ Generate embeddings (non-blocking)
+            vectors = await asyncio.to_thread(embed_texts, texts)
+            if not vectors or not isinstance(vectors, list):
+                raise ValueError("Invalid embedding response")
 
-            if not vectors:
-                continue
-
-            vectors = [list(map(float, v)) for v in vectors]
+            if len(vectors) != len(batch_rows):
+                raise ValueError("Embedding count mismatch")
 
             batch_ids = []
 
             for row in batch_rows:
-                # 🔥 STRONG UNIQUE ID (FIXED)
                 eid = f"{job.document_id}:{row.chunk_index}:{row.document_version}"
                 row.embedding_id = eid
                 batch_ids.append(eid)
 
-            await vector_store.add(
-                job.client_id,
-                vectors,
-                batch_ids,
-                [
-                    {
-                        "embedding_id": row.embedding_id,
-                        "document_id": job.document_id,
-                        "content_type": row.content_type.value,
-                        "document_version": document.version,
-                    }
-                    for row in batch_rows
-                ]
+            # ✅ Insert into vector store (with timeout safety)
+            await asyncio.wait_for(
+                vector_store.add(
+                    job.client_id,
+                    vectors,
+                    batch_ids,
+                    [
+                        {
+                            "embedding_id": row.embedding_id,
+                            "document_id": job.document_id,
+                            "content_type": row.content_type.value,
+                            "document_version": document.version,
+                            "embedding_model": "gemini-embedding-001",
+                        }
+                        for row in batch_rows
+                    ]
+                ),
+                timeout=60
             )
 
             for row in batch_rows:
@@ -1162,3 +1306,203 @@ async def run_ingestion_job(
 
         await db.commit()
         return job
+
+#
+# async def run_ingestion_job(
+#     job_id: str,
+#     db: AsyncSession,
+#     reranker=None,
+# ) -> IngestionJob:
+#
+#     import hashlib
+#     import time
+#
+#     start_time = time.time()
+#     job = None
+#     document = None
+#
+#     try:
+#         result = await db.execute(
+#             select(IngestionJob)
+#             .where(IngestionJob.id == job_id)
+#             .with_for_update(skip_locked=True)
+#         )
+#         job = result.scalar_one_or_none()
+#
+#         if not job:
+#             return None
+#
+#         if job.status in [IngestionStatus.done, IngestionStatus.cancelled]:
+#             return job
+#
+#         document = (
+#             await db.execute(
+#                 select(Document).where(
+#                     Document.id == job.document_id,
+#                     Document.client_id == job.client_id,
+#                 )
+#             )
+#         ).scalar_one_or_none()
+#
+#         if not document:
+#             raise ValueError("Document not found")
+#
+#         job.attempt += 1
+#         job.started_at = job.started_at or utcnow()
+#         job.worker_id = _WORKER_ID
+#         job.last_error = None
+#
+#         job.status = IngestionStatus.chunking
+#         document.status = DocumentStatus.processing
+#         await db.flush()
+#
+#         loop = asyncio.get_running_loop()
+#
+#         source_path = document_store.safe_path(
+#             job.client_id,
+#             document.filename
+#         )
+#
+#         chunk_texts = await asyncio.wait_for(
+#             loop.run_in_executor(None, partial(_parse_and_chunk, source_path)),
+#             timeout=60
+#         )
+#
+#         if not chunk_texts:
+#             raise ValueError("No content extracted")
+#
+#         job.total_chunks = len(chunk_texts)
+#
+#         # 🔥 SOFT DELETE OLD CHUNKS (CORRECT)
+#         await db.execute(
+#             update(DocumentChunk)
+#             .where(
+#                 DocumentChunk.document_id == job.document_id,
+#                 DocumentChunk.client_id == job.client_id,
+#             )
+#             .values(deleted_at=utcnow())
+#         )
+#
+#         await db.flush()
+#
+#         chunk_rows = []
+#         seen_hashes = set()
+#
+#         # ─────────────────────────────────────
+#         # 🔥 INSERT CHUNKS (FIXED — NO DB DEDUP)
+#         # ─────────────────────────────────────
+#         for idx, (content, ctype) in enumerate(chunk_texts):
+#             content = content.strip()
+#             if not content:
+#                 continue
+#
+#             # 🔥 HASH WITH TYPE TO PREVENT COLLISION
+#             chunk_hash = hashlib.sha256(
+#                 (content + "::" + ctype.value).encode()
+#             ).hexdigest()
+#
+#             # 🔥 ONLY IN-MEMORY DEDUP
+#             if chunk_hash in seen_hashes:
+#                 continue
+#
+#             seen_hashes.add(chunk_hash)
+#
+#             chunk = DocumentChunk(
+#                 document_id=job.document_id,
+#                 client_id=job.client_id,
+#                 chunk_index=len(chunk_rows),
+#                 chunk_hash=chunk_hash,
+#                 content=content,
+#                 token_count=count_tokens(content),
+#                 content_type=ctype,
+#                 embedding_model=_EMBEDDING_MODEL,
+#                 embedding_status="pending",
+#                 retry_count=0,
+#                 index_version=document.version,
+#                 document_version=document.version,
+#             )
+#
+#             db.add(chunk)
+#             chunk_rows.append(chunk)
+#
+#         job.processed_chunks = 0
+#         await db.commit()
+#
+#         job.status = IngestionStatus.embedding
+#         await db.flush()
+#
+#         # 🔥 CLEAN VECTOR STORE (CRITICAL)
+#         await vector_store.delete_by_filter(
+#             job.client_id,
+#             {"document_id": job.document_id}
+#         )
+#
+#         # ─────────────────────────────────────
+#         # 🔥 EMBEDDING LOOP (SAFE)
+#         # ─────────────────────────────────────
+#         for batch_start in range(0, len(chunk_rows), _EMBED_BATCH_SIZE):
+#             batch_rows = chunk_rows[batch_start: batch_start + _EMBED_BATCH_SIZE]
+#             texts = [c.content for c in batch_rows]
+#
+#             vectors = await loop.run_in_executor(
+#                 None,
+#                 partial(embed_texts, texts)
+#             )
+#
+#             if not vectors:
+#                 continue
+#
+#             vectors = [list(map(float, v)) for v in vectors]
+#
+#             batch_ids = []
+#
+#             for row in batch_rows:
+#                 # 🔥 STRONG UNIQUE ID (FIXED)
+#                 eid = f"{job.document_id}:{row.chunk_index}:{row.document_version}"
+#                 row.embedding_id = eid
+#                 batch_ids.append(eid)
+#
+#             await vector_store.add(
+#                 job.client_id,
+#                 vectors,
+#                 batch_ids,
+#                 [
+#                     {
+#                         "embedding_id": row.embedding_id,
+#                         "document_id": job.document_id,
+#                         "content_type": row.content_type.value,
+#                         "document_version": document.version,
+#                     }
+#                     for row in batch_rows
+#                 ]
+#             )
+#
+#             for row in batch_rows:
+#                 row.embedding_status = "indexed"
+#                 row.embedding_created_at = utcnow()
+#
+#             job.processed_chunks += len(batch_ids)
+#
+#         await db.commit()
+#
+#         job.status = IngestionStatus.done
+#         job.finished_at = utcnow()
+#
+#         document.status = DocumentStatus.ready
+#         document.chunk_count = job.processed_chunks
+#         document.processed_at = utcnow()
+#
+#         await db.commit()
+#
+#         return job
+#
+#     except Exception as exc:
+#         if job:
+#             job.status = IngestionStatus.failed
+#             job.last_error = str(exc)
+#
+#         if document:
+#             document.status = DocumentStatus.failed
+#
+#         await db.commit()
+#         return job

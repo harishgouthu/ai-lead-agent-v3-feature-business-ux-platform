@@ -366,16 +366,11 @@ async def _embed_query(query: str) -> np.ndarray | None:
         # ─────────────────────────────────────
         # 🔥 SAFE NUMPY CONVERSION
         # ─────────────────────────────────────
-        arr = np.asarray(vectors, dtype=np.float32)
-
-        # Expect shape (1, dim) or (dim,)
-        if arr.ndim == 2:
-            arr = arr[0]
+        arr = np.asarray(vectors[0], dtype=np.float32)
 
         if arr.ndim != 1:
             logger.warning("Invalid embedding shape: %s", arr.shape)
             return None
-
         # ─────────────────────────────────────
         # 🔥 NORMALIZE (CRITICAL FOR COSINE)
         # ─────────────────────────────────────
@@ -394,6 +389,8 @@ async def _embed_query(query: str) -> np.ndarray | None:
     except Exception as exc:
         logger.exception("Embedding failed: %s", exc)
         return None
+
+
 async def keyword_search(
     db: AsyncSession,
     client_id: str,

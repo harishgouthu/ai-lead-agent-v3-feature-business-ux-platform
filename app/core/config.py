@@ -35,7 +35,10 @@ class Settings(BaseSettings):
 
     redis_url: str = Field(default='redis://localhost:6379/0')
     rate_limit_per_minute: int = Field(default=30)
-    cors_allowed_origins: list[str] = Field(default_factory=lambda: ['http://localhost:5173'])
+    cors_allowed_origins = [
+        "http://localhost:5173",  # dev
+        "https://ai-lead-agent-ui.vercel.app",  # production
+    ]
     trusted_hosts: list[str] = Field(
         default_factory=lambda: ["localhost", "127.0.0.1", "test", "testserver"]
     )

@@ -25,3 +25,4 @@ groq==1.0.0
 structlog==25.5.0
 tenacity==9.1.4
 pydantic[email]
+filelock

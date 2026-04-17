@@ -543,9 +543,6 @@ async def keyword_search(
             0.1 * length_bonus
         )
 
-        if safe_query in text:
-            score += 0.2
-
         if len(text) > 1500:
             score *= 0.9
 
@@ -968,7 +965,7 @@ async def retrieve_with_trace(
                 db,
                 request.client_id,
                 query,
-                limit=min(request.top_k * 3, 40),
+                limit=min(request.top_k * 2, 30),
             )
 
         # ─────────────────────────────────────
@@ -1074,7 +1071,7 @@ async def retrieve_with_trace(
 
         # Now build chunks from filtered list
         chunks, scores = [], []
-        threshold = 0.15 if len(ranked) > 10 else 0.1
+        threshold = 0.12 if len(ranked) > 10 else 0.08
         for eid, score in filtered_ranked:
             row = row_map.get(eid)
             if not row:
@@ -1094,15 +1091,22 @@ async def retrieve_with_trace(
                 score *= 1.2
 
             if request.intent == "pricing" and row.content_type == ContentTypeEnum.pricing:
-                score *= 1.2
-
-            if request.intent == "contact" and row.content_type == ContentTypeEnum.contact:
-                score *= 1.2
-
-            if request.intent == "product_inquiry" and row.content_type == ContentTypeEnum.product_detail:
                 score *= 1.15
 
-            if hasattr(row, "updated_at") and row.updated_at:
+            if request.intent == "contact" and row.content_type == ContentTypeEnum.contact:
+                score *= 1.15
+
+            if request.intent == "product_inquiry" and row.content_type == ContentTypeEnum.product_detail:
+                score *= 1.10
+
+            if (
+                hasattr(row, "updated_at")
+                and row.updated_at
+                and row.content_type in [
+                    ContentTypeEnum.pricing,
+                    ContentTypeEnum.product_detail,
+                ]
+            ):
                 score *= 1.05
 
             chunks.append(DocumentChunkResponse.model_validate(row))

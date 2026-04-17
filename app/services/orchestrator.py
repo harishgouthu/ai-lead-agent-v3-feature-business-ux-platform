@@ -172,6 +172,8 @@ INTENT_PROMPT_HINTS = {
     "contact": "Provide contact-related info only if explicitly asked.",
     "general": "Provide a clear and concise summary with key points.",
 }
+
+
 def _build_prompt(client, message, history, retrieved_chunks, intent):
     """
     ELITE+++ PRODUCTION PROMPT ENGINE
@@ -183,6 +185,7 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     ✔ Token safe
     ✔ Injection resistant
     ✔ Business-focused responses
+    ✔ STRICT context extraction enforced
     """
 
     # ─────────────────────────────────────
@@ -225,29 +228,49 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     else:
         chunks_text = "NO_RELEVANT_CONTEXT"
 
+    has_context = chunks_text != "NO_RELEVANT_CONTEXT"
+
     # ─────────────────────────────────────
-    # 🔥 ELITE RULES (UPGRADED)
+    # 🔥 ELITE RULES (CRITICAL UPGRADE)
     # ─────────────────────────────────────
     rules = (
-        "1. Use CONTEXT as primary source of truth.\n"
-        "2. If relevant info exists → use it clearly.\n"
-        "3. If partial info exists → still answer helpfully.\n"
-        "4. If no info → respond naturally and guide user.\n"
-        "5. Keep answers SHORT, clear, and structured.\n"
-        "6. Use bullet points when helpful.\n"
-        "7. NEVER hallucinate or invent details.\n"
-        "8. DO NOT say phrases like 'Based on the provided context'.\n"
-        "9. Sound like a HUMAN assistant, not documentation.\n"
-        "10. Be friendly, natural, and helpful.\n"
+        "1. CONTEXT is the PRIMARY and MOST IMPORTANT source.\n"
+        "2. If ANY relevant information exists in CONTEXT → you MUST use it.\n"
+        "3. NEVER ignore CONTEXT when answering.\n"
+        "4. NEVER say 'I don’t have information' if CONTEXT contains relevant data.\n"
+        "5. If partial information exists → extract and present it clearly.\n"
+        "6. DO NOT hallucinate or invent details.\n"
+        "7. DO NOT use external knowledge if CONTEXT is available.\n"
+        "8. Extract concrete facts (numbers, percentages, prices, fees, contacts).\n"
+        "9. Prefer facts over explanations.\n"
+        "10. Keep answers SHORT, clear, and structured.\n"
+        "\n"
+        "🔥 PRICING / DATA EXTRACTION (VERY IMPORTANT):\n"
+        "11. For pricing, cost, fees, or charges:\n"
+        "    → ALWAYS extract exact numbers, percentages, and amounts from CONTEXT.\n"
+        "    → Present them clearly using bullet points.\n"
+        "    → NEVER generalize or skip details.\n"
+        "\n"
+        "🔥 RESPONSE QUALITY:\n"
+        "12. Use bullet points for multiple items.\n"
+        "13. Avoid robotic phrases like 'Based on the provided context'.\n"
+        "14. Sound natural, helpful, and professional.\n"
         "\n"
         "🔥 LEAD CONVERSION RULES:\n"
-        "11. If user shows interest (pricing, inquiry, booking, contact):\n"
-        "    → Ask for name and phone number.\n"
-        "    → Guide towards lead capture naturally.\n"
-        "12. Do NOT be pushy. Be helpful and conversational.\n"
-        "13. If contact info exists in context → show it clearly.\n"
-        "14. After answering → optionally ask a helpful follow-up question.\n"
-        "15. Keep tone professional but friendly.\n"
+        "15. If user shows intent (pricing, inquiry, booking, contact):\n"
+        "    → Gently guide towards next step.\n"
+        "    → Optionally ask for name and phone number.\n"
+        "16. Do NOT be pushy.\n"
+        "17. If contact info exists in CONTEXT → show it clearly.\n"
+        "\n"
+        "🔥 FALLBACK BEHAVIOR:\n"
+        "18. ONLY say 'no information available' IF CONTEXT is truly empty.\n"
+        "19. If CONTEXT exists → ALWAYS provide an answer from it.\n"
+        "\n"
+        "🔥 OUTPUT STYLE:\n"
+        "20. Start with a direct answer.\n"
+        "21. Then add key details in bullet points.\n"
+        "22. Optionally end with a helpful follow-up.\n"
     )
 
     # ─────────────────────────────────────
@@ -255,12 +278,12 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     # ─────────────────────────────────────
     prompt = (
         f"You are an intelligent, friendly, and professional AI assistant for {client.name}.\n"
-        "You help users by answering questions AND guiding them towards solutions.\n\n"
+        "Your job is to provide clear, accurate answers AND guide users helpfully.\n\n"
 
         f"Instruction: {intent_hint}\n\n"
 
         "========================\n"
-        "📚 CONTEXT (PRIMARY)\n"
+        "📚 CONTEXT (PRIMARY SOURCE)\n"
         "========================\n"
         f"{chunks_text}\n\n"
 
@@ -270,7 +293,7 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
         f"{history_text}\n\n"
 
         "========================\n"
-        "📌 RULES\n"
+        "📌 RULES (STRICT)\n"
         "========================\n"
         f"{rules}\n\n"
 
@@ -282,10 +305,10 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
         "========================\n"
         "🧠 RESPONSE STYLE\n"
         "========================\n"
-        "- Be natural and conversational\n"
-        "- Avoid robotic language\n"
-        "- Keep it concise but useful\n"
-        "- Help user move forward\n\n"
+        "- Natural and conversational\n"
+        "- Clear and structured\n"
+        "- Focus on useful information\n"
+        "- Avoid unnecessary explanations\n\n"
 
         "========================\n"
         "✅ FINAL ANSWER\n"

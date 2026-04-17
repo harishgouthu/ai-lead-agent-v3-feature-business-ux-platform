@@ -95,7 +95,7 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
 
 # Candidate pool multiplier — fetch top_k * _CANDIDATE_MULTIPLIER from DB
 # to give FAISS enough candidates to rank before applying top_k cutoff.
-_CANDIDATE_MULTIPLIER = 10
+_CANDIDATE_MULTIPLIER = 15
 
 
 # ── Dataclasses ────────────────────────────────────────────────────────────────
@@ -137,7 +137,7 @@ async def _get_candidates(
     ✔ Robust fallback
     """
 
-    MAX_CANDIDATES = 200
+    MAX_CANDIDATES = 300
     MIN_CANDIDATES = max(top_k, 5)
 
     # ─────────────────────────────
@@ -494,7 +494,7 @@ async def keyword_search(
 
                 or_(*conditions),
             )
-            .limit(min(limit * 3, 50))
+            .limit(min(limit * 2, 30))
         )
 
         rows = (await db.execute(stmt)).scalars().all()
@@ -966,13 +966,20 @@ async def retrieve_with_trace(
 
         score_map = {}
 
+        vector_weight = 0.7
+        keyword_weight = 0.3
+
+        if len(vector_results) < request.top_k:
+            vector_weight = 0.5
+            keyword_weight = 0.5
+
         # ✅ vector stronger
         for rank, (eid, _) in enumerate(vector_results, start=1):
-            score_map[eid] = score_map.get(eid, 0) + (0.7 * rrf(rank))
+            score_map[eid] = score_map.get(eid, 0) + (vector_weight * rrf(rank))
 
         # ✅ keyword secondary
         for rank, (eid, _) in enumerate(keyword_rows, start=1):
-            score_map[eid] = score_map.get(eid, 0) + (0.3 * rrf(rank))
+            score_map[eid] = score_map.get(eid, 0) + (keyword_weight * rrf(rank))
 
         valid_ids = set(candidate_embedding_ids)
 
@@ -1025,7 +1032,7 @@ async def retrieve_with_trace(
 
             ranked = sorted(
                 [
-                    (eid, score * 1.5 if eid in contact_ids else score)
+                    (eid, score * 1.25 if eid in contact_ids else score)
                     for eid, score in ranked
                 ],
                 key=lambda x: x[1],
@@ -1042,6 +1049,9 @@ async def retrieve_with_trace(
             if not row:
                 continue
 
+            if score < 0.15:
+                continue
+
             content = row.content or ""
 
             if row.content_type != ContentTypeEnum.about and is_low_information(content):
@@ -1055,6 +1065,22 @@ async def retrieve_with_trace(
 
             if len(chunks) >= request.top_k:
                 break
+
+        seen_texts = set()
+        filtered_chunks = []
+        filtered_scores = []
+
+        for chunk, score in zip(chunks, scores):
+            key = (chunk.content or "")[:100]
+
+            if key in seen_texts:
+                continue
+
+            seen_texts.add(key)
+            filtered_chunks.append(chunk)
+            filtered_scores.append(score)
+
+        chunks, scores = filtered_chunks, filtered_scores
 
         # ─────────────────────────────────────
         # 🔥 CONTACT FALLBACK
@@ -1108,7 +1134,7 @@ async def retrieve_with_trace(
                         "scores": scores,
                         "retrieval_ms": retrieval_ms,
                     }),
-                    ex=60,
+                    ex=120,
                 )
             except Exception:
                 pass

@@ -245,14 +245,13 @@ def _split_by_sections(text: str):
     def is_bullet(line: str) -> bool:
         return bool(re.match(r"^[\-\*\•]\s+", line))
 
-    # 🔥 STRONG SIGNALS (PRIMARY CONTACT)
+    # 🔥 CONTACT DETECTION
     def has_strong_contact(line: str) -> bool:
         return bool(
             re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", line)
             or re.search(r"\+?\d[\d\s\-]{8,}", line)
         )
 
-    # 🟡 WEAK SIGNALS (ONLY VALID IF NEAR STRONG)
     def has_weak_contact(line: str) -> bool:
         line_lower = line.lower()
         return any(k in line_lower for k in [
@@ -266,10 +265,10 @@ def _split_by_sections(text: str):
             "response time",
         ])
 
-    # ── Main Loop ───────────────────────────
-
+    # ── State ───────────────────────────────
     in_contact_block = False
-    contact_signal_seen = False
+
+    # ── Main Loop ───────────────────────────
 
     for raw_line in lines:
         line = normalize(raw_line)
@@ -279,6 +278,16 @@ def _split_by_sections(text: str):
 
         strong = has_strong_contact(line)
         weak = has_weak_contact(line)
+
+        # ─────────────────────────────────
+        # 🔥 FAQ SPLIT (CRITICAL FIX)
+        # ─────────────────────────────────
+        if line.lower().startswith("q:"):
+            if current_content:
+                sections.append((current_title, "\n".join(current_content).strip()))
+            current_title = "FAQ"
+            current_content = [line]
+            continue
 
         # ─────────────────────────────────
         # 🔴 CONTACT BLOCK START
@@ -291,12 +300,11 @@ def _split_by_sections(text: str):
                 current_content = []
 
             in_contact_block = True
-            contact_signal_seen = True
             current_content.append(line)
             continue
 
         # ─────────────────────────────────
-        # 🟡 WEAK CONTACT (ONLY IF IN CONTEXT)
+        # 🟡 WEAK CONTACT (ONLY INSIDE BLOCK)
         # ─────────────────────────────────
         if weak and in_contact_block:
             current_content.append(line)
@@ -311,9 +319,10 @@ def _split_by_sections(text: str):
             current_title = "general"
             current_content = []
             in_contact_block = False
-            contact_signal_seen = False
 
-        # ── Heading detection ──
+        # ─────────────────────────────────
+        # 🏷 HEADING DETECTION
+        # ─────────────────────────────────
         if is_heading(line):
             if current_content:
                 sections.append((current_title, "\n".join(current_content).strip()))
@@ -322,7 +331,9 @@ def _split_by_sections(text: str):
             current_title = re.sub(r"[:\-]+$", "", line).strip()
             continue
 
-        # ── Bullet cleanup ──
+        # ─────────────────────────────────
+        # 🔹 BULLET CLEANUP
+        # ─────────────────────────────────
         if is_bullet(line):
             line = re.sub(r"^[\-\*\•]\s+", "", line)
 
@@ -337,7 +348,6 @@ def _split_by_sections(text: str):
         return [("general", text.strip())]
 
     return sections
-
 
 def classify_content(title: str, content: str) -> ContentTypeEnum:
     import re
@@ -362,30 +372,7 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
         return ContentTypeEnum.contact
 
     # ─────────────────────────────────────────────
-    # 🔴 2. PRICING (STRICT — REAL WORLD SAFE)
-    # ─────────────────────────────────────────────
-    # % only valid if pricing context exists
-    if "%" in text and any(k in text for k in ["price", "cost", "fee", "rent", "commission"]):
-        return ContentTypeEnum.pricing
-
-    if any(k in text for k in ["brokerage", "commission"]):
-        return ContentTypeEnum.pricing
-
-    # rent-based pricing (important real estate case)
-    if "rent" in text and any(k in text for k in ["month", "monthly", "per month"]):
-        return ContentTypeEnum.pricing
-
-    # currency-based pricing
-    if "₹" in text or "rs" in text or "inr" in text:
-        if any(k in text for k in ["price", "cost", "fee", "charges"]):
-            return ContentTypeEnum.pricing
-
-    # title override
-    if any(k in t for k in ["pricing", "fees", "charges", "cost"]):
-        return ContentTypeEnum.pricing
-
-    # ─────────────────────────────────────────────
-    # 📄 DOCUMENTS (CRITICAL MISSING TYPE)
+    # 📄 2. DOCUMENTS (HIGH PRIORITY)
     # ─────────────────────────────────────────────
     if any(k in text for k in [
         "pan card", "aadhaar", "documents", "kyc",
@@ -395,7 +382,7 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
         return ContentTypeEnum.documents
 
     # ─────────────────────────────────────────────
-    # 🟡 3. ONBOARDING (STRUCTURE BASED)
+    # 🟡 3. ONBOARDING (STRUCTURE FIRST)
     # ─────────────────────────────────────────────
     if re.search(r"\b(step\s*\d+|\d+\.)", text):
         return ContentTypeEnum.onboarding
@@ -408,16 +395,54 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
         return ContentTypeEnum.onboarding
 
     # ─────────────────────────────────────────────
-    # ❓ 4. FAQ (CONTROLLED)
+    # ❌ 4. NEGATIVE FILTER FOR PRICING (CRITICAL FIX)
     # ─────────────────────────────────────────────
-    if "?" in content and len(content.split()) < 80:
+    if any(k in text for k in [
+        "price negotiation",
+        "negotiate",
+        "help you get best price"
+    ]):
+        return ContentTypeEnum.product_detail
+
+    # ─────────────────────────────────────────────
+    # 🔴 5. PRICING (STRICT — FIXED)
+    # ─────────────────────────────────────────────
+    pricing_signals = [
+        "₹", "%", "percent", "fee", "fees",
+        "cost", "charges", "brokerage", "commission",
+        "rent", "per month", "per year"
+    ]
+
+    pricing_score = sum(1 for k in pricing_signals if k in text)
+
+    has_number = bool(re.search(r"\d", text))
+
+    # Strong pricing detection
+    if pricing_score >= 2 and has_number:
+        return ContentTypeEnum.pricing
+
+    # Strong percentage case
+    if "%" in text and any(k in text for k in ["brokerage", "rent", "fee"]):
+        return ContentTypeEnum.pricing
+
+    # Title override (strong only)
+    if any(k in t for k in ["pricing", "fees", "charges", "cost"]):
+        return ContentTypeEnum.pricing
+
+    # ─────────────────────────────────────────────
+    # ❓ 6. FAQ (CONTROLLED — FIXED)
+    # ─────────────────────────────────────────────
+    if "q:" in text:
+        return ContentTypeEnum.faq
+
+    if "?" in content and len(content.split()) < 80 and "q" in text:
         return ContentTypeEnum.faq
 
     if t.startswith(("q:", "faq", "question")):
         return ContentTypeEnum.faq
 
     # ─────────────────────────────────────────────
-    # ⚖️ 5. POLICY
+    # ⚖️ 7. POLICY
     # ─────────────────────────────────────────────
     if any(k in text for k in [
         "terms", "conditions", "privacy",
@@ -426,7 +451,7 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
         return ContentTypeEnum.policy
 
     # ─────────────────────────────────────────────
-    # 🏢 6. ABOUT
+    # 🏢 8. ABOUT
     # ─────────────────────────────────────────────
     if any(k in text for k in [
         "about us", "who we are", "our mission",
@@ -438,15 +463,16 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
         return ContentTypeEnum.about
 
     # ─────────────────────────────────────────────
-    # 🏗 7. PRODUCT / SERVICES
+    # 🏗 9. PRODUCT / SERVICES
     # ─────────────────────────────────────────────
-    if any(k in text for k in ["services", "solutions", "offerings"]):
-        # avoid confusion with about
-        if "about" not in text:
-            return ContentTypeEnum.product_detail
+    if any(k in text for k in [
+        "services", "solutions", "offerings",
+        "we provide", "we offer"
+    ]):
+        return ContentTypeEnum.product_detail
 
     # ─────────────────────────────────────────────
-    # 📊 8. USE CASES
+    # 📊 10. USE CASES
     # ─────────────────────────────────────────────
     if any(k in text for k in [
         "use case", "example", "scenario", "case study"
@@ -454,7 +480,7 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
         return ContentTypeEnum.use_cases
 
     # ─────────────────────────────────────────────
-    # 🛠 9. TROUBLESHOOTING
+    # 🛠 11. TROUBLESHOOTING
     # ─────────────────────────────────────────────
     if any(k in text for k in [
         "error", "issue", "problem", "not working", "failed"
@@ -462,7 +488,7 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
         return ContentTypeEnum.troubleshooting
 
     # ─────────────────────────────────────────────
-    # ⚫ 10. FALLBACK
+    # ⚫ 12. FALLBACK
     # ─────────────────────────────────────────────
     return ContentTypeEnum.general
 
@@ -486,6 +512,7 @@ def _parse_and_chunk(source_path):
 
     found_pricing = False
     found_contact = False
+    found_documents = False
 
     for title, content in sections:
         title = (title or "general").strip()
@@ -494,26 +521,49 @@ def _parse_and_chunk(source_path):
         if not content:
             continue
 
-        # 🔥 CLASSIFICATION (WITH TITLE CONTEXT)
+        # ─────────────────────────────────────────────
+        # 🔥 CLASSIFICATION
+        # ─────────────────────────────────────────────
         content_type = classify_content(title, content)
 
-        # 🔥 HARD TITLE OVERRIDE (IMPORTANT)
+        # ─────────────────────────────────────────────
+        # 🔥 HARD TITLE OVERRIDE (STRONG)
+        # ─────────────────────────────────────────────
         t_lower = title.lower()
+
         if "contact" in t_lower:
             content_type = ContentTypeEnum.contact
-        elif "pricing" in t_lower or "fees" in t_lower:
+
+        elif any(k in t_lower for k in ["pricing", "fees", "charges", "cost"]):
             content_type = ContentTypeEnum.pricing
-        elif "faq" in t_lower:
+
+        elif any(k in t_lower for k in ["faq", "questions"]):
             content_type = ContentTypeEnum.faq
 
-        # Track critical types
+        elif any(k in t_lower for k in ["document", "kyc"]):
+            content_type = ContentTypeEnum.documents
+
+        elif any(k in t_lower for k in ["step", "process"]):
+            content_type = ContentTypeEnum.onboarding
+
+        # ─────────────────────────────────────────────
+        # 🔥 TRACK CRITICAL TYPES
+        # ─────────────────────────────────────────────
         if content_type == ContentTypeEnum.pricing:
             found_pricing = True
-        if content_type == ContentTypeEnum.contact:
+        elif content_type == ContentTypeEnum.contact:
             found_contact = True
+        elif content_type == ContentTypeEnum.documents:
+            found_documents = True
 
+        # ─────────────────────────────────────────────
         # 🔥 DO NOT SPLIT CRITICAL CONTENT
-        if content_type in {ContentTypeEnum.contact, ContentTypeEnum.pricing, ContentTypeEnum.documents }:
+        # ─────────────────────────────────────────────
+        if content_type in {
+            ContentTypeEnum.contact,
+            ContentTypeEnum.pricing,
+            ContentTypeEnum.documents
+        }:
             chunks = [content]
         else:
             chunks = chunk_text(
@@ -527,12 +577,17 @@ def _parse_and_chunk(source_path):
                 continue
 
             chunk = " ".join(chunk.strip().split())
-
             if not chunk:
                 continue
 
-            # 🔥 FILTER NON-CRITICAL ONLY
-            if content_type not in {ContentTypeEnum.contact, ContentTypeEnum.pricing}:
+            # ─────────────────────────────────────────────
+            # 🔥 FILTER ONLY NON-CRITICAL
+            # ─────────────────────────────────────────────
+            if content_type not in {
+                ContentTypeEnum.contact,
+                ContentTypeEnum.pricing,
+                ContentTypeEnum.documents
+            }:
                 if len(chunk.split()) < 10:
                     continue
                 if len(chunk) < 40:
@@ -540,7 +595,9 @@ def _parse_and_chunk(source_path):
                 if len(chunk) > 1500:
                     continue
 
-            # 🔥 STRONG DEDUP (TITLE + NORMALIZED CONTENT)
+            # ─────────────────────────────────────────────
+            # 🔥 STRONG DEDUP (TYPE + CONTENT)
+            # ─────────────────────────────────────────────
             normalized = " ".join(chunk.split())
             chunk_hash = hashlib.sha256(
                 f"{content_type.value}::{normalized}".encode()
@@ -550,29 +607,54 @@ def _parse_and_chunk(source_path):
                 continue
 
             seen_hashes.add(chunk_hash)
-
             all_chunks.append((chunk, content_type))
 
     # ─────────────────────────────────────
-    # 🔥 CRITICAL CONTENT GUARANTEE
+    # 🔥 CRITICAL CONTENT GUARANTEE (SAFE)
     # ─────────────────────────────────────
+
+    def safe_add(chunk, ctype):
+        normalized = " ".join(chunk.split())
+        chunk_hash = hashlib.sha256(
+            f"{ctype.value}::{normalized}".encode()
+        ).hexdigest()
+
+        if chunk_hash not in seen_hashes:
+            seen_hashes.add(chunk_hash)
+            all_chunks.append((chunk, ctype))
+
+    # ✅ Pricing recovery (STRICT)
     if not found_pricing:
-        # promote best candidate containing pricing signal
-        for chunk, ctype in all_chunks:
-            if any(k in chunk.lower() for k in ["price", "cost", "fee", "rent", "%"]):
-                all_chunks.append((chunk, ContentTypeEnum.pricing))
-                found_pricing = True
+        for chunk, _ in all_chunks:
+            text = chunk.lower()
+            if (
+                any(k in text for k in ["₹", "%", "brokerage", "fee", "rent"])
+                and any(char.isdigit() for char in text)
+            ):
+                safe_add(chunk, ContentTypeEnum.pricing)
                 break
 
+    # ✅ Contact recovery
     if not found_contact:
-        for chunk, ctype in all_chunks:
-            if any(k in chunk.lower() for k in ["email", "phone", "contact", "+91"]):
-                all_chunks.append((chunk, ContentTypeEnum.contact))
-                found_contact = True
+        for chunk, _ in all_chunks:
+            text = chunk.lower()
+            if any(k in text for k in ["email", "phone", "contact", "+"]):
+                safe_add(chunk, ContentTypeEnum.contact)
+                break
+
+    # ✅ Documents recovery
+    if not found_documents:
+        for chunk, _ in all_chunks:
+            text = chunk.lower()
+            if any(k in text for k in [
+                "pan", "aadhaar", "kyc", "documents",
+                "itr", "bank statement", "passport"
+            ]):
+                safe_add(chunk, ContentTypeEnum.documents)
                 break
 
     # ─────────────────────────────────────
-    # 🔥 FALLBACK (SAFE + IMPROVED)
+    # 🔥 FALLBACK (SAFE)
     # ─────────────────────────────────────
     if not all_chunks:
         fallback_chunks = chunk_text(
@@ -595,6 +677,7 @@ def _parse_and_chunk(source_path):
         raise ValueError("No valid chunks generated from document")
 
     return all_chunks
+
 # ── Job management helpers ─────────────────────────────────────────────────────
 async def create_ingestion_job(
     document_id: int,

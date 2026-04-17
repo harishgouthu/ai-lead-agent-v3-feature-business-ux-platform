@@ -210,11 +210,15 @@ def _split_by_sections(text: str):
 
     # ── Helpers ─────────────────────────────
 
+    def normalize(line: str) -> str:
+        return " ".join(line.strip().split())
+
     def is_heading(line: str) -> bool:
         if not line:
             return False
         if len(line.split()) > 10:
             return False
+
         return (
             line.isupper()
             or line.endswith(":")
@@ -227,18 +231,16 @@ def _split_by_sections(text: str):
     def is_bullet(line: str) -> bool:
         return bool(re.match(r"^[\-\*\•]\s+", line))
 
-    # 🔥 FINAL CONTACT DETECTION (BALANCED + SAFE)
-    def is_contact_line(line: str) -> bool:
-        line_lower = (line or "").lower().strip()
+    # 🔥 STRONG SIGNALS (PRIMARY CONTACT)
+    def has_strong_contact(line: str) -> bool:
+        return bool(
+            re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", line)
+            or re.search(r"\+?\d[\d\s\-]{8,}", line)
+        )
 
-        # 🔴 Strong signals (primary)
-        if re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", line):
-            return True
-
-        if re.search(r"\+?\d[\d\s\-]{8,}", line):
-            return True
-
-        # 🟡 Context signals (secondary, controlled)
+    # 🟡 WEAK SIGNALS (ONLY VALID IF NEAR STRONG)
+    def has_weak_contact(line: str) -> bool:
+        line_lower = line.lower()
         return any(k in line_lower for k in [
             "contact:",
             "contact details",
@@ -246,35 +248,56 @@ def _split_by_sections(text: str):
             "phone:",
             "mobile:",
             "sales enquiries",
-            "working hours",  # 🔥 REQUIRED
-            "response time",  # 🔥 REQUIRED
+            "working hours",
+            "response time",
         ])
 
     # ── Main Loop ───────────────────────────
 
+    in_contact_block = False
+    contact_signal_seen = False
+
     for raw_line in lines:
-        line = raw_line.strip()
+        line = normalize(raw_line)
 
         if not line or is_noise(line):
             continue
 
-        # 🔥 CONTACT BLOCK GROUPING (FIXED + SAFE)
-        if is_contact_line(line):
+        strong = has_strong_contact(line)
+        weak = has_weak_contact(line)
+
+        # ─────────────────────────────────
+        # 🔴 CONTACT BLOCK START
+        # ─────────────────────────────────
+        if strong:
             if current_title != "CONTACT":
                 if current_content:
                     sections.append((current_title, "\n".join(current_content).strip()))
                 current_title = "CONTACT"
                 current_content = []
 
+            in_contact_block = True
+            contact_signal_seen = True
             current_content.append(line)
             continue
 
-        # 🔥 CONTACT BLOCK TERMINATION (CRITICAL FIX)
-        if current_title == "CONTACT" and not is_contact_line(line):
+        # ─────────────────────────────────
+        # 🟡 WEAK CONTACT (ONLY IF IN CONTEXT)
+        # ─────────────────────────────────
+        if weak and in_contact_block:
+            current_content.append(line)
+            continue
+
+        # ─────────────────────────────────
+        # 🔴 CONTACT BLOCK END
+        # ─────────────────────────────────
+        if in_contact_block and not strong and not weak:
             if current_content:
                 sections.append((current_title, "\n".join(current_content).strip()))
             current_title = "general"
             current_content = []
+            in_contact_block = False
+            contact_signal_seen = False
 
         # ── Heading detection ──
         if is_heading(line):
@@ -300,6 +323,8 @@ def _split_by_sections(text: str):
         return [("general", text.strip())]
 
     return sections
+
+
 def classify_content(title: str, content: str) -> ContentTypeEnum:
     import re
 
@@ -308,96 +333,115 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
 
     t = (title or "").lower().strip()
     c = (content or "").lower().strip()
-    normalized = re.sub(r"\s+", " ", f"{t} {c}")
+    text = re.sub(r"\s+", " ", f"{t} {c}")
 
     # ─────────────────────────────────────────────
-    # 🔥 1. STRICT CONTACT DETECTION (FINAL FIX)
+    # 🔴 1. CONTACT (HIGHEST PRIORITY — HARD RULE)
     # ─────────────────────────────────────────────
-    has_email = bool(re.search(
-        r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}",
-        normalized
-    ))
+    if re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", text):
+        return ContentTypeEnum.contact
 
-    has_phone = bool(re.search(
-        r"\+?\d[\d\s\-]{8,}",
-        normalized
-    ))
+    if re.search(r"\+?\d[\d\s\-]{8,}", text):
+        return ContentTypeEnum.contact
 
-    # ✅ FINAL RULE:
-    # If real contact signal exists → always contact
-    if has_email or has_phone:
+    if "contact" in t or "reach us" in t:
         return ContentTypeEnum.contact
 
     # ─────────────────────────────────────────────
-    # 🔥 2. TITLE SIGNALS (FAST PATH)
+    # 🔴 2. PRICING (STRICT — REAL WORLD SAFE)
     # ─────────────────────────────────────────────
-    TITLE_RULES = {
-        ContentTypeEnum.about: ["about", "company", "who we are", "overview"],
-        ContentTypeEnum.product_detail: ["service", "services", "solutions", "offerings"],
-        ContentTypeEnum.pricing: ["pricing", "price", "fees", "cost", "charges", "brokerage"],
-        ContentTypeEnum.faq: ["faq", "questions", "q&a", "frequently asked"],
-        ContentTypeEnum.onboarding: ["process", "steps", "how it works", "procedure"],
-        ContentTypeEnum.use_cases: ["locations", "areas", "coverage"],
-    }
+    # % only valid if pricing context exists
+    if "%" in text and any(k in text for k in ["price", "cost", "fee", "rent", "commission"]):
+        return ContentTypeEnum.pricing
 
-    for ctype, keywords in TITLE_RULES.items():
-        if any(k in t for k in keywords):
-            return ctype
+    if any(k in text for k in ["brokerage", "commission"]):
+        return ContentTypeEnum.pricing
 
-    # ─────────────────────────────────────────────
-    # 🔥 3. CONTENT SCORING (ROBUST)
-    # ─────────────────────────────────────────────
-    scores: dict[ContentTypeEnum, int] = {}
+    # rent-based pricing (important real estate case)
+    if "rent" in text and any(k in text for k in ["month", "monthly", "per month"]):
+        return ContentTypeEnum.pricing
 
-    for content_type, keywords in _CONTENT_TYPE_KEYWORDS.items():
-        score = 0
+    # currency-based pricing
+    if "₹" in text or "rs" in text or "inr" in text:
+        if any(k in text for k in ["price", "cost", "fee", "charges"]):
+            return ContentTypeEnum.pricing
 
-        for kw in keywords:
-            kw = kw.lower()
-
-            # exact match
-            if kw in normalized:
-                score += 3
-
-            # partial match (multi-word safety)
-            words = kw.split()
-            if all(word in normalized for word in words):
-                score += 1
-
-        scores[content_type] = score
-
-    best_type = max(scores, key=scores.get)
-    max_score = scores[best_type]
+    # title override
+    if any(k in t for k in ["pricing", "fees", "charges", "cost"]):
+        return ContentTypeEnum.pricing
 
     # ─────────────────────────────────────────────
-    # 🔥 4. SAFE FALLBACK
+    # 🟡 3. ONBOARDING (STRUCTURE BASED)
     # ─────────────────────────────────────────────
-    if max_score < 3:
-        return ContentTypeEnum.general
+    if re.search(r"\b(step\s*\d+|\d+\.)", text):
+        return ContentTypeEnum.onboarding
+
+    if any(k in text for k in [
+        "process", "procedure", "how it works",
+        "apply", "schedule", "registration",
+        "getting started"
+    ]):
+        return ContentTypeEnum.onboarding
 
     # ─────────────────────────────────────────────
-    # 🔥 5. TIE BREAKING (CONTROLLED PRIORITY)
+    # ❓ 4. FAQ (CONTROLLED)
     # ─────────────────────────────────────────────
-    top_matches = [k for k, v in scores.items() if v == max_score]
+    if "?" in content and len(content.split()) < 80:
+        return ContentTypeEnum.faq
 
-    if len(top_matches) > 1:
-        priority_order = [
-            ContentTypeEnum.pricing,
-            ContentTypeEnum.product_detail,
-            ContentTypeEnum.faq,
-            ContentTypeEnum.onboarding,
-            ContentTypeEnum.use_cases,
-            ContentTypeEnum.about,
-            ContentTypeEnum.contact,  # always last (except hard detection)
-        ]
+    if t.startswith(("q:", "faq", "question")):
+        return ContentTypeEnum.faq
 
-        for p in priority_order:
-            if p in top_matches:
-                return p
+    # ─────────────────────────────────────────────
+    # ⚖️ 5. POLICY
+    # ─────────────────────────────────────────────
+    if any(k in text for k in [
+        "terms", "conditions", "privacy",
+        "refund", "cancellation", "policy"
+    ]):
+        return ContentTypeEnum.policy
 
-        return ContentTypeEnum.general
+    # ─────────────────────────────────────────────
+    # 🏢 6. ABOUT
+    # ─────────────────────────────────────────────
+    if any(k in text for k in [
+        "about us", "who we are", "our mission",
+        "our vision", "company overview"
+    ]):
+        return ContentTypeEnum.about
 
-    return best_type
+    if "about" in t or "company" in t:
+        return ContentTypeEnum.about
+
+    # ─────────────────────────────────────────────
+    # 🏗 7. PRODUCT / SERVICES
+    # ─────────────────────────────────────────────
+    if any(k in text for k in ["services", "solutions", "offerings"]):
+        # avoid confusion with about
+        if "about" not in text:
+            return ContentTypeEnum.product_detail
+
+    # ─────────────────────────────────────────────
+    # 📊 8. USE CASES
+    # ─────────────────────────────────────────────
+    if any(k in text for k in [
+        "use case", "example", "scenario", "case study"
+    ]):
+        return ContentTypeEnum.use_cases
+
+    # ─────────────────────────────────────────────
+    # 🛠 9. TROUBLESHOOTING
+    # ─────────────────────────────────────────────
+    if any(k in text for k in [
+        "error", "issue", "problem", "not working", "failed"
+    ]):
+        return ContentTypeEnum.troubleshooting
+
+    # ─────────────────────────────────────────────
+    # ⚫ 10. FALLBACK
+    # ─────────────────────────────────────────────
+    return ContentTypeEnum.general
+
 def _parse_and_chunk(source_path):
     import hashlib
 
@@ -416,6 +460,9 @@ def _parse_and_chunk(source_path):
     all_chunks = []
     seen_hashes = set()
 
+    found_pricing = False
+    found_contact = False
+
     for title, content in sections:
         title = (title or "general").strip()
         content = (content or "").strip()
@@ -423,10 +470,26 @@ def _parse_and_chunk(source_path):
         if not content:
             continue
 
+        # 🔥 CLASSIFICATION (WITH TITLE CONTEXT)
         content_type = classify_content(title, content)
 
-        # 🔥 CRITICAL FIX: DO NOT SPLIT CONTACT
+        # 🔥 HARD TITLE OVERRIDE (IMPORTANT)
+        t_lower = title.lower()
+        if "contact" in t_lower:
+            content_type = ContentTypeEnum.contact
+        elif "pricing" in t_lower or "fees" in t_lower:
+            content_type = ContentTypeEnum.pricing
+        elif "faq" in t_lower:
+            content_type = ContentTypeEnum.faq
+
+        # Track critical types
+        if content_type == ContentTypeEnum.pricing:
+            found_pricing = True
         if content_type == ContentTypeEnum.contact:
+            found_contact = True
+
+        # 🔥 DO NOT SPLIT CRITICAL CONTENT
+        if content_type in {ContentTypeEnum.contact, ContentTypeEnum.pricing}:
             chunks = [content]
         else:
             chunks = chunk_text(
@@ -444,20 +507,20 @@ def _parse_and_chunk(source_path):
             if not chunk:
                 continue
 
-            # 🔥 FILTER ONLY NON-CONTACT
-            if content_type != ContentTypeEnum.contact:
+            # 🔥 FILTER NON-CRITICAL ONLY
+            if content_type not in {ContentTypeEnum.contact, ContentTypeEnum.pricing}:
                 if len(chunk.split()) < 10:
-                    continue
-                if len(chunk) > 1500:
                     continue
                 if len(chunk) < 40:
                     continue
+                if len(chunk) > 1500:
+                    continue
 
-            # 🔥 CONTACT ALWAYS INCLUDED (NO FILTERS)
-            # no conditions here
-
-            # 🔥 STRONG DEDUP (include title for stability)
-            chunk_hash = hashlib.sha256((title + "::" + chunk).encode()).hexdigest()
+            # 🔥 STRONG DEDUP (TITLE + NORMALIZED CONTENT)
+            normalized = " ".join(chunk.split())
+            chunk_hash = hashlib.sha256(
+                f"{content_type.value}::{normalized}".encode()
+            ).hexdigest()
 
             if chunk_hash in seen_hashes:
                 continue
@@ -467,7 +530,25 @@ def _parse_and_chunk(source_path):
             all_chunks.append((chunk, content_type))
 
     # ─────────────────────────────────────
-    # 🔥 FALLBACK (SAFE)
+    # 🔥 CRITICAL CONTENT GUARANTEE
+    # ─────────────────────────────────────
+    if not found_pricing:
+        # promote best candidate containing pricing signal
+        for chunk, ctype in all_chunks:
+            if any(k in chunk.lower() for k in ["price", "cost", "fee", "rent", "%"]):
+                all_chunks.append((chunk, ContentTypeEnum.pricing))
+                found_pricing = True
+                break
+
+    if not found_contact:
+        for chunk, ctype in all_chunks:
+            if any(k in chunk.lower() for k in ["email", "phone", "contact", "+91"]):
+                all_chunks.append((chunk, ContentTypeEnum.contact))
+                found_contact = True
+                break
+
+    # ─────────────────────────────────────
+    # 🔥 FALLBACK (SAFE + IMPROVED)
     # ─────────────────────────────────────
     if not all_chunks:
         fallback_chunks = chunk_text(
@@ -481,7 +562,6 @@ def _parse_and_chunk(source_path):
 
             if len(chunk.split()) < 10:
                 continue
-
             if len(chunk) < 40:
                 continue
 
@@ -652,151 +732,6 @@ async def get_latest_job(
         )
         return None
 
-#
-# async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
-#     """
-#     ELITE+++ FINAL VERSION
-#
-#     ✔ Fully idempotent
-#     ✔ Version-aware (CRITICAL)
-#     ✔ Retry-safe with exponential backoff ready
-#     ✔ Skips stale / deleted chunks
-#     ✔ Avoids empty content processing
-#     ✔ Vector metadata complete (retrieval-safe)
-#     ✔ Deterministic ID (collision-safe)
-#     ✔ Timeout protected
-#     ✔ DB consistency guaranteed
-#     """
-#
-#     MAX_RETRIES = 3
-#
-#     async with AsyncSessionLocal() as db:
-#         chunk = await db.get(DocumentChunk, chunk_id)
-#
-#         # ── Safety ───────────────────────────────
-#         if not chunk:
-#             return
-#
-#         # 🔴 Skip soft-deleted
-#         if getattr(chunk, "deleted_at", None) is not None:
-#             return
-#
-#         # 🔴 Skip empty content (NEW FIX)
-#         if not chunk.content or not chunk.content.strip():
-#             return
-#
-#         # 🔴 Strong idempotency
-#         if chunk.embedding_status == "indexed" and chunk.embedding_id:
-#             return
-#
-#         retry_count = getattr(chunk, "retry_count", 0)
-#
-#         if retry_count >= MAX_RETRIES:
-#             logger.warning(
-#                 "embed_chunk_retry_exceeded",
-#                 extra={"chunk_id": chunk.id}
-#             )
-#             return
-#
-#         # 🔴 Version safety EARLY (NEW OPTIMIZATION)
-#         doc_version = getattr(chunk, "document_version", 1)
-#         idx_version = getattr(chunk, "index_version", doc_version)
-#
-#         if doc_version != idx_version:
-#             logger.info(
-#                 "embed_chunk_skipped_stale",
-#                 extra={
-#                     "chunk_id": chunk.id,
-#                     "doc_version": doc_version,
-#                     "index_version": idx_version,
-#                 }
-#             )
-#             return
-#
-#         try:
-#             # ── Embedding ────────────────────────
-#             vectors = await asyncio.wait_for(
-#                 embed_texts([chunk.content]),
-#                 timeout=30
-#             )
-#
-#             if not vectors or not isinstance(vectors, list):
-#                 raise ValueError("Invalid embedding response")
-#
-#             vector = vectors[0]
-#
-#             if not vector:
-#                 raise ValueError("Empty embedding vector")
-#
-#             # ── Deterministic ID ─────────────────
-#             hash_part = hashlib.md5(chunk.content.encode()).hexdigest()[:8]
-#             eid = f"{chunk.document_id}:{chunk.chunk_index}:{hash_part}"
-#
-#             chunk.embedding_id = eid
-#
-#             # ── Vector insert ───────────────────
-#             await asyncio.wait_for(
-#                 vector_store.add(
-#                     chunk.client_id,
-#                     [vector],
-#                     [eid],
-#                     [{
-#                         "embedding_id": eid,
-#                         "document_id": chunk.document_id,
-#                         "content_type": getattr(chunk.content_type, "value", "general"),
-#                         "document_version": doc_version,
-#                         "embedding_model": chunk.embedding_model,
-#                     }]
-#                 ),
-#                 timeout=60
-#             )
-#
-#             # ── Success ─────────────────────────
-#             chunk.embedding_status = "indexed"
-#             chunk.embedding_created_at = utcnow()
-#             chunk.processing_error = None
-#
-#             logger.info(
-#                 "embed_chunk_success",
-#                 extra={
-#                     "chunk_id": chunk.id,
-#                     "job_id": job_id,
-#                     "version": doc_version,
-#                 }
-#             )
-#
-#         except asyncio.TimeoutError:
-#             chunk.retry_count = retry_count + 1
-#             chunk.embedding_status = "failed"
-#             chunk.processing_error = "timeout"
-#
-#             logger.error(
-#                 "embed_chunk_timeout",
-#                 extra={
-#                     "chunk_id": chunk.id,
-#                     "job_id": job_id,
-#                     "retry_count": chunk.retry_count,
-#                 }
-#             )
-#
-#         except Exception as e:
-#             chunk.retry_count = retry_count + 1
-#             chunk.embedding_status = "failed"
-#             chunk.processing_error = str(e)
-#
-#             logger.error(
-#                 "embed_chunk_failed",
-#                 extra={
-#                     "chunk_id": chunk.id,
-#                     "job_id": job_id,
-#                     "retry_count": chunk.retry_count,
-#                     "error": str(e),
-#                 }
-#             )
-#
-#         # ── Persist ─────────────────────────────
-#         await db.commit()
-
 async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
     """
     ELITE+++ FINAL VERSION (Gemini Embeddings)
@@ -807,26 +742,30 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
     ✔ Skips stale / deleted chunks
     ✔ Avoids empty content processing
     ✔ Vector metadata complete
-    ✔ Deterministic ID
+    ✔ Deterministic ID (HASH-BASED)
+    ✔ Namespace-safe (multi-tenant)
     ✔ Timeout protected
     ✔ DB consistency guaranteed
+    ✔ Batch-safe retry handling
     """
 
+    import hashlib
 
     MAX_RETRIES = 3
+    EMBED_TIMEOUT = 30
+    VECTOR_TIMEOUT = 60
 
     async with AsyncSessionLocal() as db:
         chunk = await db.get(DocumentChunk, chunk_id)
 
-        # ── Safety ───────────────────────────────
+        # ── HARD SAFETY CHECKS ─────────────────────────────
+
         if not chunk:
             return
 
-        # 🔴 Skip soft-deleted
         if getattr(chunk, "deleted_at", None) is not None:
             return
 
-        # 🔴 Skip empty content
         if not chunk.content or not chunk.content.strip():
             return
 
@@ -835,7 +774,6 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
             return
 
         retry_count = getattr(chunk, "retry_count", 0)
-
         if retry_count >= MAX_RETRIES:
             logger.warning(
                 "embed_chunk_retry_exceeded",
@@ -843,7 +781,7 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
             )
             return
 
-        # 🔴 Version safety
+        # 🔴 Version safety (CRITICAL)
         doc_version = getattr(chunk, "document_version", 1)
         idx_version = getattr(chunk, "index_version", doc_version)
 
@@ -859,42 +797,62 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
             return
 
         try:
+            # ─────────────────────────────────────
+            # 🔥 NORMALIZE CONTENT (IMPORTANT)
+            # ─────────────────────────────────────
+            normalized = " ".join(chunk.content.strip().split())
 
+            # ─────────────────────────────────────
+            # 🔥 EMBEDDING (SAFE)
+            # ─────────────────────────────────────
             vectors = await asyncio.wait_for(
-                asyncio.to_thread(embed_texts, [chunk.content]),
-                timeout=30
+                asyncio.to_thread(embed_texts, [normalized]),
+                timeout=EMBED_TIMEOUT
             )
+
+            if not vectors or not vectors[0]:
+                raise ValueError("Empty embedding vector")
 
             vector = vectors[0]
 
-            if not vector:
-                raise ValueError("Empty embedding vector")
-
-            # ── Deterministic ID ─────────────────
-            # hash_part = hashlib.md5(chunk.content.encode()).hexdigest()[:8]
-            # eid = f"{chunk.document_id}:{chunk.chunk_index}:{hash_part}"
-            eid = f"{chunk.document_id}:{chunk.chunk_index}:{chunk.document_version}"
+            # ─────────────────────────────────────
+            # 🔥 STABLE DETERMINISTIC ID (CRITICAL)
+            # ─────────────────────────────────────
+            hash_part = hashlib.sha256(normalized.encode()).hexdigest()[:12]
+            eid = f"{chunk.document_id}:{hash_part}:{doc_version}"
 
             chunk.embedding_id = eid
 
-            # ── Vector insert ───────────────────
+            # ─────────────────────────────────────
+            # 🔥 MULTI-TENANT NAMESPACE (CRITICAL)
+            # ─────────────────────────────────────
+            namespace = f"client_{chunk.client_id}"
+
+            # ─────────────────────────────────────
+            # 🔥 VECTOR INSERT
+            # ─────────────────────────────────────
             await asyncio.wait_for(
                 vector_store.add(
-                    chunk.client_id,
+                    namespace,
                     [vector],
                     [eid],
                     [{
                         "embedding_id": eid,
                         "document_id": chunk.document_id,
+                        "client_id": chunk.client_id,
                         "content_type": getattr(chunk.content_type, "value", "general"),
                         "document_version": doc_version,
-                        "embedding_model": "gemini-embedding-001",  # ✅ UPDATED
+                        "chunk_index": chunk.chunk_index,
+                        "embedding_model": "gemini-embedding-001",
+                        "is_critical": getattr(chunk.content_type, "value", "") in {"pricing", "contact"},
                     }]
                 ),
-                timeout=60
+                timeout=VECTOR_TIMEOUT
             )
 
-            # ── Success ─────────────────────────
+            # ─────────────────────────────────────
+            # ✅ SUCCESS STATE
+            # ─────────────────────────────────────
             chunk.embedding_status = "indexed"
             chunk.embedding_created_at = utcnow()
             chunk.processing_error = None
@@ -937,29 +895,38 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
                 }
             )
 
-        # ── Persist ─────────────────────────────
+        # ─────────────────────────────────────
+        # 💾 PERSIST
+        # ─────────────────────────────────────
         await db.commit()
-
 async def recover_failed_chunks(redis) -> int:
     """
-    ELITE+++ recovery worker
+    ELITE+++ FINAL (FULLY HARDENED)
 
-    ✔ Retries ONLY valid failed chunks (version-safe)
-    ✔ Skips stale / deleted chunks
-    ✔ Prevents duplicate queue storms (anti-requeue marker)
-    ✔ Respects retry limits
+    ✔ No N+1 queries
+    ✔ No retry storm
+    ✔ Non-blocking (no heavy sleeps)
+    ✔ Redis failure resilient
+    ✔ Version-safe
+    ✔ Multi-tenant safe
     ✔ Queue-safe throttling
-    ✔ Deterministic ordering
-    ✔ Observable + production logging
+    ✔ Observability enhanced
+    ✔ Processing state cleaned before retry
     """
+
+    import asyncio
+    from collections import defaultdict
 
     REQUEUE_LIMIT = 100
     THROTTLE_DELAY = 0.01
     MAX_RETRIES = 3
-    REQUEUE_TTL = 60  # seconds (anti-duplicate window)
+    REQUEUE_TTL = 60
 
     async with AsyncSessionLocal() as db:
-        # ── Fetch ONLY valid failed chunks ─────────
+
+        # ─────────────────────────────────────
+        # 🔍 Fetch failed chunks (better ordering)
+        # ─────────────────────────────────────
         result = await db.execute(
             select(DocumentChunk)
             .where(
@@ -967,57 +934,114 @@ async def recover_failed_chunks(redis) -> int:
                 DocumentChunk.retry_count < MAX_RETRIES,
                 DocumentChunk.deleted_at.is_(None),
             )
-            .order_by(DocumentChunk.id.asc())
+            .order_by(
+                DocumentChunk.retry_count.asc(),
+                DocumentChunk.id.asc()
+            )
             .limit(REQUEUE_LIMIT)
         )
 
         chunks = result.scalars().all()
 
         if not chunks:
-            logger.info(
-                "recover_failed_chunks_empty",
-                extra={"limit": REQUEUE_LIMIT}
-            )
+            logger.info("recover_failed_chunks_empty", extra={"limit": REQUEUE_LIMIT})
             return 0
 
+        # ─────────────────────────────────────
+        # 🔥 BULK FETCH DOCUMENT VERSIONS
+        # ─────────────────────────────────────
+        doc_ids = {c.document_id for c in chunks}
+
+        doc_versions = {
+            row.id: row.version
+            for row in (
+                await db.execute(
+                    select(Document.id, Document.version)
+                    .where(Document.id.in_(doc_ids))
+                )
+            ).all()
+        }
+
         requeued = 0
+        attempted = len(chunks)
+        skipped = 0
+        error_counts = defaultdict(int)
 
         for chunk in chunks:
             try:
-                # 🔴 Skip already fixed chunks
-                if chunk.embedding_status == "indexed":
+                # ─────────────────────────────────
+                # 🔴 HARD SAFETY CHECKS
+                # ─────────────────────────────────
+                if not chunk:
+                    skipped += 1
                     continue
 
-                # 🔴 Version safety (skip stale versions)
+                if getattr(chunk, "deleted_at", None) is not None:
+                    skipped += 1
+                    continue
+
+                if not chunk.content or not chunk.content.strip():
+                    skipped += 1
+                    continue
+
+                if chunk.embedding_status == "indexed" and chunk.embedding_id:
+                    skipped += 1
+                    continue
+
+                # ─────────────────────────────────
+                # 🔴 VERSION SAFETY
+                # ─────────────────────────────────
                 doc_v = getattr(chunk, "document_version", None)
                 idx_v = getattr(chunk, "index_version", doc_v)
+
                 if doc_v is not None and idx_v is not None and doc_v != idx_v:
+                    skipped += 1
                     continue
 
-                # 🔴 Anti-duplicate requeue (Redis key)
+                latest_v = doc_versions.get(chunk.document_id)
+                if latest_v is not None and doc_v != latest_v:
+                    skipped += 1
+                    continue
+
+                # ─────────────────────────────────
+                # 🔴 REDIS ANTI-DUPLICATE
+                # ─────────────────────────────────
                 key = f"requeue:chunk:{chunk.id}"
-                already = False
-                try:
-                    already = await redis.get(key)
-                except Exception:
-                    # Redis read failed → continue (best effort)
-                    pass
 
-                if already:
+                try:
+                    set_ok = await redis.set(key, "1", ex=REQUEUE_TTL, nx=True)
+                except Exception:
+                    logger.warning(
+                        "redis_set_failed",
+                        extra={"chunk_id": chunk.id}
+                    )
+                    set_ok = True  # 🔥 fallback: allow enqueue
+
+                if not set_ok:
+                    skipped += 1
                     continue
 
-                # mark as requeued (best-effort)
-                try:
-                    await redis.set(key, "1", ex=REQUEUE_TTL)
-                except Exception:
-                    pass
+                # ─────────────────────────────────
+                # 🔴 CLEAN STATE BEFORE RETRY
+                # ─────────────────────────────────
+                chunk.processing_error = None
 
-                # ── Enqueue ───────────────────────
+                # ─────────────────────────────────
+                # 🔴 LIGHT NON-BLOCKING DELAY
+                # ─────────────────────────────────
+                await asyncio.sleep(0.001)
+
+                # ─────────────────────────────────
+                # 🔴 ENQUEUE JOB
+                # ─────────────────────────────────
+                namespace = f"client_{chunk.client_id}"
+
                 await asyncio.wait_for(
                     redis.enqueue_job(
                         "embed_chunk",
                         str(chunk.document_id),
-                        chunk.id
+                        chunk.id,
+                        namespace=namespace,
                     ),
                     timeout=5
                 )
@@ -1025,6 +1049,7 @@ async def recover_failed_chunks(redis) -> int:
                 requeued += 1
 
             except asyncio.TimeoutError:
+                error_counts["timeout"] += 1
                 logger.error(
                     "recover_enqueue_timeout",
                     extra={
@@ -1035,6 +1060,7 @@ async def recover_failed_chunks(redis) -> int:
                 )
 
             except Exception as e:
+                error_counts[str(e)] += 1
                 logger.error(
                     "recover_enqueue_failed",
                     extra={
@@ -1045,20 +1071,26 @@ async def recover_failed_chunks(redis) -> int:
                     }
                 )
 
-            # ── Throttle (backpressure safe) ────────
+            # ─────────────────────────────────
+            # 🔵 GLOBAL THROTTLE
+            # ─────────────────────────────────
             await asyncio.sleep(THROTTLE_DELAY)
 
+        # ─────────────────────────────────────
+        # 🔥 FINAL LOGGING
+        # ─────────────────────────────────────
         logger.info(
             "recover_failed_chunks_done",
             extra={
                 "requeued": requeued,
-                "attempted": len(chunks),
+                "attempted": attempted,
+                "skipped": skipped,
+                "errors": dict(error_counts),
                 "limit": REQUEUE_LIMIT,
             }
         )
 
         return requeued
-
 
 
 async def run_ingestion_job(
@@ -1067,13 +1099,17 @@ async def run_ingestion_job(
     reranker=None,
 ) -> IngestionJob:
 
-
+    import hashlib
+    from collections import Counter
 
     start_time = time.time()
     job = None
     document = None
 
     try:
+        # ─────────────────────────────────────
+        # 🔒 LOCK JOB
+        # ─────────────────────────────────────
         result = await db.execute(
             select(IngestionJob)
             .where(IngestionJob.id == job_id)
@@ -1087,6 +1123,9 @@ async def run_ingestion_job(
         if job.status in [IngestionStatus.done, IngestionStatus.cancelled]:
             return job
 
+        # ─────────────────────────────────────
+        # 📄 FETCH DOCUMENT
+        # ─────────────────────────────────────
         document = (
             await db.execute(
                 select(Document).where(
@@ -1108,6 +1147,9 @@ async def run_ingestion_job(
         document.status = DocumentStatus.processing
         await db.flush()
 
+        # ─────────────────────────────────────
+        # 🔥 PARSE + CHUNK
+        # ─────────────────────────────────────
         loop = asyncio.get_running_loop()
 
         source_path = document_store.safe_path(
@@ -1123,35 +1165,25 @@ async def run_ingestion_job(
         if not chunk_texts:
             raise ValueError("No content extracted")
 
-        job.total_chunks = len(chunk_texts)
-
-        # 🔥 SOFT DELETE OLD CHUNKS
-        await db.execute(
-            update(DocumentChunk)
-            .where(
-                DocumentChunk.document_id == job.document_id,
-                DocumentChunk.client_id == job.client_id,
-            )
-            .values(deleted_at=utcnow())
-        )
-
-        await db.flush()
-
+        # ─────────────────────────────────────
+        # 🔥 CHUNK BUILD + DEDUP
+        # ─────────────────────────────────────
         chunk_rows = []
         seen_hashes = set()
 
         for idx, (content, ctype) in enumerate(chunk_texts):
-            content = content.strip()
-            if not content:
+            # 🔥 EXACT SAME NORMALIZATION AS CHUNKING
+            normalized = " ".join(content.split())
+            if not normalized:
                 continue
 
+            # 🔥 FINAL HASH (FULLY CONSISTENT)
             chunk_hash = hashlib.sha256(
-                (content + "::" + ctype.value).encode()
+                f"{ctype.value}::{normalized}".encode()
             ).hexdigest()
 
             if chunk_hash in seen_hashes:
                 continue
-
             seen_hashes.add(chunk_hash)
 
             chunk = DocumentChunk(
@@ -1159,10 +1191,10 @@ async def run_ingestion_job(
                 client_id=job.client_id,
                 chunk_index=len(chunk_rows),
                 chunk_hash=chunk_hash,
-                content=content,
-                token_count=count_tokens(content),
+                content=normalized,
+                token_count=count_tokens(normalized),
                 content_type=ctype,
-                embedding_model="gemini-embedding-001",  # ✅ UPDATED
+                embedding_model="gemini-embedding-001",
                 embedding_status="pending",
                 retry_count=0,
                 index_version=document.version,
@@ -1172,68 +1204,146 @@ async def run_ingestion_job(
             db.add(chunk)
             chunk_rows.append(chunk)
 
+        if not chunk_rows:
+            raise ValueError("No valid chunks after filtering")
+
+        job.total_chunks = len(chunk_rows)
         job.processed_chunks = 0
+
+        # ─────────────────────────────────────
+        # 🔥 OBSERVABILITY
+        # ─────────────────────────────────────
+        dist = Counter([c.value for _, c in chunk_texts])
+        logger.info("ingestion_distribution", extra={"distribution": dict(dist)})
+
         await db.commit()
 
+        # ─────────────────────────────────────
+        # 🔥 EMBEDDING PHASE
+        # ─────────────────────────────────────
         job.status = IngestionStatus.embedding
         await db.flush()
 
-        # 🔥 CLEAN VECTOR STORE
-        await vector_store.delete_by_filter(
-            job.client_id,
-            {"document_id": job.document_id}
-        )
+        namespace = f"client_{job.client_id}"
 
-        # ─────────────────────────────────────
-        # 🔥 GEMINI EMBEDDING LOOP (UPDATED)
-        # ─────────────────────────────────────
         for batch_start in range(0, len(chunk_rows), _EMBED_BATCH_SIZE):
+
             batch_rows = chunk_rows[batch_start: batch_start + _EMBED_BATCH_SIZE]
             texts = [c.content for c in batch_rows]
 
-            # ✅ Generate embeddings (non-blocking)
-            vectors = await asyncio.to_thread(embed_texts, texts)
-            if not vectors or not isinstance(vectors, list):
-                raise ValueError("Invalid embedding response")
+            try:
+                vectors = await asyncio.wait_for(
+                    asyncio.to_thread(embed_texts, texts),
+                    timeout=30
+                )
 
-            if len(vectors) != len(batch_rows):
-                raise ValueError("Embedding count mismatch")
+                if not vectors or len(vectors) != len(batch_rows):
+                    raise ValueError("Embedding mismatch")
+
+            except Exception as e:
+                for row in batch_rows:
+                    row.embedding_status = "failed"
+                    row.retry_count += 1
+                    row.processing_error = str(e)  # 🔥 NEW FIX
+                continue
 
             batch_ids = []
+            metadata = []
 
             for row in batch_rows:
-                eid = f"{job.document_id}:{row.chunk_index}:{row.document_version}"
+                eid = f"{job.document_id}:{row.chunk_hash[:12]}:{row.document_version}"
                 row.embedding_id = eid
                 batch_ids.append(eid)
 
-            # ✅ Insert into vector store (with timeout safety)
-            await asyncio.wait_for(
-                vector_store.add(
-                    job.client_id,
-                    vectors,
-                    batch_ids,
-                    [
-                        {
-                            "embedding_id": row.embedding_id,
-                            "document_id": job.document_id,
-                            "content_type": row.content_type.value,
-                            "document_version": document.version,
-                            "embedding_model": "gemini-embedding-001",
-                        }
-                        for row in batch_rows
-                    ]
-                ),
-                timeout=60
-            )
+                metadata.append({
+                    "embedding_id": eid,
+                    "document_id": job.document_id,
+                    "client_id": job.client_id,
+                    "content_type": row.content_type.value,
+                    "document_version": document.version,
+                    "is_critical": row.content_type in {
+                        ContentTypeEnum.pricing,
+                        ContentTypeEnum.contact
+                    }
+                })
+
+            # 🔥 RETRY VECTOR INSERT
+            for attempt in range(3):
+                try:
+                    await asyncio.wait_for(
+                        vector_store.add(
+                            namespace,
+                            vectors,
+                            batch_ids,
+                            metadata
+                        ),
+                        timeout=60
+                    )
+                    break
+                except Exception:
+                    if attempt == 2:
+                        raise
+                    await asyncio.sleep(1)
 
             for row in batch_rows:
                 row.embedding_status = "indexed"
                 row.embedding_created_at = utcnow()
 
-            job.processed_chunks += len(batch_ids)
+            job.processed_chunks += len(batch_rows)
+
+            await asyncio.sleep(0.01)
+
+        # 🔥 FAILURE GUARD
+        if job.processed_chunks == 0:
+            raise ValueError("All embedding batches failed")
+
+        # 🔥 TRACK FAILED CHUNKS
+        failed_chunks = sum(
+            1 for c in chunk_rows if c.embedding_status == "failed"
+        )
+
+        logger.info(
+            "embedding_summary",
+            extra={
+                "success": job.processed_chunks,
+                "failed": failed_chunks
+            }
+        )
+
+        # ─────────────────────────────────────
+        # 🔥 INDEXING PHASE
+        # ─────────────────────────────────────
+        job.status = IngestionStatus.indexing
+        await db.flush()
+
+        # ─────────────────────────────────────
+        # 🔥 SAFE DELETE OLD DATA
+        # ─────────────────────────────────────
+        await db.execute(
+            update(DocumentChunk)
+            .where(
+                DocumentChunk.document_id == job.document_id,
+                DocumentChunk.document_version < document.version
+            )
+            .values(deleted_at=utcnow())
+        )
+
+        try:
+            await vector_store.delete_by_filter(
+                namespace,
+                {
+                    "document_id": job.document_id,
+                    "document_version <": document.version
+                }
+            )
+        except Exception:
+            logger.error("vector_delete_failed", extra={"job_id": job_id})
 
         await db.commit()
 
+        # ─────────────────────────────────────
+        # 🔥 FINALIZE
+        # ─────────────────────────────────────
         job.status = IngestionStatus.done
         job.finished_at = utcnow()
 
@@ -1242,6 +1352,16 @@ async def run_ingestion_job(
         document.processed_at = utcnow()
 
         await db.commit()
+
+        logger.info(
+            "ingestion_complete",
+            extra={
+                "job_id": job_id,
+                "chunks": job.processed_chunks,
+                "failed": failed_chunks,
+                "time": round(time.time() - start_time, 2),
+            }
+        )
 
         return job
 
@@ -1255,203 +1375,3 @@ async def run_ingestion_job(
 
         await db.commit()
         return job
-
-#
-# async def run_ingestion_job(
-#     job_id: str,
-#     db: AsyncSession,
-#     reranker=None,
-# ) -> IngestionJob:
-#
-#     import hashlib
-#     import time
-#
-#     start_time = time.time()
-#     job = None
-#     document = None
-#
-#     try:
-#         result = await db.execute(
-#             select(IngestionJob)
-#             .where(IngestionJob.id == job_id)
-#             .with_for_update(skip_locked=True)
-#         )
-#         job = result.scalar_one_or_none()
-#
-#         if not job:
-#             return None
-#
-#         if job.status in [IngestionStatus.done, IngestionStatus.cancelled]:
-#             return job
-#
-#         document = (
-#             await db.execute(
-#                 select(Document).where(
-#                     Document.id == job.document_id,
-#                     Document.client_id == job.client_id,
-#                 )
-#             )
-#         ).scalar_one_or_none()
-#
-#         if not document:
-#             raise ValueError("Document not found")
-#
-#         job.attempt += 1
-#         job.started_at = job.started_at or utcnow()
-#         job.worker_id = _WORKER_ID
-#         job.last_error = None
-#
-#         job.status = IngestionStatus.chunking
-#         document.status = DocumentStatus.processing
-#         await db.flush()
-#
-#         loop = asyncio.get_running_loop()
-#
-#         source_path = document_store.safe_path(
-#             job.client_id,
-#             document.filename
-#         )
-#
-#         chunk_texts = await asyncio.wait_for(
-#             loop.run_in_executor(None, partial(_parse_and_chunk, source_path)),
-#             timeout=60
-#         )
-#
-#         if not chunk_texts:
-#             raise ValueError("No content extracted")
-#
-#         job.total_chunks = len(chunk_texts)
-#
-#         # 🔥 SOFT DELETE OLD CHUNKS (CORRECT)
-#         await db.execute(
-#             update(DocumentChunk)
-#             .where(
-#                 DocumentChunk.document_id == job.document_id,
-#                 DocumentChunk.client_id == job.client_id,
-#             )
-#             .values(deleted_at=utcnow())
-#         )
-#
-#         await db.flush()
-#
-#         chunk_rows = []
-#         seen_hashes = set()
-#
-#         # ─────────────────────────────────────
-#         # 🔥 INSERT CHUNKS (FIXED — NO DB DEDUP)
-#         # ─────────────────────────────────────
-#         for idx, (content, ctype) in enumerate(chunk_texts):
-#             content = content.strip()
-#             if not content:
-#                 continue
-#
-#             # 🔥 HASH WITH TYPE TO PREVENT COLLISION
-#             chunk_hash = hashlib.sha256(
-#                 (content + "::" + ctype.value).encode()
-#             ).hexdigest()
-#
-#             # 🔥 ONLY IN-MEMORY DEDUP
-#             if chunk_hash in seen_hashes:
-#                 continue
-#
-#             seen_hashes.add(chunk_hash)
-#
-#             chunk = DocumentChunk(
-#                 document_id=job.document_id,
-#                 client_id=job.client_id,
-#                 chunk_index=len(chunk_rows),
-#                 chunk_hash=chunk_hash,
-#                 content=content,
-#                 token_count=count_tokens(content),
-#                 content_type=ctype,
-#                 embedding_model=_EMBEDDING_MODEL,
-#                 embedding_status="pending",
-#                 retry_count=0,
-#                 index_version=document.version,
-#                 document_version=document.version,
-#             )
-#
-#             db.add(chunk)
-#             chunk_rows.append(chunk)
-#
-#         job.processed_chunks = 0
-#         await db.commit()
-#
-#         job.status = IngestionStatus.embedding
-#         await db.flush()
-#
-#         # 🔥 CLEAN VECTOR STORE (CRITICAL)
-#         await vector_store.delete_by_filter(
-#             job.client_id,
-#             {"document_id": job.document_id}
-#         )
-#
-#         # ─────────────────────────────────────
-#         # 🔥 EMBEDDING LOOP (SAFE)
-#         # ─────────────────────────────────────
-#         for batch_start in range(0, len(chunk_rows), _EMBED_BATCH_SIZE):
-#             batch_rows = chunk_rows[batch_start: batch_start + _EMBED_BATCH_SIZE]
-#             texts = [c.content for c in batch_rows]
-#
-#             vectors = await loop.run_in_executor(
-#                 None,
-#                 partial(embed_texts, texts)
-#             )
-#
-#             if not vectors:
-#                 continue
-#
-#             vectors = [list(map(float, v)) for v in vectors]
-#
-#             batch_ids = []
-#
-#             for row in batch_rows:
-#                 # 🔥 STRONG UNIQUE ID (FIXED)
-#                 eid = f"{job.document_id}:{row.chunk_index}:{row.document_version}"
-#                 row.embedding_id = eid
-#                 batch_ids.append(eid)
-#
-#             await vector_store.add(
-#                 job.client_id,
-#                 vectors,
-#                 batch_ids,
-#                 [
-#                     {
-#                         "embedding_id": row.embedding_id,
-#                         "document_id": job.document_id,
-#                         "content_type": row.content_type.value,
-#                         "document_version": document.version,
-#                     }
-#                     for row in batch_rows
-#                 ]
-#             )
-#
-#             for row in batch_rows:
-#                 row.embedding_status = "indexed"
-#                 row.embedding_created_at = utcnow()
-#
-#             job.processed_chunks += len(batch_ids)
-#
-#         await db.commit()
-#
-#         job.status = IngestionStatus.done
-#         job.finished_at = utcnow()
-#
-#         document.status = DocumentStatus.ready
-#         document.chunk_count = job.processed_chunks
-#         document.processed_at = utcnow()
-#
-#         await db.commit()
-#
-#         return job
-#
-#     except Exception as exc:
-#         if job:
-#             job.status = IngestionStatus.failed
-#             job.last_error = str(exc)
-#
-#         if document:
-#             document.status = DocumentStatus.failed
-#
-#         await db.commit()
-#         return job

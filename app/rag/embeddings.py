@@ -1,207 +1,128 @@
-# from __future__ import annotations
-#
-# """
-# rag/embeddings.py — Sentence Embedding Utility
-#
-# Loads a SentenceTransformer model once and provides a synchronous
-# embed_texts() function for use in thread pool executors.
-#
-# Model: all-MiniLM-L6-v2
-#   - 384-dimension vectors
-#   - Cosine similarity compatible (normalize_embeddings=True)
-#   - ~80MB, loads in ~1-2s on first call
-#
-# Usage (always in executor — model.encode() is CPU-bound):
-#     loop = asyncio.get_running_loop()
-#     vectors = await loop.run_in_executor(None, partial(embed_texts, chunks))
-# """
-#
-# import logging
-# import os
-# from functools import lru_cache
-#
-# import numpy as np
-# from sentence_transformers import SentenceTransformer
-#
-# logger = logging.getLogger(__name__)
-#
-# # ── Constants ──────────────────────────────────────────────────────────────────
-#
-# # Override via env var for easy model swaps without code changes
-# _MODEL_NAME = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
-#
-# # Embedding dimension — used by callers for validation
-# EMBEDDING_DIM = 384
-#
-#
-# # ── Model singleton ────────────────────────────────────────────────────────────
-#
-# @lru_cache(maxsize=1)
-# def get_model() -> SentenceTransformer:
-#     """
-#     Load and cache the embedding model.
-#
-#     lru_cache(maxsize=1) ensures exactly one model instance per process.
-#     Called lazily on first embed_texts() call — not at import time.
-#
-#     Note: SentenceTransformer.__init__ is not thread-safe on first load.
-#     In production, warm up the model at startup:
-#         from app.rag.embeddings import get_model
-#         get_model()  # called once in lifespan before workers start
-#     """
-#     logger.info("Loading embedding model: %s", _MODEL_NAME)
-#     model = SentenceTransformer(_MODEL_NAME)
-#     logger.info(
-#         "Embedding model loaded: model=%s dim=%d",
-#         _MODEL_NAME, model.get_sentence_embedding_dimension(),
-#     )
-#     return model
-#
-#
-# # ── Public API ─────────────────────────────────────────────────────────────────
-#
-# def embed_texts(texts: list[str]) -> list[list[float]]:
-#     """
-#     Embed a list of text strings into normalised float32 vectors.
-#
-#     Synchronous — always call via run_in_executor:
-#         vectors = await loop.run_in_executor(None, partial(embed_texts, chunks))
-#
-#     Args:
-#         texts: List of non-empty strings to embed.
-#                Empty list returns [] immediately.
-#
-#     Returns:
-#         List of vectors — one per input string.
-#         Each vector is a list[float] of length EMBEDDING_DIM (384).
-#         Vectors are L2-normalised (unit length) for cosine similarity.
-#
-#     Raises:
-#         ValueError: If any input string is empty (caller should filter upstream)
-#         RuntimeError: If model inference fails
-#     """
-#     if not texts:
-#         return []
-#
-#     # Warn on empty strings — they produce meaningless zero-like vectors
-#     empty = [i for i, t in enumerate(texts) if not t or not t.strip()]
-#     if empty:
-#         logger.warning(
-#             "embed_texts: %d empty string(s) at indices %s — "
-#             "results will be unreliable",
-#             len(empty), empty[:10],
-#         )
-#
-#     model = get_model()
-#
-#     # encode() returns np.ndarray shape (N, dim)
-#     # normalize_embeddings=True → L2-normalised, cosine sim = dot product
-#     vectors: np.ndarray = model.encode(
-#         texts,
-#         normalize_embeddings=True,
-#         show_progress_bar=False,
-#         convert_to_numpy=True,
-#     )
-#     vectors = vectors.astype(np.float32)
-#
-#     # Validate output shape
-#     if vectors.ndim != 2 or vectors.shape[0] != len(texts):
-#         raise RuntimeError(
-#             f"embed_texts: unexpected output shape {vectors.shape} "
-#             f"for {len(texts)} inputs"
-#         )
-#
-#     logger.debug("embed_texts: embedded %d texts, shape=%s", len(texts), vectors.shape)
-#
-#     # Return as list[list[float]] — JSON-serialisable, FAISS/pgvector compatible
-#     # Avoids callers depending on numpy types
-#     return vectors.tolist()
-
 from __future__ import annotations
 
-"""
-rag/embeddings.py — Gemini Embedding Utility (FINAL)
-
-- Uses centralized config (get_settings)
-- Safe for workers + API
-- No direct os.getenv usage
-"""
-
 import logging
+import time
 from functools import lru_cache
+from typing import List
+from threading import Semaphore
+import concurrent.futures
 
 from google import genai
-
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-# ── Constants ─────────────────────────────────────────────
-
 _MODEL_NAME = "models/gemini-embedding-001"
 EMBEDDING_DIM = 3072
 
+_MAX_RETRIES = 3
+_BASE_DELAY = 1
+_MAX_TEXT_LENGTH = 8000
+_BATCH_SIZE = 16
 
-# ── Client Singleton ──────────────────────────────────────
+# 🔥 GLOBAL RATE LIMIT
+_semaphore = Semaphore(5)
+
 
 @lru_cache(maxsize=1)
 def get_client() -> genai.Client:
-    """
-    Create and cache Gemini client.
-    """
-
     settings = get_settings()
     api_key = settings.gemini_api_key
 
     if not api_key:
-        raise ValueError("GEMINI_API_KEY not configured in settings")
+        raise ValueError("GEMINI_API_KEY not configured")
 
     logger.info("Initializing Gemini embedding client")
-
     return genai.Client(api_key=api_key)
 
 
-# ── Public API ────────────────────────────────────────────
+def _clean_texts(texts: List[str]) -> List[str]:
+    cleaned = []
+
+    for t in texts:
+        if not t:
+            continue
+
+        t = " ".join(t.strip().split())
+
+        if not t:
+            continue
+
+        if len(t) > _MAX_TEXT_LENGTH:
+            t = t[:_MAX_TEXT_LENGTH]
+
+        cleaned.append(t)
+
+    return cleaned
+
+
+def _embed_batch(client, texts):
+    with _semaphore:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(
+                client.models.embed_content,
+                model=_MODEL_NAME,
+                contents=texts
+            )
+            return future.result(timeout=30)
+
 
 def embed_texts(texts: list[str]) -> list[list[float]]:
-    """
-    Embed texts using Gemini API.
-    """
-
     if not texts:
         return []
 
-    # Clean input
-    texts = [t.strip() for t in texts if t and t.strip()]
+    texts = _clean_texts(texts)
 
     if not texts:
         return []
 
     client = get_client()
 
-    try:
-        response = client.models.embed_content(
-            model=_MODEL_NAME,
-            contents=texts
-        )
+    all_embeddings = []
+    last_error = None
 
-        embeddings = [emb.values for emb in response.embeddings]
+    # 🔥 batch splitting
+    for i in range(0, len(texts), _BATCH_SIZE):
+        batch = texts[i:i + _BATCH_SIZE]
 
-        if not embeddings:
-            logger.warning("No embeddings returned from Gemini")
+        for attempt in range(_MAX_RETRIES):
+            try:
+                start = time.time()
 
-        logger.debug(
-            "embed_texts: embedded %d texts (dim=%d)",
-            len(embeddings),
-            len(embeddings[0]) if embeddings else 0
-        )
+                response = _embed_batch(client, batch)
 
-        return embeddings
+                embeddings = [emb.values for emb in response.embeddings]
 
-    except Exception as e:
-        logger.exception("Gemini embedding failed")
+                if not embeddings:
+                    raise ValueError("Empty embeddings returned")
 
-        # Optional: graceful fallback (future)
-        # return fallback_embeddings(texts)
+                all_embeddings.extend(embeddings)
 
-        raise RuntimeError("Embedding failed") from e
+                logger.debug(
+                    "embed_batch_success",
+                    extra={
+                        "batch_size": len(batch),
+                        "time": round(time.time() - start, 2),
+                    }
+                )
+
+                break
+
+            except Exception as e:
+                last_error = e
+
+                logger.warning(
+                    "embed_batch_retry",
+                    extra={
+                        "attempt": attempt + 1,
+                        "error": str(e),
+                    }
+                )
+
+                delay = min(_BASE_DELAY * (2 ** attempt), 8)
+                time.sleep(delay)
+
+        else:
+            raise RuntimeError("Batch embedding failed") from last_error
+
+    return all_embeddings

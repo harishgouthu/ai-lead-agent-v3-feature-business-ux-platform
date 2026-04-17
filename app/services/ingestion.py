@@ -899,6 +899,8 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
         # 💾 PERSIST
         # ─────────────────────────────────────
         await db.commit()
+
+
 async def recover_failed_chunks(redis) -> int:
     """
     ELITE+++ FINAL (FULLY HARDENED)
@@ -1171,13 +1173,11 @@ async def run_ingestion_job(
         chunk_rows = []
         seen_hashes = set()
 
-        for idx, (content, ctype) in enumerate(chunk_texts):
-            # 🔥 EXACT SAME NORMALIZATION AS CHUNKING
+        for content, ctype in chunk_texts:
             normalized = " ".join(content.split())
             if not normalized:
                 continue
 
-            # 🔥 FINAL HASH (FULLY CONSISTENT)
             chunk_hash = hashlib.sha256(
                 f"{ctype.value}::{normalized}".encode()
             ).hexdigest()
@@ -1210,9 +1210,6 @@ async def run_ingestion_job(
         job.total_chunks = len(chunk_rows)
         job.processed_chunks = 0
 
-        # ─────────────────────────────────────
-        # 🔥 OBSERVABILITY
-        # ─────────────────────────────────────
         dist = Counter([c.value for _, c in chunk_texts])
         logger.info("ingestion_distribution", extra={"distribution": dict(dist)})
 
@@ -1231,6 +1228,7 @@ async def run_ingestion_job(
             batch_rows = chunk_rows[batch_start: batch_start + _EMBED_BATCH_SIZE]
             texts = [c.content for c in batch_rows]
 
+            # ── EMBEDDING ─────────────────────
             try:
                 vectors = await asyncio.wait_for(
                     asyncio.to_thread(embed_texts, texts),
@@ -1244,14 +1242,17 @@ async def run_ingestion_job(
                 for row in batch_rows:
                     row.embedding_status = "failed"
                     row.retry_count += 1
-                    row.processing_error = str(e)  # 🔥 NEW FIX
+                    row.processing_error = str(e)
+
+                await db.flush()
                 continue
 
+            # ── BUILD IDS ─────────────────────
             batch_ids = []
             metadata = []
 
             for row in batch_rows:
-                eid = f"{job.document_id}:{row.chunk_hash[:12]}:{row.document_version}"
+                eid = f"{job.document_id}:{row.chunk_hash}:{row.document_version}"
                 row.embedding_id = eid
                 batch_ids.append(eid)
 
@@ -1267,47 +1268,53 @@ async def run_ingestion_job(
                     }
                 })
 
-            # 🔥 RETRY VECTOR INSERT
+            # ── VECTOR INSERT (SAFE RETRY) ─────
+            success = False
             for attempt in range(3):
                 try:
                     await asyncio.wait_for(
-                        vector_store.add(
-                            namespace,
-                            vectors,
-                            batch_ids,
-                            metadata
-                        ),
+                        vector_store.add(namespace, vectors, batch_ids, metadata),
                         timeout=60
                     )
+                    success = True
                     break
-                except Exception:
+                except Exception as e:
                     if attempt == 2:
-                        raise
-                    await asyncio.sleep(1)
+                        for row in batch_rows:
+                            row.embedding_status = "failed"
+                            row.retry_count += 1
+                            row.processing_error = str(e)
 
+                        await db.flush()
+                    else:
+                        await asyncio.sleep(1)
+
+            if not success:
+                continue
+
+            # ── SUCCESS MARK ──────────────────
             for row in batch_rows:
                 row.embedding_status = "indexed"
                 row.embedding_created_at = utcnow()
 
             job.processed_chunks += len(batch_rows)
 
+            await db.flush()
             await asyncio.sleep(0.01)
 
+        # ─────────────────────────────────────
         # 🔥 FAILURE GUARD
+        # ─────────────────────────────────────
         if job.processed_chunks == 0:
             raise ValueError("All embedding batches failed")
 
-        # 🔥 TRACK FAILED CHUNKS
         failed_chunks = sum(
             1 for c in chunk_rows if c.embedding_status == "failed"
         )
 
         logger.info(
             "embedding_summary",
-            extra={
-                "success": job.processed_chunks,
-                "failed": failed_chunks
-            }
+            extra={"success": job.processed_chunks, "failed": failed_chunks}
         )
 
         # ─────────────────────────────────────
@@ -1316,9 +1323,6 @@ async def run_ingestion_job(
         job.status = IngestionStatus.indexing
         await db.flush()
 
-        # ─────────────────────────────────────
-        # 🔥 SAFE DELETE OLD DATA
-        # ─────────────────────────────────────
         await db.execute(
             update(DocumentChunk)
             .where(
@@ -1328,6 +1332,7 @@ async def run_ingestion_job(
             .values(deleted_at=utcnow())
         )
 
+        # ── SAFE VECTOR DELETE ───────────────
         try:
             await vector_store.delete_by_filter(
                 namespace,
@@ -1336,8 +1341,24 @@ async def run_ingestion_job(
                     "document_version <": document.version
                 }
             )
+
         except Exception:
-            logger.error("vector_delete_failed", extra={"job_id": job_id})
+            logger.warning("vector_delete_operator_failed, fallback to manual")
+
+            try:
+                old_ids = await vector_store.get_ids_by_filter(
+                    namespace,
+                    {
+                        "document_id": job.document_id,
+                        "document_version <": document.version
+                    }
+                )
+
+                if old_ids:
+                    await vector_store.delete(namespace, old_ids)
+
+            except Exception:
+                logger.error("vector_delete_fallback_failed", extra={"job_id": job_id})
 
         await db.commit()
 

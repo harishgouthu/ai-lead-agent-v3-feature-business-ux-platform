@@ -200,7 +200,7 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
             continue
 
         role = getattr(m.role, "value", "user")
-        content = sanitize_text(str(getattr(m, "content", "")), max_len=2000)
+        content = str(getattr(m, "content", "")).strip()
 
         if content:
             history_lines.append(f"{role}: {content[:300]}")
@@ -213,7 +213,7 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     safe_chunks = []
 
     for chunk in retrieved_chunks[:8]:
-        text = sanitize_text(str(chunk or ""), max_len=2000)
+        text = str(chunk or "").strip()
         if text:
             safe_chunks.append(text[:800])
 
@@ -295,8 +295,10 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     return prompt
 
 def _get_required_fields(client: Client) -> list[str]:
-    fields = list(client.required_lead_fields) if client.required_lead_fields else ["name", "phone", "requirement"]
-    return fields
+    fields = getattr(client, "required_lead_fields", None)
+    if not fields:
+        return ["name", "phone", "requirement"]
+    return [f for f in fields if f]
 
 
 def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> bool:
@@ -1110,9 +1112,9 @@ async def process_chat_message(
             retrieval_ms = 0
 
             # 🔥 ELITE: smarter skip
-            skip_retrieval = intent in LEAD_TRIGGER_INTENTS and (
-                fsm_state_before in (LeadFSMState.collecting, LeadFSMState.confirming)
-                or fsm_state_after in (LeadFSMState.collecting, LeadFSMState.confirming)
+            skip_retrieval = fsm_state_after in (
+                LeadFSMState.collecting,
+                LeadFSMState.confirming,
             )
 
             if getattr(client, "embedding_enabled", True) and not skip_retrieval:
@@ -1136,17 +1138,18 @@ async def process_chat_message(
                     if retrieval and retrieval.chunks:
                         unique_chunks = list({c.id: c for c in retrieval.chunks}.values())
 
-                        # 🔥 PRIORITIZE pricing/contact with stable ordering
-                        priority_map = {"pricing": 0, "contact": 0}
-                        unique_chunks.sort(
-                            key=lambda c: (
-                                priority_map.get(
-                                    str(getattr(getattr(c, "content_type", None), "value", getattr(c, "content_type", ""))).lower(),
-                                    1,
-                                ),
-                                int(getattr(c, "id", 0)),
-                            ),
-                        )
+                        structured = [
+                            c for c in unique_chunks
+                            if str(
+                                getattr(
+                                    getattr(c, "content_type", None),
+                                    "value",
+                                    getattr(c, "content_type", ""),
+                                )
+                            ).lower() in ["pricing", "contact"]
+                        ]
+                        others = [c for c in unique_chunks if c not in structured]
+                        unique_chunks = structured + others
 
                         retrieved_chunks = [
                             str(c.content).strip()[:1000]
@@ -1206,7 +1209,7 @@ async def process_chat_message(
                     f"{k}: {sanitize_text(str(v), max_len=2000)}"
                     for k, v in lead_data.items()
                     if str(v).strip()
-                )
+                )[:500]
                 if summary:
                     prompt += (
                         "\nSummarize the captured details and ask the user to confirm them with a clear yes/no question. "

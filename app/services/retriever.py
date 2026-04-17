@@ -86,6 +86,10 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
         ContentTypeEnum.onboarding
     ],
 
+    "documents": [
+        ContentTypeEnum.documents
+    ],
+
     # 🧲 Lead capture (no retrieval needed)
     "lead_capture": [],
 
@@ -553,6 +557,8 @@ async def keyword_search(
             score *= 1.4
         elif row.content_type == ContentTypeEnum.pricing:
             score *= 1.3
+        elif row.content_type == ContentTypeEnum.documents:
+            score *= 1.35
         elif row.content_type == ContentTypeEnum.about:
             score *= 1.15
         elif row.content_type == ContentTypeEnum.faq:
@@ -850,6 +856,10 @@ async def retrieve_with_trace(
             intent_filters = [ContentTypeEnum.pricing]
         elif any(w in query for w in ["how", "process", "steps"]):
             intent_filters = [ContentTypeEnum.onboarding]
+        elif any(w in query for w in [
+            "documents", "kyc", "pan", "aadhaar",
+            "papers", "requirements", "proof" ]):
+            intent_filters = [ContentTypeEnum.documents]
 
     if request.intent == "general" and not intent_filters:
         intent_filters = [
@@ -1094,6 +1104,9 @@ async def retrieve_with_trace(
                 score *= 1.15
 
             if request.intent == "contact" and row.content_type == ContentTypeEnum.contact:
+                score *= 1.15
+
+            if request.intent == "documents" and row.content_type == ContentTypeEnum.documents:
                 score *= 1.15
 
             if request.intent == "product_inquiry" and row.content_type == ContentTypeEnum.product_detail:

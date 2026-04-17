@@ -100,7 +100,7 @@ class ContentTypeEnum(str, enum.Enum):
     onboarding = "onboarding"          # How to start / process
     troubleshooting = "troubleshooting"# Support issues
     use_cases = "use_cases"            # Real examples / scenarios
-
+    documents = "documents"
     general = "general"
 
 class ChannelEnum(str, enum.Enum):

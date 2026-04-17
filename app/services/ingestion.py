@@ -194,6 +194,20 @@ _CONTENT_TYPE_KEYWORDS: dict[ContentTypeEnum, list[str]] = {
         "how it helps", "benefits",
         "success story",
     ],
+
+    ContentTypeEnum.documents: [
+        "pan card",
+        "aadhaar",
+        "documents",
+        "kyc",
+        "bank statements",
+        "itr",
+        "passport",
+        "title deed",
+        "encumbrance",
+        "tax receipts",
+        "noc",
+    ],
 }
 
 def _split_by_sections(text: str):
@@ -371,6 +385,16 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
         return ContentTypeEnum.pricing
 
     # ─────────────────────────────────────────────
+    # 📄 DOCUMENTS (CRITICAL MISSING TYPE)
+    # ─────────────────────────────────────────────
+    if any(k in text for k in [
+        "pan card", "aadhaar", "documents", "kyc",
+        "bank statements", "itr", "passport",
+        "title deed", "encumbrance", "tax receipts", "noc"
+    ]):
+        return ContentTypeEnum.documents
+
+    # ─────────────────────────────────────────────
     # 🟡 3. ONBOARDING (STRUCTURE BASED)
     # ─────────────────────────────────────────────
     if re.search(r"\b(step\s*\d+|\d+\.)", text):
@@ -489,7 +513,7 @@ def _parse_and_chunk(source_path):
             found_contact = True
 
         # 🔥 DO NOT SPLIT CRITICAL CONTENT
-        if content_type in {ContentTypeEnum.contact, ContentTypeEnum.pricing}:
+        if content_type in {ContentTypeEnum.contact, ContentTypeEnum.pricing, ContentTypeEnum.documents }:
             chunks = [content]
         else:
             chunks = chunk_text(
@@ -844,7 +868,7 @@ async def embed_chunk(ctx, job_id: str, chunk_id: int) -> None:
                         "document_version": doc_version,
                         "chunk_index": chunk.chunk_index,
                         "embedding_model": "gemini-embedding-001",
-                        "is_critical": getattr(chunk.content_type, "value", "") in {"pricing", "contact"},
+                        "is_critical": getattr(chunk.content_type, "value", "") in {"pricing", "contact", "documents"},
                     }]
                 ),
                 timeout=VECTOR_TIMEOUT
@@ -1264,7 +1288,8 @@ async def run_ingestion_job(
                     "document_version": document.version,
                     "is_critical": row.content_type in {
                         ContentTypeEnum.pricing,
-                        ContentTypeEnum.contact
+                        ContentTypeEnum.contact,
+                        ContentTypeEnum.documents
                     }
                 })
 

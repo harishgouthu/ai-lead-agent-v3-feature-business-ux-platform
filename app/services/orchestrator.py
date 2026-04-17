@@ -241,36 +241,61 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
         "5. If partial information exists → extract and present it clearly.\n"
         "6. DO NOT hallucinate or invent details.\n"
         "7. DO NOT use external knowledge if CONTEXT is available.\n"
-        "8. Extract concrete facts (numbers, percentages, prices, fees, contacts).\n"
+        "8. Extract concrete facts (numbers, percentages, prices, fees, contacts, documents).\n"
         "9. Prefer facts over explanations.\n"
         "10. Keep answers SHORT, clear, and structured.\n"
         "\n"
+
         "🔥 PRICING / DATA EXTRACTION (VERY IMPORTANT):\n"
         "11. For pricing, cost, fees, or charges:\n"
         "    → ALWAYS extract exact numbers, percentages, and amounts from CONTEXT.\n"
         "    → Present them clearly using bullet points.\n"
         "    → NEVER generalize or skip details.\n"
         "\n"
-        "🔥 RESPONSE QUALITY:\n"
-        "12. Use bullet points for multiple items.\n"
-        "13. Avoid robotic phrases like 'Based on the provided context'.\n"
-        "14. Sound natural, helpful, and professional.\n"
+
+        "🔥 DOCUMENTS / REQUIREMENTS (CRITICAL):\n"
+        "12. If the question is about documents, KYC, requirements, or proofs:\n"
+        "    → Extract ALL required documents from CONTEXT.\n"
+        "    → List them clearly as bullet points.\n"
+        "    → DO NOT miss any item.\n"
+        "    → DO NOT summarize into vague phrases.\n"
+        "    → Keep document names EXACT (e.g., PAN Card, Aadhaar Card).\n"
         "\n"
+
+        "🔥 CONTACT EXTRACTION:\n"
+        "13. If contact details exist in CONTEXT:\n"
+        "    → Show phone, email, and working hours clearly.\n"
+        "    → Do NOT hide or summarize them.\n"
+        "\n"
+
+        "🔥 PROCESS / ONBOARDING:\n"
+        "14. If steps or process exist:\n"
+        "    → Present them in numbered steps (1, 2, 3...).\n"
+        "    → Keep sequence intact.\n"
+        "\n"
+
+        "🔥 RESPONSE QUALITY:\n"
+        "15. Use bullet points for multiple items.\n"
+        "16. Avoid robotic phrases like 'Based on the provided context'.\n"
+        "17. Sound natural, helpful, and professional.\n"
+        "\n"
+
         "🔥 LEAD CONVERSION RULES:\n"
-        "15. If user shows intent (pricing, inquiry, booking, contact):\n"
+        "18. If user shows intent (pricing, inquiry, booking, contact):\n"
         "    → Gently guide towards next step.\n"
         "    → Optionally ask for name and phone number.\n"
-        "16. Do NOT be pushy.\n"
-        "17. If contact info exists in CONTEXT → show it clearly.\n"
+        "19. Do NOT be pushy.\n"
         "\n"
+
         "🔥 FALLBACK BEHAVIOR:\n"
-        "18. ONLY say 'no information available' IF CONTEXT is truly empty.\n"
-        "19. If CONTEXT exists → ALWAYS provide an answer from it.\n"
+        "20. ONLY say 'no information available' IF CONTEXT is truly empty.\n"
+        "21. If CONTEXT exists → ALWAYS provide an answer from it.\n"
         "\n"
+
         "🔥 OUTPUT STYLE:\n"
-        "20. Start with a direct answer.\n"
-        "21. Then add key details in bullet points.\n"
-        "22. Optionally end with a helpful follow-up.\n"
+        "22. Start with a direct answer.\n"
+        "23. Then add key details in bullet points.\n"
+        "24. Optionally end with a helpful follow-up.\n"
     )
 
     # ─────────────────────────────────────
@@ -1169,7 +1194,7 @@ async def process_chat_message(
                                     "value",
                                     getattr(c, "content_type", ""),
                                 )
-                            ).lower() in ["pricing", "contact"]
+                            ).lower() in ["pricing", "contact", "documents"]
                         ]
                         others = [c for c in unique_chunks if c not in structured]
                         unique_chunks = structured + others

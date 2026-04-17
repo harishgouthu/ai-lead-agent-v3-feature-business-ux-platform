@@ -189,7 +189,7 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     # 🔴 Normalize input
     # ─────────────────────────────────────
     intent_hint = INTENT_PROMPT_HINTS.get(intent, INTENT_PROMPT_HINTS["general"])
-    safe_message = str(message or "").strip()[:2000]
+    safe_message = sanitize_text(str(message or ""), max_len=2000)
 
     # ─────────────────────────────────────
     # 🔴 History (short + clean)
@@ -200,7 +200,7 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
             continue
 
         role = getattr(m.role, "value", "user")
-        content = str(getattr(m, "content", "")).strip()
+        content = sanitize_text(str(getattr(m, "content", "")), max_len=2000)
 
         if content:
             history_lines.append(f"{role}: {content[:300]}")
@@ -213,7 +213,7 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     safe_chunks = []
 
     for chunk in retrieved_chunks[:8]:
-        text = str(chunk or "").strip()
+        text = sanitize_text(str(chunk or ""), max_len=2000)
         if text:
             safe_chunks.append(text[:800])
 
@@ -454,10 +454,14 @@ async def _handle_lead_fsm(
         if intent not in {"general", "chitchat"}:
 
             logger.info(
-                "FSM reset: session=%s intent=%s from=%s",
-                session.id,
-                intent,
-                fsm_state.value,
+                "fsm_reset",
+                extra={
+                    "client_id": session.client_id,
+                    "session_id": session.id,
+                    "intent": intent,
+                    "confidence": None,
+                    "fsm_state": fsm_state.value,
+                },
             )
 
             fsm_state, _ = await transition_fsm(
@@ -970,7 +974,7 @@ async def process_chat_message(
         async with asyncio.timeout(60):
 
             # ───────── INPUT ─────────
-            clean_message = sanitize_text(message or "", max_len=4000)
+            clean_message = sanitize_text(message or "", max_len=2000)
 
             if not clean_message:
                 return ChatResponse(
@@ -1036,7 +1040,16 @@ async def process_chat_message(
             )
             intent = _normalize_intent(raw_intent)
 
-            logger.info(f"Intent detected: {intent} | session={session_id}")
+            logger.info(
+                "intent_detected",
+                extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
+                    "intent": intent,
+                    "confidence": confidence,
+                    "fsm_state": getattr(session.lead_fsm_state, "value", str(session.lead_fsm_state)),
+                },
+            )
 
             # ───────── FSM ─────────
             fsm_state_before = session.lead_fsm_state
@@ -1058,13 +1071,20 @@ async def process_chat_message(
             lead_captured = fsm_state_after == LeadFSMState.captured
 
             if lead_captured:
-                db.add(
-                    Lead(
-                        client_id=client_id,
-                        session_id=session_id,
-                        data=context_data.get("lead_data"),
+                existing_lead = (
+                    await db.execute(
+                        select(Lead).where(Lead.session_id == session_id).limit(1)
                     )
-                )
+                ).scalar_one_or_none()
+
+                if existing_lead is None:
+                    db.add(
+                        Lead(
+                            client_id=client_id,
+                            session_id=session_id,
+                            data=context_data.get("lead_data"),
+                        )
+                    )
 
             # ───────── INTENT LOG ─────────
             db.add(
@@ -1090,9 +1110,9 @@ async def process_chat_message(
             retrieval_ms = 0
 
             # 🔥 ELITE: smarter skip
-            skip_retrieval = intent in LEAD_TRIGGER_INTENTS and fsm_state_after in (
-                LeadFSMState.collecting,
-                LeadFSMState.confirming,
+            skip_retrieval = intent in LEAD_TRIGGER_INTENTS and (
+                fsm_state_before in (LeadFSMState.collecting, LeadFSMState.confirming)
+                or fsm_state_after in (LeadFSMState.collecting, LeadFSMState.confirming)
             )
 
             if getattr(client, "embedding_enabled", True) and not skip_retrieval:
@@ -1116,10 +1136,16 @@ async def process_chat_message(
                     if retrieval and retrieval.chunks:
                         unique_chunks = list({c.id: c for c in retrieval.chunks}.values())
 
-                        # 🔥 PRIORITIZE pricing/contact
+                        # 🔥 PRIORITIZE pricing/contact with stable ordering
+                        priority_map = {"pricing": 0, "contact": 0}
                         unique_chunks.sort(
-                            key=lambda c: getattr(c, "content_type", "") in ["pricing", "contact"],
-                            reverse=True,
+                            key=lambda c: (
+                                priority_map.get(
+                                    str(getattr(getattr(c, "content_type", None), "value", getattr(c, "content_type", ""))).lower(),
+                                    1,
+                                ),
+                                int(getattr(c, "id", 0)),
+                            ),
                         )
 
                         retrieved_chunks = [
@@ -1133,7 +1159,16 @@ async def process_chat_message(
                         retrieval_ms = retrieval.retrieval_ms
 
                 except Exception:
-                    logger.exception("retrieval_failed")
+                    logger.exception(
+                        "retrieval_failed",
+                        extra={
+                            "client_id": client_id,
+                            "session_id": session_id,
+                            "intent": intent,
+                            "confidence": confidence,
+                            "fsm_state": fsm_state_after.value,
+                        },
+                    )
 
             # ───────── HISTORY ─────────
             history = (
@@ -1141,7 +1176,11 @@ async def process_chat_message(
                     select(ChatMessage)
                     .where(ChatMessage.session_id == session_id)
                     .order_by(ChatMessage.id.desc())
-                    .limit(10)
+                    .limit(
+                        5
+                        if fsm_state_after in (LeadFSMState.collecting, LeadFSMState.confirming)
+                        else 10
+                    )
                 )
             ).scalars().all()
 
@@ -1158,26 +1197,62 @@ async def process_chat_message(
 
             # 🔥 FSM-aware prompt injection
             if fsm_state_after == LeadFSMState.collecting:
-                next_field = context_data.get("next_field")
+                next_field = sanitize_text(str(context_data.get("next_field") or "details"), max_len=2000)
                 prompt += f"\nAsk the user for their {next_field} clearly."
+
+            if fsm_state_after == LeadFSMState.confirming:
+                lead_data = dict(context_data.get("lead_data") or {})
+                summary = ", ".join(
+                    f"{k}: {sanitize_text(str(v), max_len=2000)}"
+                    for k, v in lead_data.items()
+                    if str(v).strip()
+                )
+                if summary:
+                    prompt += (
+                        "\nSummarize the captured details and ask the user to confirm them with a clear yes/no question. "
+                        f"Details: {summary}"
+                    )
+                else:
+                    prompt += "\nAsk the user to confirm their details with a clear yes/no question."
 
             if token_count(prompt) > 6000:
                 prompt = prompt[:6000]
 
             # ───────── LLM ─────────
-            fallback = (
-                getattr(client, "fallback_message", None)
-                or "Our team will contact you shortly."
-            )
-
-            try:
-                assistant_text = await asyncio.wait_for(
-                    complete(prompt, fallback_message=fallback),
-                    timeout=20,
+            client_fallback = sanitize_text(str(getattr(client, "fallback_message", "") or ""), max_len=2000)
+            if client_fallback:
+                fallback = client_fallback
+            elif fsm_state_after in (LeadFSMState.collecting, LeadFSMState.confirming):
+                fallback = (
+                    "Thanks for sharing. I can continue helping with your details—please reply with the requested info "
+                    "or confirm with yes/no so we can proceed."
                 )
-            except Exception:
-                logger.exception("llm_failed")
-                assistant_text = fallback
+            else:
+                fallback = (
+                    "I’m here to help. Could you share a bit more about what you need so I can guide you quickly?"
+                )
+
+            assistant_text = ""
+            for attempt in range(1, 3):
+                try:
+                    assistant_text = await asyncio.wait_for(
+                        complete(prompt, fallback_message=fallback),
+                        timeout=20,
+                    )
+                    if assistant_text and assistant_text.strip():
+                        break
+                except Exception:
+                    logger.exception(
+                        "llm_failed",
+                        extra={
+                            "client_id": client_id,
+                            "session_id": session_id,
+                            "intent": intent,
+                            "confidence": confidence,
+                            "fsm_state": fsm_state_after.value,
+                            "attempt": attempt,
+                        },
+                    )
 
             if not assistant_text or not assistant_text.strip():
                 assistant_text = fallback
@@ -1217,7 +1292,13 @@ async def process_chat_message(
 
     except Exception:
         await db.rollback()
-        logger.exception("Chat pipeline failed client=%s", client_id)
+        logger.exception(
+            "chat_pipeline_failed",
+            extra={
+                "client_id": client_id,
+                "session_id": session_external_id,
+            },
+        )
         raise
 
     finally:

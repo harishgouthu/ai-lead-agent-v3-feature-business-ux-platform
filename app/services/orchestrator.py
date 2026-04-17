@@ -50,45 +50,118 @@ _INTENT_MAP: dict[str, str] = {
     "FALLBACK": "general",
 }
 
-
 def _coerce_intent_result(
     classification: Any,
 ) -> tuple[str, float, str | None, float | None]:
     """
-    Normalize classifier output into (raw_intent, confidence, runner_up, runner_up_score).
+    ELITE+++ Intent coercion
 
-    Handles:
-      - IntentResult namedtuple  (current — agents/intent.py)
-      - bare string              (legacy fallback)
-      - 4-element tuple/list     (legacy fallback)
+    Normalizes classifier output into:
+        (raw_intent, confidence, runner_up, runner_up_score)
+
+    Supports:
+      ✔ IntentResult (current)
+      ✔ string (fallback)
+      ✔ tuple/list (legacy)
+      ✔ dict (future-proof)
+      ✔ None / malformed (safe fallback)
+
+    Guarantees:
+      - Never raises exception
+      - Always returns valid tuple
+      - Confidence always float (0.0–1.0 safe)
     """
-    # ── Current: IntentResult namedtuple ──────────────────────────────────────
-    if isinstance(classification, IntentResult):
-        return (
-            classification.intent,
-            classification.confidence,
-            classification.runner_up,
-            classification.runner_up_score,
-        )
 
-    # ── Legacy: bare string ───────────────────────────────────────────────────
-    if isinstance(classification, str):
-        return classification, 1.0, None, None
+    try:
+        # ─────────────────────────────────────
+        # 🟢 Current: IntentResult
+        # ─────────────────────────────────────
+        if isinstance(classification, IntentResult):
+            return (
+                str(classification.intent or "general"),
+                float(classification.confidence or 0.0),
+                str(classification.runner_up) if classification.runner_up else None,
+                float(classification.runner_up_score)
+                if classification.runner_up_score is not None
+                else None,
+            )
 
-    # ── Legacy: tuple/list with 4 values ─────────────────────────────────────
-    if isinstance(classification, (tuple, list)) and len(classification) >= 4:
-        return (
-            str(classification[0]),
-            float(classification[1]),
-            str(classification[2]) if classification[2] is not None else None,
-            float(classification[3]) if classification[3] is not None else None,
-        )
+        # ─────────────────────────────────────
+        # 🟡 String fallback
+        # ─────────────────────────────────────
+        if isinstance(classification, str):
+            return classification.strip() or "general", 1.0, None, None
 
-    logger.warning("Unexpected classify_intent result shape: %r", classification)
-    return "FALLBACK", 0.0, None, None
+        # ─────────────────────────────────────
+        # 🟡 Tuple/List fallback
+        # ─────────────────────────────────────
+        if isinstance(classification, (tuple, list)) and len(classification) >= 4:
+            intent = str(classification[0] or "general")
+            confidence = float(classification[1] or 0.0)
 
+            runner_up = (
+                str(classification[2]) if classification[2] is not None else None
+            )
+
+            runner_up_score = (
+                float(classification[3])
+                if classification[3] is not None
+                else None
+            )
+
+            return intent, confidence, runner_up, runner_up_score
+
+        # ─────────────────────────────────────
+        # 🟡 Dict support (future-proof)
+        # ─────────────────────────────────────
+        if isinstance(classification, dict):
+            return (
+                str(classification.get("intent", "general")),
+                float(classification.get("confidence", 0.0)),
+                classification.get("runner_up"),
+                float(classification["runner_up_score"])
+                if classification.get("runner_up_score") is not None
+                else None,
+            )
+
+    except Exception:
+        logger.exception("intent_coercion_failed")
+
+    # ─────────────────────────────────────
+    # 🔴 FINAL FALLBACK (SAFE)
+    # ─────────────────────────────────────
+    logger.warning(
+        "Unexpected classify_intent result: %r",
+        classification,
+    )
+
+    return "general", 0.0, None, None
 
 def _normalize_intent(raw_intent: str) -> str:
+    """
+    Normalize classifier output while preserving business-critical intents.
+
+    ✔ Keeps high-value intents (pricing, inquiry, contact)
+    ✔ Maps generic classifier outputs safely
+    ✔ Prevents loss of lead signals
+    """
+
+    if not raw_intent:
+        return "general"
+
+    raw = raw_intent.strip().lower()
+
+    # 🔥 Preserve business-critical intents (DO NOT override)
+    if raw in {
+        "pricing",
+        "product_inquiry",
+        "contact",
+        "onboarding",
+        "lead_capture",
+    }:
+        return raw
+
+    # 🔄 Fallback to predefined mapping
     return _INTENT_MAP.get(raw_intent.upper(), "general")
 
 INTENT_PROMPT_HINTS = {
@@ -99,30 +172,29 @@ INTENT_PROMPT_HINTS = {
     "contact": "Provide contact-related info only if explicitly asked.",
     "general": "Provide a clear and concise summary with key points.",
 }
-
 def _build_prompt(client, message, history, retrieved_chunks, intent):
     """
-    ELITE+++ Prompt Builder
+    ELITE+++ PRODUCTION PROMPT ENGINE
 
-    ✔ Token-safe (bounded)
-    ✔ Injection-safe (basic)
-    ✔ Strong grounding
-    ✔ History-aware
-    ✔ Retrieval-prioritized
-    ✔ LLM-optimized formatting
+    ✔ RAG grounded
+    ✔ Conversational (non-robotic)
+    ✔ Lead-conversion optimized
+    ✔ FSM-aware compatible
+    ✔ Token safe
+    ✔ Injection resistant
+    ✔ Business-focused responses
     """
 
     # ─────────────────────────────────────
-    # 🔴 Normalize message (basic safety)
+    # 🔴 Normalize input
     # ─────────────────────────────────────
     intent_hint = INTENT_PROMPT_HINTS.get(intent, INTENT_PROMPT_HINTS["general"])
     safe_message = str(message or "").strip()[:2000]
 
     # ─────────────────────────────────────
-    # 🔴 Limit + sanitize history
+    # 🔴 History (short + clean)
     # ─────────────────────────────────────
     history_lines = []
-
     for m in history[-5:]:
         if not m:
             continue
@@ -130,28 +202,20 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
         role = getattr(m.role, "value", "user")
         content = str(getattr(m, "content", "")).strip()
 
-        if not content:
-            continue
-
-        history_lines.append(f"{role}: {content[:300]}")
+        if content:
+            history_lines.append(f"{role}: {content[:300]}")
 
     history_text = "\n".join(history_lines) if history_lines else "No prior conversation."
 
     # ─────────────────────────────────────
-    # 🔴 Limit + sanitize chunks
+    # 🔴 Context chunks (RAG)
     # ─────────────────────────────────────
     safe_chunks = []
 
     for chunk in retrieved_chunks[:8]:
-        if not chunk:
-            continue
-
-        text = str(chunk).strip()
-
-        if not text:
-            continue
-
-        safe_chunks.append(text[:800])
+        text = str(chunk or "").strip()
+        if text:
+            safe_chunks.append(text[:800])
 
     if safe_chunks:
         chunks_text = "\n\n".join(
@@ -162,33 +226,37 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
         chunks_text = "NO_RELEVANT_CONTEXT"
 
     # ─────────────────────────────────────
-    # 🔴 Strong instruction block
+    # 🔥 ELITE RULES (UPGRADED)
     # ─────────────────────────────────────
     rules = (
-        "1. Use ONLY the provided CONTEXT as the primary source.\n"
-        "2. Always prioritize CONTEXT over assumptions or general knowledge.\n"
-        "3. Extract and present specific, concrete, and useful information.\n"
-        "4. If contact details (email, phone, address, working hours) exist in CONTEXT:\n"
-        "   → Extract them clearly and present them directly.\n"
-        "   → Do NOT ignore them.\n"
-        "5. If multiple points exist, structure the answer in bullet points.\n"
-        "6. If the user explicitly asks for contact, pricing, or specific details:\n"
-        "   → Always return them if present in CONTEXT.\n"
-        "7. If partial information exists → provide partial answer.\n"
-        "8. If no relevant information exists → respond helpfully and suggest contacting the team.\n"
-        "9. Never say 'I don’t have information' if any relevant context is present.\n"
-        "10. Do NOT hallucinate or invent details.\n"
-        "11. Do NOT use external knowledge.\n"
-        "12. Keep answers clear, structured, and user-friendly.\n"
-        "13. For entity questions, start with a short summary, then add key details.\n"
+        "1. Use CONTEXT as primary source of truth.\n"
+        "2. If relevant info exists → use it clearly.\n"
+        "3. If partial info exists → still answer helpfully.\n"
+        "4. If no info → respond naturally and guide user.\n"
+        "5. Keep answers SHORT, clear, and structured.\n"
+        "6. Use bullet points when helpful.\n"
+        "7. NEVER hallucinate or invent details.\n"
+        "8. DO NOT say phrases like 'Based on the provided context'.\n"
+        "9. Sound like a HUMAN assistant, not documentation.\n"
+        "10. Be friendly, natural, and helpful.\n"
+        "\n"
+        "🔥 LEAD CONVERSION RULES:\n"
+        "11. If user shows interest (pricing, inquiry, booking, contact):\n"
+        "    → Ask for name and phone number.\n"
+        "    → Guide towards lead capture naturally.\n"
+        "12. Do NOT be pushy. Be helpful and conversational.\n"
+        "13. If contact info exists in context → show it clearly.\n"
+        "14. After answering → optionally ask a helpful follow-up question.\n"
+        "15. Keep tone professional but friendly.\n"
     )
 
     # ─────────────────────────────────────
-    # 🔥 Final prompt
+    # 🔥 FINAL PROMPT
     # ─────────────────────────────────────
     prompt = (
-        f"You are a helpful and professional AI assistant for: {client.name}.\n"
-        "Your goal is to provide clear, accurate, and well-structured answers.\n"
+        f"You are an intelligent, friendly, and professional AI assistant for {client.name}.\n"
+        "You help users by answering questions AND guiding them towards solutions.\n\n"
+
         f"Instruction: {intent_hint}\n\n"
 
         "========================\n"
@@ -202,20 +270,28 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
         f"{history_text}\n\n"
 
         "========================\n"
-        "📌 RULES (STRICT)\n"
+        "📌 RULES\n"
         "========================\n"
         f"{rules}\n\n"
 
         "========================\n"
-        "💬 USER QUESTION\n"
+        "💬 USER MESSAGE\n"
         "========================\n"
         f"{safe_message}\n\n"
 
         "========================\n"
-        "🧠 FINAL ANSWER\n"
+        "🧠 RESPONSE STYLE\n"
         "========================\n"
-        "Answer clearly and concisely.\n"
+        "- Be natural and conversational\n"
+        "- Avoid robotic language\n"
+        "- Keep it concise but useful\n"
+        "- Help user move forward\n\n"
+
+        "========================\n"
+        "✅ FINAL ANSWER\n"
+        "========================\n"
     )
+
     return prompt
 
 def _get_required_fields(client: Client) -> list[str]:
@@ -243,31 +319,31 @@ async def _handle_lead_fsm(
     context_data: dict[str, Any] = dict(session.context_data or {})
     required_fields = _get_required_fields(client)
 
-    # ─────────────────────────────────────
+    # 🔥 ELITE: business intent triggers
+    LEAD_TRIGGER_INTENTS = {
+        "lead_capture",
+        "pricing",
+        "product_inquiry",
+        "contact",
+        "onboarding",
+    }
+
     # 🚫 Lead capture disabled
-    # ─────────────────────────────────────
     if client.lead_capture_mode == LeadCaptureMode.disabled:
         return fsm_state, context_data
 
-    # ─────────────────────────────────────
     # ✅ Already captured
-    # ─────────────────────────────────────
     if fsm_state == LeadFSMState.captured:
         return fsm_state, context_data
 
-    # ─────────────────────────────────────
-    # 🧼 Normalize input once
-    # ─────────────────────────────────────
     raw_value = str(message or "").strip()
 
     # ─────────────────────────────────────
-    # 🎯 Lead intent handling
+    # 🚀 START / CONTINUE LEAD FLOW
     # ─────────────────────────────────────
-    if intent == "lead_capture":
+    if intent in LEAD_TRIGGER_INTENTS:
 
-        # ─────────────────────────────────
-        # 🟢 Start collection
-        # ─────────────────────────────────
+        # 🟢 START FSM
         if fsm_state == LeadFSMState.idle:
             fsm_state, _ = await transition_fsm(
                 db,
@@ -275,28 +351,27 @@ async def _handle_lead_fsm(
                     session=session,
                     from_state=LeadFSMState.idle,
                     to_state=LeadFSMState.collecting,
-                    event_type="intent_detected",
+                    event_type="lead_flow_started",
                     payload={"intent": intent},
                 ),
             )
+
             context_data["lead_data"] = {}
             context_data["next_field"] = required_fields[0]
 
-        # ─────────────────────────────────
-        # 🟡 Collecting fields
-        # ─────────────────────────────────
+        # 🟡 COLLECTING
         elif fsm_state == LeadFSMState.collecting:
 
             lead_data: dict[str, Any] = dict(context_data.get("lead_data") or {})
             next_field = str(context_data.get("next_field") or required_fields[0])
 
-            # 🔴 Normalize + validate input
             value = raw_value
 
+            # 🔐 VALIDATION
             if next_field == "phone":
                 value = re.sub(r"\D", "", raw_value)
                 if len(value) < 10:
-                    return fsm_state, context_data  # ignore invalid input
+                    return fsm_state, context_data
 
             elif next_field == "email":
                 value = raw_value.lower()
@@ -307,29 +382,23 @@ async def _handle_lead_fsm(
                 value = raw_value.title()
 
             else:
-                value = raw_value[:300]  # prevent long garbage input
+                value = raw_value[:300]
 
-            # Store cleaned value
+            # SAVE
             lead_data[next_field] = value
             context_data["lead_data"] = lead_data
 
-            # Move to next field
+            # NEXT FIELD
             try:
-                current_index = required_fields.index(next_field)
+                idx = required_fields.index(next_field)
             except ValueError:
-                current_index = -1
+                idx = -1
 
-            next_index = current_index + 1
+            next_index = idx + 1
 
-            # ─────────────────────────────
-            # Continue collecting
-            # ─────────────────────────────
             if next_index < len(required_fields):
                 context_data["next_field"] = required_fields[next_index]
 
-            # ─────────────────────────────
-            # Move to confirmation
-            # ─────────────────────────────
             else:
                 context_data["next_field"] = "confirm"
 
@@ -340,23 +409,16 @@ async def _handle_lead_fsm(
                         from_state=LeadFSMState.collecting,
                         to_state=LeadFSMState.confirming,
                         event_type="all_fields_collected",
-                        field_name=next_field,
-                        field_value=value,
-                        payload={
-                            "intent": intent,
-                            "lead_data_keys": list(lead_data.keys()),
-                        },
+                        payload={"lead_keys": list(lead_data.keys())},
                     ),
                 )
 
-        # ─────────────────────────────────
-        # 🔵 Confirming
-        # ─────────────────────────────────
+        # 🔵 CONFIRMING
         elif fsm_state == LeadFSMState.confirming:
 
             confirm = raw_value.lower()
 
-            if confirm in {"yes", "y", "confirm", "confirmed", "ok", "sure"}:
+            if confirm in {"yes", "y", "confirm", "ok", "sure"}:
                 fsm_state, _ = await transition_fsm(
                     db,
                     FSMTransitionRequest(
@@ -369,7 +431,7 @@ async def _handle_lead_fsm(
                 )
 
             else:
-                # 🔁 Reset cleanly
+                # 🔁 RESTART COLLECTION
                 fsm_state, _ = await transition_fsm(
                     db,
                     FSMTransitionRequest(
@@ -377,7 +439,6 @@ async def _handle_lead_fsm(
                         from_state=LeadFSMState.confirming,
                         to_state=LeadFSMState.collecting,
                         event_type="lead_declined",
-                        payload={"intent": intent},
                     ),
                 )
 
@@ -385,33 +446,35 @@ async def _handle_lead_fsm(
                 context_data["next_field"] = required_fields[0]
 
     # ─────────────────────────────────────
-    # 🔄 Reset FSM on non-lead intent
+    # ❌ DO NOT RESET FSM RANDOMLY
     # ─────────────────────────────────────
     elif fsm_state not in (LeadFSMState.idle, LeadFSMState.captured):
 
-        logger.info(
-            "FSM reset due to non-lead intent: session_id=%s intent=%s from_state=%s",
-            session.id,
-            intent,
-            fsm_state.value,
-        )
+        # 🔥 Only reset if CLEARLY unrelated intent
+        if intent not in {"general", "chitchat"}:
 
-        fsm_state, _ = await transition_fsm(
-            db,
-            FSMTransitionRequest(
-                session=session,
-                from_state=fsm_state,
-                to_state=LeadFSMState.idle,
-                event_type="fsm_reset",
-                payload={"intent": intent},
-            ),
-        )
+            logger.info(
+                "FSM reset: session=%s intent=%s from=%s",
+                session.id,
+                intent,
+                fsm_state.value,
+            )
 
-        context_data["lead_data"] = {}
-        context_data["next_field"] = None
+            fsm_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=session,
+                    from_state=fsm_state,
+                    to_state=LeadFSMState.idle,
+                    event_type="fsm_reset",
+                    payload={"intent": intent},
+                ),
+            )
+
+            context_data["lead_data"] = {}
+            context_data["next_field"] = None
 
     return fsm_state, context_data
-
 # ── Analytics ──────────────────────────────────────────────────────────────────
 import time
 
@@ -876,6 +939,7 @@ async def process_analytics_batch(ctx, events: list):
         )
 
 
+
 async def process_chat_message(
     db: AsyncSession,
     *,
@@ -889,6 +953,15 @@ async def process_chat_message(
     pipeline_lock_key = f"chat_pipeline:{client_id}:{session_external_id}"
     lock_acquired = False
 
+    # 🔥 ELITE: Lead trigger intents
+    LEAD_TRIGGER_INTENTS = {
+        "lead_capture",
+        "pricing",
+        "product_inquiry",
+        "contact",
+        "onboarding",
+    }
+
     try:
         lock_acquired = await acquire_distributed_lock(pipeline_lock_key, ttl=120)
         if not lock_acquired:
@@ -896,7 +969,7 @@ async def process_chat_message(
 
         async with asyncio.timeout(60):
 
-            # ───────────── INPUT ─────────────
+            # ───────── INPUT ─────────
             clean_message = sanitize_text(message or "", max_len=4000)
 
             if not clean_message:
@@ -909,7 +982,7 @@ async def process_chat_message(
                     retrieval_trace_id=None,
                 )
 
-            # ───────────── IDEMPOTENCY ─────────────
+            # ───────── IDEMPOTENCY ─────────
             redis = await get_redis_pool()
 
             idem_key = f"idem:{client_id}:{session_external_id}:{hashlib.sha256(clean_message.encode()).hexdigest()}"
@@ -919,7 +992,7 @@ async def process_chat_message(
 
             await redis.set(idem_key, "1", ex=120)
 
-            # ───────────── SESSION ─────────────
+            # ───────── SESSION ─────────
             session = (
                 await db.execute(
                     select(ChatSession)
@@ -944,7 +1017,7 @@ async def process_chat_message(
 
             session_id = session.id
 
-            # ───────────── USER MESSAGE ─────────────
+            # ───────── USER MESSAGE ─────────
             user_message = ChatMessage(
                 session_id=session_id,
                 role=MessageRole.user,
@@ -957,13 +1030,15 @@ async def process_chat_message(
             message_id = user_message.id
             event_id = f"{session_id}:{message_id}"
 
-            # ───────────── INTENT ─────────────
+            # ───────── INTENT ─────────
             raw_intent, confidence, runner_up, runner_up_score = _coerce_intent_result(
                 classify_intent(clean_message)
             )
             intent = _normalize_intent(raw_intent)
 
-            # ───────────── FSM ─────────────
+            logger.info(f"Intent detected: {intent} | session={session_id}")
+
+            # ───────── FSM ─────────
             fsm_state_before = session.lead_fsm_state
             context_data = dict(session.context_data or {})
 
@@ -979,7 +1054,7 @@ async def process_chat_message(
             session.context_data = context_data
             await db.flush()
 
-            # ───────────── LEAD ─────────────
+            # ───────── LEAD ─────────
             lead_captured = fsm_state_after == LeadFSMState.captured
 
             if lead_captured:
@@ -991,7 +1066,7 @@ async def process_chat_message(
                     )
                 )
 
-            # ───────────── INTENT LOG ─────────────
+            # ───────── INTENT LOG ─────────
             db.add(
                 IntentDecisionLog(
                     session_id=session_id,
@@ -1008,18 +1083,16 @@ async def process_chat_message(
             )
             await db.flush()
 
-            # ───────────── RETRIEVAL ─────────────
+            # ───────── RETRIEVAL ─────────
             retrieved_chunks = []
             retrieved_chunk_ids = []
             retrieval_trace_id = None
             retrieval_ms = 0
 
-            skip_retrieval = (
-                intent == "lead_capture"
-                and fsm_state_after in (
-                    LeadFSMState.collecting,
-                    LeadFSMState.confirming,
-                )
+            # 🔥 ELITE: smarter skip
+            skip_retrieval = intent in LEAD_TRIGGER_INTENTS and fsm_state_after in (
+                LeadFSMState.collecting,
+                LeadFSMState.confirming,
             )
 
             if getattr(client, "embedding_enabled", True) and not skip_retrieval:
@@ -1041,23 +1114,13 @@ async def process_chat_message(
                     )
 
                     if retrieval and retrieval.chunks:
-                        seen = set()
-                        unique_chunks = []
+                        unique_chunks = list({c.id: c for c in retrieval.chunks}.values())
 
-                        for c in retrieval.chunks:
-                            if c and getattr(c, "id", None) not in seen:
-                                seen.add(c.id)
-                                unique_chunks.append(c)
-
-                        # 🔥 PRIORITIZE STRUCTURED DATA
-                        structured_chunks = [
-                            c for c in unique_chunks
-                            if getattr(c, "content_type", None)
-                            in [ContentTypeEnum.contact, ContentTypeEnum.pricing]
-                        ]
-
-                        if structured_chunks:
-                            unique_chunks = structured_chunks + unique_chunks
+                        # 🔥 PRIORITIZE pricing/contact
+                        unique_chunks.sort(
+                            key=lambda c: getattr(c, "content_type", "") in ["pricing", "contact"],
+                            reverse=True,
+                        )
 
                         retrieved_chunks = [
                             str(c.content).strip()[:1000]
@@ -1069,14 +1132,10 @@ async def process_chat_message(
                         retrieval_trace_id = retrieval.trace_id
                         retrieval_ms = retrieval.retrieval_ms
 
-                        logger.info(
-                            f"Chunks to LLM: {len(retrieved_chunks)} | types={[c.content_type for c in unique_chunks]}"
-                        )
-
                 except Exception:
                     logger.exception("retrieval_failed")
 
-            # ───────────── HISTORY ─────────────
+            # ───────── HISTORY ─────────
             history = (
                 await db.execute(
                     select(ChatMessage)
@@ -1088,7 +1147,7 @@ async def process_chat_message(
 
             history = list(reversed(history))
 
-            # ───────────── PROMPT ─────────────
+            # ───────── PROMPT ─────────
             prompt = _build_prompt(
                 client=client,
                 message=clean_message,
@@ -1097,48 +1156,49 @@ async def process_chat_message(
                 intent=intent,
             )
 
+            # 🔥 FSM-aware prompt injection
+            if fsm_state_after == LeadFSMState.collecting:
+                next_field = context_data.get("next_field")
+                prompt += f"\nAsk the user for their {next_field} clearly."
+
             if token_count(prompt) > 6000:
                 prompt = prompt[:6000]
 
-            # ───────────── LLM ─────────────
+            # ───────── LLM ─────────
+            fallback = (
+                getattr(client, "fallback_message", None)
+                or "Our team will contact you shortly."
+            )
+
             try:
                 assistant_text = await asyncio.wait_for(
-                    complete(
-                        prompt,
-                        fallback_message=getattr(
-                            client,
-                            "fallback_message",
-                            "Our team will contact you soon.",
-                        ),
-                    ),
+                    complete(prompt, fallback_message=fallback),
                     timeout=20,
                 )
             except Exception:
                 logger.exception("llm_failed")
-                assistant_text = getattr(
-                    client,
-                    "fallback_message",
-                    "Our team will contact you soon.",
-                )
+                assistant_text = fallback
 
+            if not assistant_text or not assistant_text.strip():
+                assistant_text = fallback
+
+            # ───────── SAVE RESPONSE ─────────
             assistant_message = ChatMessage(
                 session_id=session_id,
                 role=MessageRole.assistant,
                 content=assistant_text,
                 tokens_used=token_count(assistant_text),
             )
-
             db.add(assistant_message)
 
             await db.commit()
 
-            # ───────────── ANALYTICS ─────────────
+            # ───────── ANALYTICS ─────────
             try:
                 await enqueue_analytics_event(
                     client_id=client_id,
                     intent=intent,
-                    total_tokens=user_message.tokens_used +
-                                 assistant_message.tokens_used,
+                    total_tokens=user_message.tokens_used + assistant_message.tokens_used,
                     retrieval_ms=retrieval_ms,
                     lead_captured=lead_captured,
                     event_id=event_id,

@@ -2,67 +2,97 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
 
 jobs:
   quality:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
+
       - name: Check dependency lock is in sync
         run: make deps-check
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
+
       - name: Lint
         run: make lint
+
       - name: Typecheck
         run: make typecheck
+
       - name: Unit tests
         run: make test-unit
+
       - name: Functional tests
         run: make test-functional
+
       - name: End-to-end tests
         run: make test-e2e
+
       - name: Performance checks
         run: make test-performance
+
       - name: Coverage
         run: make test-coverage
 
 
   docker-build:
+    needs: quality   # ✅ runs only if tests pass
     runs-on: ubuntu-latest
     timeout-minutes: 20
+
     steps:
       - uses: actions/checkout@v4
+
       - name: Validate Docker image build
-        run: docker build -f docker/Dockerfile .
+        run: docker build -t ai-lead-agent:latest -f Dockerfile .
 
 
   security:
+    needs: quality   # ✅ runs only if tests pass
     runs-on: ubuntu-latest
     timeout-minutes: 20
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
+
       - name: Install security tooling
         run: |
           python -m pip install --upgrade pip
           pip install pip-audit bandit
+
       - name: Dependency vulnerability audit
         run: pip-audit -r requirements.lock
+
       - name: Static security scan (Bandit)
         run: bandit -q -r app
+
       - name: Secret scanning (Gitleaks)
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+
+  # 🔥 OPTIONAL: Enable this later if you want controlled deployment
+  # deploy:
+  #   needs: [quality, docker-build, security]
+  #   runs-on: ubuntu-latest
+  #
+  #   steps:
+  #     - name: Trigger Render Deploy
+  #       run: curl -X POST ${{ secrets.RENDER_DEPLOY_HOOK }}

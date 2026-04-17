@@ -1042,14 +1042,34 @@ async def retrieve_with_trace(
         # ─────────────────────────────────────
         # 🔥 BUILD RESPONSE
         # ─────────────────────────────────────
-        chunks, scores = [], []
+        # 🔥 Apply diversity BEFORE limiting
+        seen_texts = set()
+        filtered_ranked = []
 
         for eid, score in ranked:
             row = row_map.get(eid)
             if not row:
                 continue
 
-            if score < 0.15:
+            key = (row.content or "")[:100]
+
+            if key in seen_texts:
+                continue
+
+            seen_texts.add(key)
+            filtered_ranked.append((eid, score))
+
+        # Now build chunks from filtered list
+        chunks, scores = [], []
+        threshold = 0.15 if len(ranked) > 10 else 0.1
+        for eid, score in filtered_ranked:
+            row = row_map.get(eid)
+            if not row:
+                continue
+
+
+
+            if score < threshold:
                 continue
 
             content = row.content or ""
@@ -1066,21 +1086,7 @@ async def retrieve_with_trace(
             if len(chunks) >= request.top_k:
                 break
 
-        seen_texts = set()
-        filtered_chunks = []
-        filtered_scores = []
 
-        for chunk, score in zip(chunks, scores):
-            key = (chunk.content or "")[:100]
-
-            if key in seen_texts:
-                continue
-
-            seen_texts.add(key)
-            filtered_chunks.append(chunk)
-            filtered_scores.append(score)
-
-        chunks, scores = filtered_chunks, filtered_scores
 
         # ─────────────────────────────────────
         # 🔥 CONTACT FALLBACK

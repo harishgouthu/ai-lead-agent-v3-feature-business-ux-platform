@@ -249,6 +249,7 @@ async def _get_candidates(
     # ─────────────────────────────
     candidates: list[tuple[str, int]] = []
     buckets = list(type_buckets.values())
+    buckets.sort(key=lambda b: len(b), reverse=True)
 
     while buckets and len(candidates) < limit:
         next_buckets = []
@@ -542,6 +543,12 @@ async def keyword_search(
             0.1 * length_bonus
         )
 
+        if safe_query in text:
+            score += 0.2
+
+        if len(text) > 1500:
+            score *= 0.9
+
         # ─────────────────────────────
         # 🔥 TYPE BOOST
         # ─────────────────────────────
@@ -592,6 +599,9 @@ async def keyword_search(
 async def rerank(query: str, chunks, reranker):
     if not chunks:
         return [], []
+
+    if len(query.split()) < 3:
+        return chunks, [1.0] * len(chunks)
 
     # ✅ Safety: reranker must exist
     if reranker is None:
@@ -772,6 +782,9 @@ def _is_contact_query(q: str) -> bool:
 
     if len(q) < 3:
         return False
+
+    if re.search(r"\b(call|contact|email|phone)\b", q):
+        return True
 
     # 🔥 strong signals (high precision)
     strong_phrases = [
@@ -1079,6 +1092,18 @@ async def retrieve_with_trace(
 
             if is_high_value(content):
                 score *= 1.2
+
+            if request.intent == "pricing" and row.content_type == ContentTypeEnum.pricing:
+                score *= 1.2
+
+            if request.intent == "contact" and row.content_type == ContentTypeEnum.contact:
+                score *= 1.2
+
+            if request.intent == "product_inquiry" and row.content_type == ContentTypeEnum.product_detail:
+                score *= 1.15
+
+            if hasattr(row, "updated_at") and row.updated_at:
+                score *= 1.05
 
             chunks.append(DocumentChunkResponse.model_validate(row))
             scores.append(score)

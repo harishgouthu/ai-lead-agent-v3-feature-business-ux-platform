@@ -164,24 +164,15 @@ def _normalize_intent(raw_intent: str) -> str:
     # 🔄 Fallback to predefined mapping
     return _INTENT_MAP.get(raw_intent.upper(), "general")
 
-INTENT_PROMPT_HINTS = {
-    "pricing": "Focus on pricing details, costs, and plans clearly.",
-    "support": "Provide step-by-step troubleshooting or help instructions.",
-    "product_inquiry": "Explain features, benefits, and use cases clearly.",
-    "onboarding": "Explain how to get started in simple steps.",
-    "contact": "Provide contact-related info only if explicitly asked.",
-    "general": "Provide a clear and concise summary with key points.",
-}
-
 def _build_prompt(client, message, history, retrieved_chunks, intent, fsm_state=None):
     """
-    ELITE++ FINAL PRODUCTION PROMPT ENGINE
+    ELITE+++ FINAL PRODUCTION PROMPT ENGINE (FIXED)
 
-    ✔ RAG extraction (strict)
-    ✔ FSM-aware (lead conversion safe)
-    ✔ Prevents early info dump
-    ✔ Controls LLM behavior
-    ✔ High conversion optimized
+    ✔ Correct FSM behavior
+    ✔ No over-blocking of info
+    ✔ Pricing always extracted
+    ✔ Clean RAG usage
+    ✔ High conversion + good UX
     """
 
     # ─────────────────────────────
@@ -191,7 +182,7 @@ def _build_prompt(client, message, history, retrieved_chunks, intent, fsm_state=
     safe_message = sanitize_text(str(message or ""), max_len=2000)
 
     # ─────────────────────────────
-    # 🔥 FSM + INTENT CONTROL (NEW)
+    # 🔥 FSM CONTROL (STRICT ONLY WHEN NEEDED)
     # ─────────────────────────────
     flow_control = ""
 
@@ -200,9 +191,9 @@ def _build_prompt(client, message, history, retrieved_chunks, intent, fsm_state=
 You are in LEAD COLLECTION mode.
 
 STRICT RULES:
-- ONLY ask for the required field
-- DO NOT provide any extra information
-- DO NOT show pricing, services, or contact
+- Ask ONLY for the required field
+- DO NOT provide extra information
+- Keep it short and clear
 """
 
     elif fsm_state == "confirming":
@@ -215,43 +206,42 @@ STRICT RULES:
 - DO NOT introduce new information
 """
 
-    elif intent in ["product_inquiry", "lead_capture"]:
+    # 🚨 FIX: Removed product_inquiry restriction
+    elif intent == "lead_capture":
         flow_control = """
 You are in LEAD QUALIFICATION mode.
 
 STRICT RULES:
 - Ask questions to understand user needs
-- DO NOT provide full answers
-- DO NOT show pricing unless explicitly asked
-- DO NOT show contact unless asked
-- Keep response conversational
+- Keep it conversational
+- Do NOT push aggressively
 """
 
     # ─────────────────────────────
-    # 🔴 STRONG INTENT EXTRACTION
+    # 🔴 INTENT FOCUS (CRITICAL)
     # ─────────────────────────────
     intent_focus = ""
 
     if intent == "pricing":
         intent_focus = """
-You MUST extract PRICING details.
+You MUST extract ALL PRICING details.
 
-- Extract %, brokerage, rent, fees
+- Extract percentages, brokerage, rent, fees
 - DO NOT skip numbers
-- Show bullet points
+- Present clearly in bullet points
 """
 
     elif intent == "contact":
         intent_focus = """
 You MUST extract CONTACT details.
 
-- Extract phone, email, working hours
-- Show clearly
+- Include phone, email, working hours
+- Present clearly
 """
 
     elif intent == "documents":
         intent_focus = """
-You MUST extract ALL required documents exactly.
+You MUST extract ALL required documents clearly.
 """
 
     elif intent in ["onboarding", "process"]:
@@ -274,11 +264,11 @@ You MUST extract ALL required documents exactly.
     history_text = "\n".join(history_lines) if history_lines else "No prior conversation."
 
     # ─────────────────────────────
-    # 🔴 Context chunks (SMART)
+    # 🔴 Context chunks (IMPROVED PRIORITY)
     # ─────────────────────────────
     formatted_chunks = []
 
-    for chunk in retrieved_chunks[:6]:  # 🔥 reduce noise
+    for chunk in retrieved_chunks[:6]:
         text = str(chunk or "").strip()
         if not text:
             continue
@@ -292,10 +282,10 @@ You MUST extract ALL required documents exactly.
         elif any(k in t for k in ["@", "phone", "+91", "email"]):
             formatted_chunks.append(f"[CONTACT]\n{text}")
 
-        elif any(k in t for k in ["step", "process"]):
+        elif any(k in t for k in ["step", "process", "timeline"]):
             formatted_chunks.append(f"[PROCESS]\n{text}")
 
-        elif any(k in t for k in ["document", "pan", "aadhaar"]):
+        elif any(k in t for k in ["document", "pan", "aadhaar", "kyc"]):
             formatted_chunks.append(f"[DOCUMENTS]\n{text}")
 
         else:
@@ -304,21 +294,22 @@ You MUST extract ALL required documents exactly.
     chunks_text = "\n\n".join(formatted_chunks) if formatted_chunks else "NO_RELEVANT_CONTEXT"
 
     # ─────────────────────────────
-    # 🔥 FINAL RULES
+    # 🔥 FINAL RULES (LESS RESTRICTIVE = BETTER UX)
     # ─────────────────────────────
     rules = """
-1. CONTEXT is the only source.
+1. CONTEXT is the primary source.
 2. NEVER hallucinate.
 3. Extract exact values (numbers, %, pricing, contacts).
 
-🔥 BEHAVIOR CONTROL:
-- Follow FLOW CONTROL strictly
-- Do NOT override conversation logic
+🔥 BEHAVIOR:
+- Answer the user clearly first
+- Be helpful and natural
+- Do NOT behave like a form unless in FSM
 
 🔥 OUTPUT:
-- Direct answer
-- Bullet points if needed
-- Keep concise
+- Direct answer first
+- Use bullet points when useful
+- Keep concise and clear
 """
 
     # ─────────────────────────────
@@ -441,13 +432,7 @@ async def _handle_lead_fsm(
     context_data: dict[str, Any] = dict(session.context_data or {})
     required_fields = _get_required_fields(client)
 
-    LEAD_TRIGGER_INTENTS = {
-        "lead_capture",
-        "pricing",
-        "product_inquiry",
-        "contact",
-        "onboarding",
-    }
+
 
     if client.lead_capture_mode == LeadCaptureMode.disabled:
         return fsm_state, context_data
@@ -466,7 +451,13 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     # 🚀 START FLOW
     # ─────────────────────────────
-    if intent in LEAD_TRIGGER_INTENTS and not is_low_intent:
+    HIGH_INTENT = {
+        "lead_capture",
+        "buy",
+        "purchase",
+    }
+
+    if intent in HIGH_INTENT and not is_low_intent:
         # run qualification (budget/location/timeline):
 
         # 🟢 START
@@ -1288,6 +1279,8 @@ async def process_chat_message(
                 "about",
                 "information",
                 "details",
+                "explain",
+                "overview",
             ]
 
             msg_lower = clean_message.lower()

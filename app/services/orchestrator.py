@@ -173,69 +173,93 @@ INTENT_PROMPT_HINTS = {
     "general": "Provide a clear and concise summary with key points.",
 }
 
-def _build_prompt(client, message, history, retrieved_chunks, intent):
+def _build_prompt(client, message, history, retrieved_chunks, intent, fsm_state=None):
     """
-    🔥 FINAL ELITE PRODUCTION PROMPT ENGINE (10/10)
+    ELITE++ FINAL PRODUCTION PROMPT ENGINE
 
-    ✔ Zero-miss RAG extraction
-    ✔ HARD enforcement for pricing/contact/documents
-    ✔ Prevents "no info" hallucination
-    ✔ Structured + deterministic output
-    ✔ LLM cannot skip critical data
+    ✔ RAG extraction (strict)
+    ✔ FSM-aware (lead conversion safe)
+    ✔ Prevents early info dump
+    ✔ Controls LLM behavior
+    ✔ High conversion optimized
     """
 
-    # ─────────────────────────────────────
-    # 🔴 Normalize input
-    # ─────────────────────────────────────
+    # ─────────────────────────────
+    # 🔴 Normalize
+    # ─────────────────────────────
     intent_hint = INTENT_PROMPT_HINTS.get(intent, INTENT_PROMPT_HINTS["general"])
     safe_message = sanitize_text(str(message or ""), max_len=2000)
 
-    # ─────────────────────────────────────
-    # 🔴 STRONG INTENT CONTROL (CRITICAL FIX)
-    # ─────────────────────────────────────
+    # ─────────────────────────────
+    # 🔥 FSM + INTENT CONTROL (NEW)
+    # ─────────────────────────────
+    flow_control = ""
+
+    if fsm_state == "collecting":
+        flow_control = """
+You are in LEAD COLLECTION mode.
+
+STRICT RULES:
+- ONLY ask for the required field
+- DO NOT provide any extra information
+- DO NOT show pricing, services, or contact
+"""
+
+    elif fsm_state == "confirming":
+        flow_control = """
+You are in CONFIRMATION mode.
+
+STRICT RULES:
+- Summarize collected info
+- Ask for confirmation (yes/no)
+- DO NOT introduce new information
+"""
+
+    elif intent in ["product_inquiry", "lead_capture"]:
+        flow_control = """
+You are in LEAD QUALIFICATION mode.
+
+STRICT RULES:
+- Ask questions to understand user needs
+- DO NOT provide full answers
+- DO NOT show pricing unless explicitly asked
+- DO NOT show contact unless asked
+- Keep response conversational
+"""
+
+    # ─────────────────────────────
+    # 🔴 STRONG INTENT EXTRACTION
+    # ─────────────────────────────
     intent_focus = ""
 
     if intent == "pricing":
         intent_focus = """
-You MUST extract PRICING details from the context.
+You MUST extract PRICING details.
 
-STRICT RULES:
-- DO NOT say "no pricing info" if ANY numbers, %, rent, fees exist
-- ALWAYS extract:
-  • percentages
-  • brokerage
-  • rent
-  • fees
-  • charges
-- Show results in bullet points
-- DO NOT summarize → EXTRACT exact values
+- Extract %, brokerage, rent, fees
+- DO NOT skip numbers
+- Show bullet points
 """
 
     elif intent == "contact":
         intent_focus = """
 You MUST extract CONTACT details.
 
-STRICT RULES:
 - Extract phone, email, working hours
-- DO NOT skip any contact info
-- Show clearly in bullet points
+- Show clearly
 """
 
     elif intent == "documents":
         intent_focus = """
-You MUST extract ALL required documents.
-
-STRICT RULES:
-- List ALL documents exactly
-- DO NOT summarize
+You MUST extract ALL required documents exactly.
 """
 
     elif intent in ["onboarding", "process"]:
         intent_focus = "Explain steps clearly in order."
 
-    # ─────────────────────────────────────
+    # ─────────────────────────────
     # 🔴 History
-    # ─────────────────────────────────────
+    # ─────────────────────────────
     history_lines = []
     for m in history[-5:]:
         if not m:
@@ -249,38 +273,29 @@ STRICT RULES:
 
     history_text = "\n".join(history_lines) if history_lines else "No prior conversation."
 
-    # ─────────────────────────────────────
-    # 🔴 Context chunks (STRICT LABELING)
-    # ─────────────────────────────────────
+    # ─────────────────────────────
+    # 🔴 Context chunks (SMART)
+    # ─────────────────────────────
     formatted_chunks = []
 
-    for chunk in retrieved_chunks[:8]:
+    for chunk in retrieved_chunks[:6]:  # 🔥 reduce noise
         text = str(chunk or "").strip()
         if not text:
             continue
 
-        text = text[:800]
+        text = text[:600]
         t = text.lower()
 
-        if any(k in t for k in [
-            "%", "price", "pricing", "cost", "rent",
-            "brokerage", "fees", "charges", "commission", "rate"
-        ]):
+        if any(k in t for k in ["%", "price", "rent", "fees", "brokerage"]):
             formatted_chunks.append(f"[PRICING]\n{text}")
 
-        elif any(k in t for k in [
-            "@", "phone", "contact", "+91", "email"
-        ]):
+        elif any(k in t for k in ["@", "phone", "+91", "email"]):
             formatted_chunks.append(f"[CONTACT]\n{text}")
 
-        elif any(k in t for k in [
-            "step", "process", "timeline"
-        ]):
+        elif any(k in t for k in ["step", "process"]):
             formatted_chunks.append(f"[PROCESS]\n{text}")
 
-        elif any(k in t for k in [
-            "document", "pan", "aadhaar", "kyc"
-        ]):
+        elif any(k in t for k in ["document", "pan", "aadhaar"]):
             formatted_chunks.append(f"[DOCUMENTS]\n{text}")
 
         else:
@@ -288,42 +303,31 @@ STRICT RULES:
 
     chunks_text = "\n\n".join(formatted_chunks) if formatted_chunks else "NO_RELEVANT_CONTEXT"
 
-    # ─────────────────────────────────────
-    # 🔥 HARD RULES (FINAL FIX)
-    # ─────────────────────────────────────
-    rules = (
-        "1. CONTEXT is the ONLY source of truth.\n"
-        "2. If ANY related keyword exists → MUST extract info.\n"
-        "3. NEVER say 'no information' if context has relevant words.\n"
-        "4. DO NOT hallucinate.\n"
-        "5. Extract EXACT values (numbers, %, pricing, contact).\n\n"
+    # ─────────────────────────────
+    # 🔥 FINAL RULES
+    # ─────────────────────────────
+    rules = """
+1. CONTEXT is the only source.
+2. NEVER hallucinate.
+3. Extract exact values (numbers, %, pricing, contacts).
 
-        "🔥 EXTRACTION MODE:\n"
-        "- DO NOT summarize\n"
-        "- DO NOT generalize\n"
-        "- EXTRACT structured data exactly\n\n"
+🔥 BEHAVIOR CONTROL:
+- Follow FLOW CONTROL strictly
+- Do NOT override conversation logic
 
-        "🔥 PRICING RULE:\n"
-        "- ALWAYS extract %, rent, fees, brokerage\n"
-        "- Show in bullet points\n\n"
+🔥 OUTPUT:
+- Direct answer
+- Bullet points if needed
+- Keep concise
+"""
 
-        "🔥 CONTACT RULE:\n"
-        "- Show phone, email, working hours\n\n"
-
-        "🔥 DOCUMENT RULE:\n"
-        "- List all documents exactly\n\n"
-
-        "🔥 OUTPUT RULE:\n"
-        "- Start with direct answer\n"
-        "- Use bullet points\n"
-        "- Keep concise\n"
-    )
-
-    # ─────────────────────────────────────
+    # ─────────────────────────────
     # 🔥 FINAL PROMPT
-    # ─────────────────────────────────────
+    # ─────────────────────────────
     prompt = (
         f"You are a professional AI assistant for {client.name}.\n\n"
+
+        f"{flow_control}\n\n"
 
         f"Instruction: {intent_hint}\n"
         f"{intent_focus}\n\n"
@@ -357,10 +361,52 @@ STRICT RULES:
 
 
 def _get_required_fields(client: Client) -> list[str]:
+    """
+    FINAL PRODUCTION VERSION
+
+    ✔ Only contact fields handled by FSM
+    ✔ Removes qualification fields (handled earlier)
+    ✔ Prevents bad conversation flow
+    ✔ Supports client customization safely
+    """
+
     fields = getattr(client, "required_lead_fields", None)
+
+    # 🔥 Default safe fields (ONLY contact)
+    default_fields = ["name", "phone"]
+
     if not fields:
-        return ["name", "phone", "requirement"]
-    return [f for f in fields if f]
+        return default_fields
+
+    # 🔥 Normalize + clean
+    cleaned = [
+        str(f).strip().lower()
+        for f in fields
+        if f and str(f).strip()
+    ]
+
+    # 🔥 Remove qualification fields (handled before FSM)
+    EXCLUDED_FIELDS = {
+        "budget",
+        "location",
+        "timeline",
+        "requirement",
+        "intent",
+        "query",
+    }
+
+    filtered = [f for f in cleaned if f not in EXCLUDED_FIELDS]
+
+    # 🔥 Ensure minimum required fields exist
+    if "name" not in filtered:
+        filtered.insert(0, "name")
+
+    if "phone" not in filtered:
+        filtered.append("phone")
+
+    return filtered
+
+
 
 
 def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> bool:
@@ -378,12 +424,22 @@ async def _handle_lead_fsm(
     intent: str,
     client: Client,
 ) -> tuple[LeadFSMState, dict[str, Any]]:
+    """
+    ELITE++ PRODUCTION FSM
+
+    ✔ Works AFTER qualification layer
+    ✔ Collects ONLY contact fields
+    ✔ Strong validation (phone/email)
+    ✔ Safe transitions (DB logged)
+    ✔ Handles user mistakes
+    ✔ No random resets
+    ✔ Conversion optimized
+    """
 
     fsm_state = session.lead_fsm_state
     context_data: dict[str, Any] = dict(session.context_data or {})
     required_fields = _get_required_fields(client)
 
-    # 🔥 ELITE: business intent triggers
     LEAD_TRIGGER_INTENTS = {
         "lead_capture",
         "pricing",
@@ -392,22 +448,26 @@ async def _handle_lead_fsm(
         "onboarding",
     }
 
-    # 🚫 Lead capture disabled
     if client.lead_capture_mode == LeadCaptureMode.disabled:
         return fsm_state, context_data
 
-    # ✅ Already captured
     if fsm_state == LeadFSMState.captured:
         return fsm_state, context_data
 
     raw_value = str(message or "").strip()
 
-    # ─────────────────────────────────────
-    # 🚀 START / CONTINUE LEAD FLOW
-    # ─────────────────────────────────────
+    # ─────────────────────────────
+    # 🔥 SAFETY: ensure structure
+    # ─────────────────────────────
+    context_data.setdefault("lead_data", {})
+    lead_data: dict[str, Any] = context_data["lead_data"]
+
+    # ─────────────────────────────
+    # 🚀 START FLOW
+    # ─────────────────────────────
     if intent in LEAD_TRIGGER_INTENTS:
 
-        # 🟢 START FSM
+        # 🟢 START
         if fsm_state == LeadFSMState.idle:
             fsm_state, _ = await transition_fsm(
                 db,
@@ -422,37 +482,45 @@ async def _handle_lead_fsm(
 
             context_data["lead_data"] = {}
             context_data["next_field"] = required_fields[0]
+            return fsm_state, context_data
 
         # 🟡 COLLECTING
         elif fsm_state == LeadFSMState.collecting:
 
-            lead_data: dict[str, Any] = dict(context_data.get("lead_data") or {})
-            next_field = str(context_data.get("next_field") or required_fields[0])
-
+            next_field = context_data.get("next_field") or required_fields[0]
             value = raw_value
 
-            # 🔐 VALIDATION
+            # ───────── VALIDATION ─────────
+
             if next_field == "phone":
                 value = re.sub(r"\D", "", raw_value)
                 if len(value) < 10:
+                    context_data["validation_error"] = "invalid_phone"
                     return fsm_state, context_data
 
             elif next_field == "email":
-                value = raw_value.lower()
-                if "@" not in value:
+                value = raw_value.lower().strip()
+                if "@" not in value or "." not in value:
+                    context_data["validation_error"] = "invalid_email"
                     return fsm_state, context_data
 
             elif next_field == "name":
-                value = raw_value.title()
+                value = raw_value.strip().title()
+                if len(value) < 2:
+                    context_data["validation_error"] = "invalid_name"
+                    return fsm_state, context_data
 
             else:
                 value = raw_value[:300]
 
-            # SAVE
+            # clear validation error
+            context_data.pop("validation_error", None)
+
+            # ───────── SAVE FIELD ─────────
             lead_data[next_field] = value
             context_data["lead_data"] = lead_data
 
-            # NEXT FIELD
+            # ───────── NEXT FIELD ─────────
             try:
                 idx = required_fields.index(next_field)
             except ValueError:
@@ -462,20 +530,23 @@ async def _handle_lead_fsm(
 
             if next_index < len(required_fields):
                 context_data["next_field"] = required_fields[next_index]
+                return fsm_state, context_data
 
-            else:
-                context_data["next_field"] = "confirm"
+            # ───────── MOVE TO CONFIRM ─────────
+            context_data["next_field"] = "confirm"
 
-                fsm_state, _ = await transition_fsm(
-                    db,
-                    FSMTransitionRequest(
-                        session=session,
-                        from_state=LeadFSMState.collecting,
-                        to_state=LeadFSMState.confirming,
-                        event_type="all_fields_collected",
-                        payload={"lead_keys": list(lead_data.keys())},
-                    ),
-                )
+            fsm_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=session,
+                    from_state=LeadFSMState.collecting,
+                    to_state=LeadFSMState.confirming,
+                    event_type="all_fields_collected",
+                    payload={"lead_keys": list(lead_data.keys())},
+                ),
+            )
+
+            return fsm_state, context_data
 
         # 🔵 CONFIRMING
         elif fsm_state == LeadFSMState.confirming:
@@ -493,9 +564,13 @@ async def _handle_lead_fsm(
                         payload={"intent": intent},
                     ),
                 )
+                return fsm_state, context_data
 
-            else:
-                # 🔁 RESTART COLLECTION
+            elif confirm in {"no", "n", "edit", "change"}:
+                # restart cleanly
+                context_data["lead_data"] = {}
+                context_data["next_field"] = required_fields[0]
+
                 fsm_state, _ = await transition_fsm(
                     db,
                     FSMTransitionRequest(
@@ -505,16 +580,17 @@ async def _handle_lead_fsm(
                         event_type="lead_declined",
                     ),
                 )
+                return fsm_state, context_data
 
-                context_data["lead_data"] = {}
-                context_data["next_field"] = required_fields[0]
+            # unclear answer → stay in confirm
+            context_data["validation_error"] = "confirm_unclear"
+            return fsm_state, context_data
 
-    # ─────────────────────────────────────
-    # ❌ DO NOT RESET FSM RANDOMLY
-    # ─────────────────────────────────────
+    # ─────────────────────────────
+    # ⚠️ SAFE RESET (CONTROLLED)
+    # ─────────────────────────────
     elif fsm_state not in (LeadFSMState.idle, LeadFSMState.captured):
 
-        # 🔥 Only reset if CLEARLY unrelated intent
         if intent not in {"general", "chitchat"}:
 
             logger.info(
@@ -523,7 +599,6 @@ async def _handle_lead_fsm(
                     "client_id": session.client_id,
                     "session_id": session.id,
                     "intent": intent,
-                    "confidence": None,
                     "fsm_state": fsm_state.value,
                 },
             )
@@ -539,8 +614,10 @@ async def _handle_lead_fsm(
                 ),
             )
 
-            context_data["lead_data"] = {}
-            context_data["next_field"] = None
+            context_data = {
+                "lead_data": {},
+                "next_field": None,
+            }
 
     return fsm_state, context_data
 # ── Analytics ──────────────────────────────────────────────────────────────────
@@ -1027,11 +1104,36 @@ async def process_chat_message(
 
     # 🔥 ELITE: Lead trigger intents
     LEAD_TRIGGER_INTENTS = {
+        # 🔥 Core conversion intents
         "lead_capture",
-        "pricing",
         "product_inquiry",
+        "pricing",
+
+        # 🔥 Strong buying signals
+        "buy",
+        "purchase",
+        "book",
+        "enquiry",
+        "inquiry",
+
+        # 🔥 Service-related high intent
+        "services",
+        "availability",
+        "consultation",
+
+        # 🔥 Contact intent
         "contact",
+        "callback",
+        "schedule",
+
+        # 🔥 Funnel stage intent
         "onboarding",
+        "signup",
+        "register",
+
+        # 🔥 Domain-specific (real estate)
+        "property_search",
+        "site_visit",
     }
 
     try:
@@ -1120,8 +1222,94 @@ async def process_chat_message(
             )
 
             # ───────── FSM ─────────
+            # ───────── 🔥 QUALIFICATION LAYER (FINAL FIX) ─────────
+
             fsm_state_before = session.lead_fsm_state
             context_data = dict(session.context_data or {})
+
+            # ───── dynamic extractors (lightweight, production-safe)
+            def extract_budget(text: str):
+                t = text.lower()
+                if any(k in t for k in ["lakh", "lac", "crore", "₹", "rs"]):
+                    return text
+                return None
+
+            def extract_location(text: str):
+                """
+                ELITE FIX
+
+                ✔ Works for lowercase cities (hyderabad, vizag)
+                ✔ Avoids false negatives
+                ✔ Simple + reliable
+                """
+
+                text = text.strip()
+
+                if not text:
+                    return None
+
+                # allow short location phrases
+                if len(text.split()) <= 5:
+                    return text[:100]
+
+                return None
+
+            def extract_timeline(text: str):
+                t = text.lower()
+                if any(k in t for k in ["month", "months", "week", "weeks", "immediate"]):
+                    return text
+                return None
+
+            # ───── auto extract into session
+            if not context_data.get("budget"):
+                b = extract_budget(clean_message)
+                if b:
+                    context_data["budget"] = b
+
+            if not context_data.get("location"):
+                l = extract_location(clean_message)
+                if l:
+                    context_data["location"] = l
+
+            if not context_data.get("timeline"):
+                t = extract_timeline(clean_message)
+                if t:
+                    context_data["timeline"] = t
+
+            session.context_data = context_data
+
+            # ───── 🔥 QUALIFICATION FLOW (BEFORE FSM)
+            if intent in LEAD_TRIGGER_INTENTS:
+
+                if not context_data.get("budget"):
+                    return ChatResponse(
+                        session_id=session.id,
+                        message="Great! What is your budget?",
+                        intent=intent,
+                        lead_fsm_state=session.lead_fsm_state,
+                        retrieved_chunk_ids=[],
+                        retrieval_trace_id=None,
+                    )
+
+                if not context_data.get("location"):
+                    return ChatResponse(
+                        session_id=session.id,
+                        message="Which location are you looking for?",
+                        intent=intent,
+                        lead_fsm_state=session.lead_fsm_state,
+                        retrieved_chunk_ids=[],
+                        retrieval_trace_id=None,
+                    )
+
+                if not context_data.get("timeline"):
+                    return ChatResponse(
+                        session_id=session.id,
+                        message="When are you planning to buy?",
+                        intent=intent,
+                        lead_fsm_state=session.lead_fsm_state,
+                        retrieved_chunk_ids=[],
+                        retrieval_trace_id=None,
+                    )
 
             fsm_state_after, context_data = await _handle_lead_fsm(
                 db=db,
@@ -1286,6 +1474,7 @@ async def process_chat_message(
                 history=history,
                 retrieved_chunks=retrieved_chunks,
                 intent=intent,
+                fsm_state=fsm_state_after.value,
             )
 
             # 🔥 FSM-aware prompt injection

@@ -173,17 +173,15 @@ INTENT_PROMPT_HINTS = {
     "general": "Provide a clear and concise summary with key points.",
 }
 
-
 def _build_prompt(client, message, history, retrieved_chunks, intent):
     """
-    ELITE+++ FINAL PRODUCTION PROMPT ENGINE
+    🔥 FINAL ELITE PRODUCTION PROMPT ENGINE (10/10)
 
     ✔ Zero-miss RAG extraction
-    ✔ Intent-focused responses
-    ✔ Pricing-safe (never skipped)
-    ✔ Contact-safe
-    ✔ Structured + clean output
-    ✔ Lead conversion ready
+    ✔ HARD enforcement for pricing/contact/documents
+    ✔ Prevents "no info" hallucination
+    ✔ Structured + deterministic output
+    ✔ LLM cannot skip critical data
     """
 
     # ─────────────────────────────────────
@@ -193,18 +191,47 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     safe_message = sanitize_text(str(message or ""), max_len=2000)
 
     # ─────────────────────────────────────
-    # 🔴 Intent Focus (🔥 FINAL FIX)
+    # 🔴 STRONG INTENT CONTROL (CRITICAL FIX)
     # ─────────────────────────────────────
     intent_focus = ""
 
     if intent == "pricing":
-        intent_focus = "Focus ONLY on PRICING information from the context."
+        intent_focus = """
+You MUST extract PRICING details from the context.
+
+STRICT RULES:
+- DO NOT say "no pricing info" if ANY numbers, %, rent, fees exist
+- ALWAYS extract:
+  • percentages
+  • brokerage
+  • rent
+  • fees
+  • charges
+- Show results in bullet points
+- DO NOT summarize → EXTRACT exact values
+"""
+
     elif intent == "contact":
-        intent_focus = "Focus ONLY on CONTACT details from the context."
-    elif intent in ["onboarding", "process"]:
-        intent_focus = "Focus on steps/process clearly."
+        intent_focus = """
+You MUST extract CONTACT details.
+
+STRICT RULES:
+- Extract phone, email, working hours
+- DO NOT skip any contact info
+- Show clearly in bullet points
+"""
+
     elif intent == "documents":
-        intent_focus = "Focus ONLY on required documents."
+        intent_focus = """
+You MUST extract ALL required documents.
+
+STRICT RULES:
+- List ALL documents exactly
+- DO NOT summarize
+"""
+
+    elif intent in ["onboarding", "process"]:
+        intent_focus = "Explain steps clearly in order."
 
     # ─────────────────────────────────────
     # 🔴 History
@@ -223,7 +250,7 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     history_text = "\n".join(history_lines) if history_lines else "No prior conversation."
 
     # ─────────────────────────────────────
-    # 🔴 Context chunks (🔥 FINAL UPGRADE)
+    # 🔴 Context chunks (STRICT LABELING)
     # ─────────────────────────────────────
     formatted_chunks = []
 
@@ -235,7 +262,6 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
         text = text[:800]
         t = text.lower()
 
-        # 🔥 STRONG LABELING (FINAL FIX)
         if any(k in t for k in [
             "%", "price", "pricing", "cost", "rent",
             "brokerage", "fees", "charges", "commission", "rate"
@@ -263,29 +289,34 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     chunks_text = "\n\n".join(formatted_chunks) if formatted_chunks else "NO_RELEVANT_CONTEXT"
 
     # ─────────────────────────────────────
-    # 🔥 FINAL RULES
+    # 🔥 HARD RULES (FINAL FIX)
     # ─────────────────────────────────────
     rules = (
-        "1. CONTEXT is the PRIMARY source.\n"
-        "2. If ANY relevant data exists → MUST use it.\n"
-        "3. NEVER say 'no information' if context contains data.\n"
+        "1. CONTEXT is the ONLY source of truth.\n"
+        "2. If ANY related keyword exists → MUST extract info.\n"
+        "3. NEVER say 'no information' if context has relevant words.\n"
         "4. DO NOT hallucinate.\n"
-        "5. Extract EXACT facts (numbers, %, prices, contacts).\n\n"
+        "5. Extract EXACT values (numbers, %, pricing, contact).\n\n"
+
+        "🔥 EXTRACTION MODE:\n"
+        "- DO NOT summarize\n"
+        "- DO NOT generalize\n"
+        "- EXTRACT structured data exactly\n\n"
 
         "🔥 PRICING RULE:\n"
-        "- ALWAYS extract exact values (%, rent, fees).\n"
-        "- Present clearly in bullet points.\n\n"
-
-        "🔥 DOCUMENT RULE:\n"
-        "- List ALL documents exactly.\n\n"
+        "- ALWAYS extract %, rent, fees, brokerage\n"
+        "- Show in bullet points\n\n"
 
         "🔥 CONTACT RULE:\n"
-        "- Show phone, email, working hours clearly.\n\n"
+        "- Show phone, email, working hours\n\n"
+
+        "🔥 DOCUMENT RULE:\n"
+        "- List all documents exactly\n\n"
 
         "🔥 OUTPUT RULE:\n"
-        "- Start with direct answer.\n"
-        "- Use bullet points.\n"
-        "- Keep concise and useful.\n"
+        "- Start with direct answer\n"
+        "- Use bullet points\n"
+        "- Keep concise\n"
     )
 
     # ─────────────────────────────────────

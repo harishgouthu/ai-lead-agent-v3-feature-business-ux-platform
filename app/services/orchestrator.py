@@ -176,16 +176,14 @@ INTENT_PROMPT_HINTS = {
 
 def _build_prompt(client, message, history, retrieved_chunks, intent):
     """
-    ELITE+++ PRODUCTION PROMPT ENGINE
+    ELITE+++ FINAL PRODUCTION PROMPT ENGINE
 
-    ✔ RAG grounded
-    ✔ Conversational (non-robotic)
-    ✔ Lead-conversion optimized
-    ✔ FSM-aware compatible
-    ✔ Token safe
-    ✔ Injection resistant
-    ✔ Business-focused responses
-    ✔ STRICT context extraction enforced
+    ✔ Zero-miss RAG extraction
+    ✔ Intent-focused responses
+    ✔ Pricing-safe (never skipped)
+    ✔ Contact-safe
+    ✔ Structured + clean output
+    ✔ Lead conversion ready
     """
 
     # ─────────────────────────────────────
@@ -195,7 +193,21 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     safe_message = sanitize_text(str(message or ""), max_len=2000)
 
     # ─────────────────────────────────────
-    # 🔴 History (short + clean)
+    # 🔴 Intent Focus (🔥 FINAL FIX)
+    # ─────────────────────────────────────
+    intent_focus = ""
+
+    if intent == "pricing":
+        intent_focus = "Focus ONLY on PRICING information from the context."
+    elif intent == "contact":
+        intent_focus = "Focus ONLY on CONTACT details from the context."
+    elif intent in ["onboarding", "process"]:
+        intent_focus = "Focus on steps/process clearly."
+    elif intent == "documents":
+        intent_focus = "Focus ONLY on required documents."
+
+    # ─────────────────────────────────────
+    # 🔴 History
     # ─────────────────────────────────────
     history_lines = []
     for m in history[-5:]:
@@ -211,114 +223,92 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
     history_text = "\n".join(history_lines) if history_lines else "No prior conversation."
 
     # ─────────────────────────────────────
-    # 🔴 Context chunks (RAG)
+    # 🔴 Context chunks (🔥 FINAL UPGRADE)
     # ─────────────────────────────────────
-    safe_chunks = []
+    formatted_chunks = []
 
     for chunk in retrieved_chunks[:8]:
         text = str(chunk or "").strip()
-        if text:
-            safe_chunks.append(text[:800])
+        if not text:
+            continue
 
-    if safe_chunks:
-        chunks_text = "\n\n".join(
-            f"[SOURCE {i + 1}]\n{chunk}"
-            for i, chunk in enumerate(safe_chunks)
-        )
-    else:
-        chunks_text = "NO_RELEVANT_CONTEXT"
+        text = text[:800]
+        t = text.lower()
 
-    has_context = chunks_text != "NO_RELEVANT_CONTEXT"
+        # 🔥 STRONG LABELING (FINAL FIX)
+        if any(k in t for k in [
+            "%", "price", "pricing", "cost", "rent",
+            "brokerage", "fees", "charges", "commission", "rate"
+        ]):
+            formatted_chunks.append(f"[PRICING]\n{text}")
+
+        elif any(k in t for k in [
+            "@", "phone", "contact", "+91", "email"
+        ]):
+            formatted_chunks.append(f"[CONTACT]\n{text}")
+
+        elif any(k in t for k in [
+            "step", "process", "timeline"
+        ]):
+            formatted_chunks.append(f"[PROCESS]\n{text}")
+
+        elif any(k in t for k in [
+            "document", "pan", "aadhaar", "kyc"
+        ]):
+            formatted_chunks.append(f"[DOCUMENTS]\n{text}")
+
+        else:
+            formatted_chunks.append(f"[INFO]\n{text}")
+
+    chunks_text = "\n\n".join(formatted_chunks) if formatted_chunks else "NO_RELEVANT_CONTEXT"
 
     # ─────────────────────────────────────
-    # 🔥 ELITE RULES (CRITICAL UPGRADE)
+    # 🔥 FINAL RULES
     # ─────────────────────────────────────
     rules = (
-        "1. CONTEXT is the PRIMARY and MOST IMPORTANT source.\n"
-        "2. If ANY relevant information exists in CONTEXT → you MUST use it.\n"
-        "3. NEVER ignore CONTEXT when answering.\n"
-        "4. NEVER say 'I don’t have information' if CONTEXT contains relevant data.\n"
-        "5. If partial information exists → extract and present it clearly.\n"
-        "6. DO NOT hallucinate or invent details.\n"
-        "7. DO NOT use external knowledge if CONTEXT is available.\n"
-        "8. Extract concrete facts (numbers, percentages, prices, fees, contacts, documents).\n"
-        "9. Prefer facts over explanations.\n"
-        "10. Keep answers SHORT, clear, and structured.\n"
-        "\n"
+        "1. CONTEXT is the PRIMARY source.\n"
+        "2. If ANY relevant data exists → MUST use it.\n"
+        "3. NEVER say 'no information' if context contains data.\n"
+        "4. DO NOT hallucinate.\n"
+        "5. Extract EXACT facts (numbers, %, prices, contacts).\n\n"
 
-        "🔥 PRICING / DATA EXTRACTION (VERY IMPORTANT):\n"
-        "11. For pricing, cost, fees, or charges:\n"
-        "    → ALWAYS extract exact numbers, percentages, and amounts from CONTEXT.\n"
-        "    → Present them clearly using bullet points.\n"
-        "    → NEVER generalize or skip details.\n"
-        "\n"
+        "🔥 PRICING RULE:\n"
+        "- ALWAYS extract exact values (%, rent, fees).\n"
+        "- Present clearly in bullet points.\n\n"
 
-        "🔥 DOCUMENTS / REQUIREMENTS (CRITICAL):\n"
-        "12. If the question is about documents, KYC, requirements, or proofs:\n"
-        "    → Extract ALL required documents from CONTEXT.\n"
-        "    → List them clearly as bullet points.\n"
-        "    → DO NOT miss any item.\n"
-        "    → DO NOT summarize into vague phrases.\n"
-        "    → Keep document names EXACT (e.g., PAN Card, Aadhaar Card).\n"
-        "\n"
+        "🔥 DOCUMENT RULE:\n"
+        "- List ALL documents exactly.\n\n"
 
-        "🔥 CONTACT EXTRACTION:\n"
-        "13. If contact details exist in CONTEXT:\n"
-        "    → Show phone, email, and working hours clearly.\n"
-        "    → Do NOT hide or summarize them.\n"
-        "\n"
+        "🔥 CONTACT RULE:\n"
+        "- Show phone, email, working hours clearly.\n\n"
 
-        "🔥 PROCESS / ONBOARDING:\n"
-        "14. If steps or process exist:\n"
-        "    → Present them in numbered steps (1, 2, 3...).\n"
-        "    → Keep sequence intact.\n"
-        "\n"
-
-        "🔥 RESPONSE QUALITY:\n"
-        "15. Use bullet points for multiple items.\n"
-        "16. Avoid robotic phrases like 'Based on the provided context'.\n"
-        "17. Sound natural, helpful, and professional.\n"
-        "\n"
-
-        "🔥 LEAD CONVERSION RULES:\n"
-        "18. If user shows intent (pricing, inquiry, booking, contact):\n"
-        "    → Gently guide towards next step.\n"
-        "    → Optionally ask for name and phone number.\n"
-        "19. Do NOT be pushy.\n"
-        "\n"
-
-        "🔥 FALLBACK BEHAVIOR:\n"
-        "20. ONLY say 'no information available' IF CONTEXT is truly empty.\n"
-        "21. If CONTEXT exists → ALWAYS provide an answer from it.\n"
-        "\n"
-
-        "🔥 OUTPUT STYLE:\n"
-        "22. Start with a direct answer.\n"
-        "23. Then add key details in bullet points.\n"
-        "24. Optionally end with a helpful follow-up.\n"
+        "🔥 OUTPUT RULE:\n"
+        "- Start with direct answer.\n"
+        "- Use bullet points.\n"
+        "- Keep concise and useful.\n"
     )
 
     # ─────────────────────────────────────
     # 🔥 FINAL PROMPT
     # ─────────────────────────────────────
     prompt = (
-        f"You are an intelligent, friendly, and professional AI assistant for {client.name}.\n"
-        "Your job is to provide clear, accurate answers AND guide users helpfully.\n\n"
+        f"You are a professional AI assistant for {client.name}.\n\n"
 
-        f"Instruction: {intent_hint}\n\n"
+        f"Instruction: {intent_hint}\n"
+        f"{intent_focus}\n\n"
 
         "========================\n"
-        "📚 CONTEXT (PRIMARY SOURCE)\n"
+        "📚 CONTEXT\n"
         "========================\n"
         f"{chunks_text}\n\n"
 
         "========================\n"
-        "🕘 CONVERSATION HISTORY\n"
+        "🕘 HISTORY\n"
         "========================\n"
         f"{history_text}\n\n"
 
         "========================\n"
-        "📌 RULES (STRICT)\n"
+        "📌 RULES\n"
         "========================\n"
         f"{rules}\n\n"
 
@@ -328,19 +318,12 @@ def _build_prompt(client, message, history, retrieved_chunks, intent):
         f"{safe_message}\n\n"
 
         "========================\n"
-        "🧠 RESPONSE STYLE\n"
-        "========================\n"
-        "- Natural and conversational\n"
-        "- Clear and structured\n"
-        "- Focus on useful information\n"
-        "- Avoid unnecessary explanations\n\n"
-
-        "========================\n"
         "✅ FINAL ANSWER\n"
         "========================\n"
     )
 
     return prompt
+
 
 def _get_required_fields(client: Client) -> list[str]:
     fields = getattr(client, "required_lead_fields", None)
@@ -1190,25 +1173,49 @@ async def process_chat_message(
                     if retrieval and retrieval.chunks:
                         unique_chunks = list({c.id: c for c in retrieval.chunks}.values())
 
-                        structured = [
-                            c for c in unique_chunks
-                            if str(
+                        # 🔥 ELITE: INTENT-AWARE PRIORITIZATION (FINAL FIX)
+
+                        def get_type(c):
+                            return str(
                                 getattr(
                                     getattr(c, "content_type", None),
                                     "value",
-                                    getattr(c, "content_type", ""),
+                                    getattr(c, "content_type", "")
                                 )
-                            ).lower() in ["pricing", "contact", "documents"]
+                            ).lower()
+
+                        # 🔥 STEP 1 — Intent-based ordering
+                        if intent == "pricing":
+                            priority = [c for c in unique_chunks if get_type(c) == "pricing"]
+                            others = [c for c in unique_chunks if get_type(c) != "pricing"]
+                            unique_chunks = priority + others
+
+                        elif intent == "contact":
+                            priority = [c for c in unique_chunks if get_type(c) == "contact"]
+                            others = [c for c in unique_chunks if get_type(c) != "contact"]
+                            unique_chunks = priority + others
+
+                        elif intent == "documents":
+                            priority = [c for c in unique_chunks if get_type(c) == "documents"]
+                            others = [c for c in unique_chunks if get_type(c) != "documents"]
+                            unique_chunks = priority + others
+
+                        # 🔥 STEP 2 — Secondary priority
+                        structured = [
+                            c for c in unique_chunks
+                            if get_type(c) in ["pricing", "contact", "documents"]
                         ]
+
                         others = [c for c in unique_chunks if c not in structured]
+
                         unique_chunks = structured + others
 
+                        # 🔥 STEP 3 — Build final chunks
                         retrieved_chunks = [
                             str(c.content).strip()[:1000]
                             for c in unique_chunks[:8]
                             if getattr(c, "content", None)
                         ]
-
                         retrieved_chunk_ids = [int(c.id) for c in unique_chunks]
                         retrieval_trace_id = retrieval.trace_id
                         retrieval_ms = retrieval.retrieval_ms

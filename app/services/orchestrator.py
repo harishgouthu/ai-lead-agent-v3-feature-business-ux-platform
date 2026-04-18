@@ -423,6 +423,7 @@ async def _handle_lead_fsm(
     message: str,
     intent: str,
     client: Client,
+    is_low_intent: bool = False,
 ) -> tuple[LeadFSMState, dict[str, Any]]:
     """
     ELITE++ PRODUCTION FSM
@@ -465,7 +466,8 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     # 🚀 START FLOW
     # ─────────────────────────────
-    if intent in LEAD_TRIGGER_INTENTS:
+    if intent in LEAD_TRIGGER_INTENTS and not is_low_intent:
+        # run qualification (budget/location/timeline):
 
         # 🟢 START
         if fsm_state == LeadFSMState.idle:
@@ -1279,7 +1281,19 @@ async def process_chat_message(
             session.context_data = context_data
 
             # ───── 🔥 QUALIFICATION FLOW (BEFORE FSM)
-            if intent in LEAD_TRIGGER_INTENTS:
+            LOW_INTENT_PATTERNS = [
+                "what is",
+                "who is",
+                "tell me about",
+                "about",
+                "information",
+                "details",
+            ]
+
+            msg_lower = clean_message.lower()
+            is_low_intent = any(p in msg_lower for p in LOW_INTENT_PATTERNS)
+
+            if intent in LEAD_TRIGGER_INTENTS and not is_low_intent:
 
                 if not context_data.get("budget"):
                     return ChatResponse(
@@ -1317,6 +1331,7 @@ async def process_chat_message(
                 message=clean_message,
                 intent=intent,
                 client=client,
+                is_low_intent=is_low_intent,
             )
 
             session.lead_fsm_state = fsm_state_after

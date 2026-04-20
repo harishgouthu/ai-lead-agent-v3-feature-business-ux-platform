@@ -298,7 +298,11 @@ You MUST extract ALL required documents clearly.
         else:
             formatted_chunks.append(f"[INFO]\n{text}")
 
-    chunks_text = "\n\n".join(formatted_chunks) if formatted_chunks else "NO_RELEVANT_CONTEXT"
+    chunks_text = (
+        "\n\n".join(formatted_chunks)
+        if formatted_chunks
+        else "No specific context found. Provide a helpful general answer."
+    )
 
     # ─────────────────────────────
     # 🔥 FINAL RULES (LESS RESTRICTIVE = BETTER UX)
@@ -1128,7 +1132,7 @@ async def process_chat_message(
                     intent="general",
                     lead_fsm_state=LeadFSMState.idle,
                     retrieved_chunk_ids=[],
-                    retrieval_trace_id=0,
+                    retrieval_trace_id=None,
                 )
 
             LOW_INTENT_PATTERNS = [
@@ -1191,15 +1195,20 @@ async def process_chat_message(
                         except Exception:
                             parsed_state = LeadFSMState.idle
 
-                        raw_trace_id = payload.get("retrieval_trace_id", 0)
-                        try:
-                            parsed_trace_id = int(raw_trace_id or 0)
-                        except Exception:
-                            parsed_trace_id = 0
+                        raw_trace_id = payload.get("retrieval_trace_id")
+                        parsed_trace_id = None
+                        if raw_trace_id is not None:
+                            try:
+                                parsed_trace_id = int(raw_trace_id)
+                            except Exception:
+                                parsed_trace_id = None
 
                         return ChatResponse(
                             session_id=str(payload.get("session_id") or session_id),
-                            message=str(payload.get("message") or ""),
+                            message=str(payload.get("message") or "").strip() or (
+                                f"{client.name} is a company that provides services and solutions. "
+                                "How can I help you further?"
+                            ),
                             intent=str(payload.get("intent") or "general"),
                             lead_fsm_state=parsed_state,
                             retrieved_chunk_ids=[
@@ -1231,7 +1240,7 @@ async def process_chat_message(
                         intent="general",
                         lead_fsm_state=session.lead_fsm_state,
                         retrieved_chunk_ids=[],
-                        retrieval_trace_id=0,
+                        retrieval_trace_id=None,
                     )
 
                 return ChatResponse(
@@ -1240,7 +1249,7 @@ async def process_chat_message(
                     intent="general",
                     lead_fsm_state=session.lead_fsm_state,
                     retrieved_chunk_ids=[],
-                    retrieval_trace_id=0,
+                    retrieval_trace_id=None,
                 )
 
             user_message = ChatMessage(
@@ -1313,7 +1322,7 @@ async def process_chat_message(
 
             retrieved_chunks: list[str] = []
             retrieved_chunk_ids: list[int] = []
-            retrieval_trace_id = 0
+            retrieval_trace_id: int | None = None
 
             skip_retrieval = fsm_state_after in (
                 LeadFSMState.collecting,
@@ -1350,37 +1359,12 @@ async def process_chat_message(
                             except Exception:
                                 pass
                         try:
-                            retrieval_trace_id = int(getattr(retrieval, "trace_id", 0) or 0)
+                            trace_value = getattr(retrieval, "trace_id", None)
+                            retrieval_trace_id = int(trace_value) if trace_value else None
                         except Exception:
-                            retrieval_trace_id = 0
+                            retrieval_trace_id = None
                 except Exception as exc:
                     logger.exception("retrieval_failed: %s", str(exc))
-
-            if not retrieved_chunks and intent == "general":
-                assistant_text = (
-                    f"{client.name} is here to help with services, pricing, and contact details. "
-                    f"Tell me what you'd like to know about {client.name}."
-                )
-                db.add(
-                    ChatMessage(
-                        session_id=session_id,
-                        role=MessageRole.assistant,
-                        content=assistant_text,
-                        tokens_used=token_count(assistant_text),
-                    )
-                )
-                session.context_data = context_data
-                await db.flush()
-                await db.commit()
-
-                return ChatResponse(
-                    session_id=session_id,
-                    message=assistant_text,
-                    intent=intent,
-                    lead_fsm_state=fsm_state_after,
-                    retrieved_chunk_ids=retrieved_chunk_ids,
-                    retrieval_trace_id=0,
-                )
 
             history = (
                 await db.execute(
@@ -1424,6 +1408,10 @@ async def process_chat_message(
                 f"Thanks for your message to {client.name}. I can help with services, pricing, and contact info. "
                 f"Tell me what you'd like to know about {client.name}."
             )
+            hard_fallback = (
+                f"{client.name} is a company that provides services and solutions. "
+                "How can I help you further?"
+            )
 
             assistant_text = ""
             for _attempt in range(2):
@@ -1435,10 +1423,36 @@ async def process_chat_message(
                     if assistant_text and assistant_text.strip():
                         break
                 except Exception as exc:
-                    logger.exception("llm_failed: %s", str(exc))
+                    logger.exception(
+                        "llm_failed",
+                        extra={"client_id": client_id, "session_id": session_id, "error": str(exc)},
+                    )
 
             if not assistant_text or not assistant_text.strip():
-                assistant_text = fallback
+                logger.warning(
+                    "llm_empty_response_fallback",
+                    extra={"client_id": client_id, "session_id": session_id, "intent": intent},
+                )
+                if retrieved_chunks:
+                    assistant_text = str(retrieved_chunks[0]).strip()
+                    logger.info(
+                        "assistant_fallback_using_retrieved_chunk",
+                        extra={"client_id": client_id, "session_id": session_id},
+                    )
+                else:
+                    assistant_text = hard_fallback
+                    logger.info(
+                        "assistant_fallback_using_hardcoded_safe_response",
+                        extra={"client_id": client_id, "session_id": session_id},
+                    )
+
+            if not assistant_text or not assistant_text.strip():
+                # Final hard guarantee: never return an empty assistant response.
+                assistant_text = hard_fallback
+                logger.warning(
+                    "assistant_final_safety_fallback_used",
+                    extra={"client_id": client_id, "session_id": session_id},
+                )
 
             db.add(
                 ChatMessage(
@@ -1482,7 +1496,17 @@ async def process_chat_message(
     except Exception as exc:
         await db.rollback()
         logger.exception("chat_pipeline_failed: %s", str(exc))
-        raise
+        return ChatResponse(
+            session_id=str(session_external_id or ""),
+            message=(
+                f"{client.name} is a company that provides services and solutions. "
+                "How can I help you further?"
+            ),
+            intent="general",
+            lead_fsm_state=LeadFSMState.idle,
+            retrieved_chunk_ids=[],
+            retrieval_trace_id=None,
+        )
 
     finally:
         if lock_acquired:

@@ -1013,6 +1013,12 @@ async def retrieve_with_trace(
         valid_ids = set(candidate_embedding_ids)
         score_map = {eid: score for eid, score in score_map.items() if eid in valid_ids}
         ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
+        if not ranked and candidate_embedding_ids:
+            # Ensure deterministic fallback instead of returning empty retrieval.
+            ranked = [
+                (eid, 1 / (60 + rank))
+                for rank, eid in enumerate(candidate_embedding_ids, start=1)
+            ]
 
         embedding_ids = [eid for eid, _ in ranked][:100]
 
@@ -1094,10 +1100,21 @@ async def retrieve_with_trace(
         if _is_contact_query(query) and not chunks:
             fallback_rows = (await db.execute(
                 select(DocumentChunk)
+                .join(Document, and_(
+                    Document.id == DocumentChunk.document_id,
+                    Document.client_id == DocumentChunk.client_id,
+                ))
                 .where(
                     DocumentChunk.client_id == request.client_id,
                     DocumentChunk.content_type == ContentTypeEnum.contact,
-                ).limit(request.top_k)
+                    DocumentChunk.deleted_at.is_(None),
+                    Document.deleted_at.is_(None),
+                    DocumentChunk.document_version == Document.version,
+                    DocumentChunk.embedding_id.is_not(None),
+                    DocumentChunk.embedding_status == "indexed",
+                )
+                .order_by(DocumentChunk.id.desc())
+                .limit(request.top_k)
             )).scalars().all()
 
             chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]

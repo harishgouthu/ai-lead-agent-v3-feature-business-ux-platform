@@ -875,7 +875,34 @@ async def retrieve_with_trace(
     query = _normalize_query(request.query)
 
     if not query or len(query) < 3:
-        return RetrievalResult([], [], 0, 0)
+        fallback_rows = (
+            await db.execute(
+                select(DocumentChunk)
+                .join(
+                    Document,
+                    and_(
+                        Document.id == DocumentChunk.document_id,
+                        Document.client_id == DocumentChunk.client_id,
+                    ),
+                )
+                .where(
+                    DocumentChunk.client_id == request.client_id,
+                    DocumentChunk.deleted_at.is_(None),
+                    Document.deleted_at.is_(None),
+                    DocumentChunk.document_version == Document.version,
+                )
+                .order_by(DocumentChunk.id.desc())
+                .limit(1)
+            )
+        ).scalars().all()
+        if fallback_rows:
+            return RetrievalResult(
+                chunks=[DocumentChunkResponse.model_validate(fallback_rows[0])],
+                scores=[0.5],
+                trace_id=0,
+                retrieval_ms=int((perf_counter() - started) * 1000),
+            )
+        return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
 
     intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
 
@@ -982,7 +1009,34 @@ async def retrieve_with_trace(
         candidate_embedding_ids = [str(eid) for eid, _ in deduped][:100]
 
         if not candidate_embedding_ids:
-            return RetrievalResult([], [], 0, 0)
+            fallback_rows = (
+                await db.execute(
+                    select(DocumentChunk)
+                    .join(
+                        Document,
+                        and_(
+                            Document.id == DocumentChunk.document_id,
+                            Document.client_id == DocumentChunk.client_id,
+                        ),
+                    )
+                    .where(
+                        DocumentChunk.client_id == request.client_id,
+                        DocumentChunk.deleted_at.is_(None),
+                        Document.deleted_at.is_(None),
+                        DocumentChunk.document_version == Document.version,
+                    )
+                    .order_by(DocumentChunk.id.desc())
+                    .limit(1)
+                )
+            ).scalars().all()
+            if fallback_rows:
+                return RetrievalResult(
+                    chunks=[DocumentChunkResponse.model_validate(fallback_rows[0])],
+                    scores=[0.5],
+                    trace_id=0,
+                    retrieval_ms=int((perf_counter() - started) * 1000),
+                )
+            return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
 
         query_vec = await _embed_query(query)
 
@@ -1263,4 +1317,31 @@ async def retrieve_with_trace(
                 )
         except Exception:
             pass
+        fallback_rows = (
+            await db.execute(
+                select(DocumentChunk)
+                .join(
+                    Document,
+                    and_(
+                        Document.id == DocumentChunk.document_id,
+                        Document.client_id == DocumentChunk.client_id,
+                    ),
+                )
+                .where(
+                    DocumentChunk.client_id == request.client_id,
+                    DocumentChunk.deleted_at.is_(None),
+                    Document.deleted_at.is_(None),
+                    DocumentChunk.document_version == Document.version,
+                )
+                .order_by(DocumentChunk.id.desc())
+                .limit(1)
+            )
+        ).scalars().all()
+        if fallback_rows:
+            return RetrievalResult(
+                chunks=[DocumentChunkResponse.model_validate(fallback_rows[0])],
+                scores=[0.5],
+                trace_id=0,
+                retrieval_ms=int((perf_counter() - started) * 1000),
+            )
         return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))

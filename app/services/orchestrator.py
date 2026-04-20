@@ -1108,6 +1108,7 @@ async def process_chat_message(
     session_external_id: str,
     channel: ChannelEnum,
 ) -> ChatResponse:
+    client_name = str(getattr(client, "name", "") or "Our team")
     pipeline_lock_key = f"chat_pipeline:{client_id}:{session_external_id}"
     lock_acquired = False
 
@@ -1206,7 +1207,7 @@ async def process_chat_message(
                         return ChatResponse(
                             session_id=str(payload.get("session_id") or session_id),
                             message=str(payload.get("message") or "").strip() or (
-                                f"{client.name} is a company that provides services and solutions. "
+                                f"{client_name} is a company that provides services and solutions. "
                                 "How can I help you further?"
                             ),
                             intent=str(payload.get("intent") or "general"),
@@ -1245,7 +1246,7 @@ async def process_chat_message(
 
                 return ChatResponse(
                     session_id=session_id,
-                    message=f"We're still processing your request for {client.name}. Please retry in a few seconds.",
+                    message=f"We're still processing your request for {client_name}. Please retry in a few seconds.",
                     intent="general",
                     lead_fsm_state=session.lead_fsm_state,
                     retrieved_chunk_ids=[],
@@ -1270,6 +1271,10 @@ async def process_chat_message(
             intent = _normalize_intent(raw_intent)
             if is_low_intent and intent not in {"pricing", "contact", "services"}:
                 intent = "general"
+            logger.debug(
+                "chat_intent_classified",
+                extra={"client_id": client_id, "session_id": session_id, "intent": intent},
+            )
 
             fsm_state_after, context_data = await _handle_lead_fsm(
                 db=db,
@@ -1280,6 +1285,14 @@ async def process_chat_message(
                 is_low_intent=is_low_intent,
             )
             session.lead_fsm_state = fsm_state_after
+            logger.debug(
+                "chat_fsm_state_updated",
+                extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
+                    "fsm_state": fsm_state_after.value,
+                },
+            )
 
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
@@ -1365,6 +1378,14 @@ async def process_chat_message(
                             retrieval_trace_id = None
                 except Exception as exc:
                     logger.exception("retrieval_failed: %s", str(exc))
+            logger.debug(
+                "chat_retrieval_completed",
+                extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
+                    "retrieval_count": len(retrieved_chunks),
+                },
+            )
 
             history = (
                 await db.execute(
@@ -1405,11 +1426,11 @@ async def process_chat_message(
                 )
 
             fallback = (
-                f"Thanks for your message to {client.name}. I can help with services, pricing, and contact info. "
-                f"Tell me what you'd like to know about {client.name}."
+                f"Thanks for your message to {client_name}. I can help with services, pricing, and contact info. "
+                f"Tell me what you'd like to know about {client_name}."
             )
             hard_fallback = (
-                f"{client.name} is a company that provides services and solutions. "
+                f"{client_name} is a company that provides services and solutions. "
                 "How can I help you further?"
             )
 
@@ -1434,7 +1455,7 @@ async def process_chat_message(
                     extra={"client_id": client_id, "session_id": session_id, "intent": intent},
                 )
                 if retrieved_chunks:
-                    assistant_text = str(retrieved_chunks[0]).strip()
+                    assistant_text = str(retrieved_chunks[0]).strip()[:500]
                     logger.info(
                         "assistant_fallback_using_retrieved_chunk",
                         extra={"client_id": client_id, "session_id": session_id},
@@ -1499,7 +1520,7 @@ async def process_chat_message(
         return ChatResponse(
             session_id=str(session_external_id or ""),
             message=(
-                f"{client.name} is a company that provides services and solutions. "
+                f"{client_name} is a company that provides services and solutions. "
                 "How can I help you further?"
             ),
             intent="general",

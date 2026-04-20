@@ -1177,8 +1177,8 @@ async def process_chat_message(
                 raise RuntimeError("session_id_generation_failed")
 
             redis = await get_redis_pool()
-            message_hash = hashlib.sha256(clean_message.encode()).hexdigest()
-            idem_key = f"idem:{client_id}:{session_external_id}:{message_hash}"
+            raw = f"{client_id}:{session_external_id}:{clean_message}"
+            idem_key = hashlib.sha256(raw.encode()).hexdigest()
             idem_response_key = f"{idem_key}:response"
 
             reserved = await redis.set(idem_key, "processing", ex=30, nx=True)

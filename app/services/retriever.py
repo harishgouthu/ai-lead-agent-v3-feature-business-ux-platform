@@ -1014,6 +1014,9 @@ async def retrieve_with_trace(
         score_map = {eid: score for eid, score in score_map.items() if eid in valid_ids}
         ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
 
+        if not ranked and deduped:
+            ranked = [(str(eid), 1e-6) for eid, _ in deduped[: max(request.top_k * 2, 10)]]
+
         embedding_ids = [eid for eid, _ in ranked][:100]
 
         chunk_rows = (
@@ -1092,13 +1095,26 @@ async def retrieve_with_trace(
                         break
 
         if _is_contact_query(query) and not chunks:
-            fallback_rows = (await db.execute(
-                select(DocumentChunk)
-                .where(
-                    DocumentChunk.client_id == request.client_id,
-                    DocumentChunk.content_type == ContentTypeEnum.contact,
-                ).limit(request.top_k)
-            )).scalars().all()
+            fallback_rows = (
+                await db.execute(
+                    select(DocumentChunk)
+                    .join(
+                        Document,
+                        and_(
+                            Document.id == DocumentChunk.document_id,
+                            Document.client_id == DocumentChunk.client_id,
+                        ),
+                    )
+                    .where(
+                        DocumentChunk.client_id == request.client_id,
+                        DocumentChunk.content_type == ContentTypeEnum.contact,
+                        DocumentChunk.deleted_at.is_(None),
+                        Document.deleted_at.is_(None),
+                        DocumentChunk.document_version == Document.version,
+                    )
+                    .limit(request.top_k)
+                )
+            ).scalars().all()
 
             chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
             scores = [1.0] * len(chunks)

@@ -457,7 +457,12 @@ async def _handle_lead_fsm(
         "purchase",
     }
 
-    if intent in HIGH_INTENT and not is_low_intent:
+    should_progress = (
+        (intent in HIGH_INTENT and not is_low_intent)
+        or fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming)
+    )
+
+    if should_progress:
         # run qualification (budget/location/timeline):
 
         # 🟢 START
@@ -1162,6 +1167,7 @@ async def process_chat_message(
                 await db.flush()
 
             session_id = session.id
+            fsm_state_before = session.lead_fsm_state
 
             # ───────── USER MESSAGE ─────────
             user_message = ChatMessage(
@@ -1239,37 +1245,22 @@ async def process_chat_message(
 
             # ───────── QUALIFICATION ─────────
             # ✅ FIX 5: Add confidence guard
+            qualification_prompt = None
             if intent in LEAD_TRIGGER_INTENTS and not is_low_intent and confidence > 0.7:
 
                 if not context_data.get("budget"):
-                    return ChatResponse(
-                        session_id=session.id,
-                        message="Great! What is your budget?",
-                        intent=intent,
-                        lead_fsm_state=session.lead_fsm_state,
-                        retrieved_chunk_ids=[],
-                        retrieval_trace_id=None,
-                    )
+                    qualification_prompt = "Great! What is your budget?"
 
-                if not context_data.get("location"):
-                    return ChatResponse(
-                        session_id=session.id,
-                        message="Which location are you looking for?",
-                        intent=intent,
-                        lead_fsm_state=session.lead_fsm_state,
-                        retrieved_chunk_ids=[],
-                        retrieval_trace_id=None,
-                    )
+                elif not context_data.get("location"):
+                    location = clean_message.strip()
+                    if len(location) >= 3 and location.lower() not in GREETING_WORDS:
+                        context_data["location"] = location
+                        session.context_data = context_data
+                    else:
+                        qualification_prompt = "Which location are you looking for?"
 
-                if not context_data.get("timeline"):
-                    return ChatResponse(
-                        session_id=session.id,
-                        message="When are you planning to buy?",
-                        intent=intent,
-                        lead_fsm_state=session.lead_fsm_state,
-                        retrieved_chunk_ids=[],
-                        retrieval_trace_id=None,
-                    )
+                elif not context_data.get("timeline"):
+                    qualification_prompt = "When are you planning to buy?"
 
             # ───────── FSM ─────────
             fsm_state_after, context_data = await _handle_lead_fsm(
@@ -1284,6 +1275,38 @@ async def process_chat_message(
             session.lead_fsm_state = fsm_state_after
             session.context_data = context_data
             await db.flush()
+
+            if qualification_prompt and fsm_state_after in (LeadFSMState.idle, LeadFSMState.captured):
+                assistant_text = qualification_prompt
+                assistant_message = ChatMessage(
+                    session_id=session_id,
+                    role=MessageRole.assistant,
+                    content=assistant_text,
+                    tokens_used=token_count(assistant_text),
+                )
+                db.add(assistant_message)
+                await db.commit()
+
+                try:
+                    await enqueue_analytics_event(
+                        client_id=client_id,
+                        intent=intent,
+                        total_tokens=user_message.tokens_used + assistant_message.tokens_used,
+                        retrieval_ms=0,
+                        lead_captured=False,
+                        event_id=event_id,
+                    )
+                except Exception:
+                    logger.exception("analytics_enqueue_failed")
+
+                return ChatResponse(
+                    session_id=session_id,
+                    message=assistant_text,
+                    intent=intent,
+                    lead_fsm_state=fsm_state_after,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                )
 
             # ───────── REMAINING CODE SAME (LLM, retrieval, analytics) ─────────
 

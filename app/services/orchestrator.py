@@ -1088,25 +1088,25 @@ async def process_analytics_batch(ctx, events: list):
 
 
 async def process_chat_message(
-        db: AsyncSession,
-        *,
-        client: Client,
-        client_id: str,
-        message: str,
-        session_external_id: str,
-        channel: ChannelEnum,
+    db: AsyncSession,
+    *,
+    client: Client,
+    client_id: str,
+    message: str,
+    session_external_id: str,
+    channel: ChannelEnum,
 ) -> ChatResponse:
 
     pipeline_lock_key = f"chat_pipeline:{client_id}:{session_external_id}"
     lock_acquired = False
 
     LEAD_TRIGGER_INTENTS = {
-        "lead_capture", "product_inquiry", "pricing",
-        "buy", "purchase", "book", "enquiry", "inquiry",
-        "services", "availability", "consultation",
-        "contact", "callback", "schedule",
-        "onboarding", "signup", "register",
-        "property_search", "site_visit",
+        "lead_capture","product_inquiry","pricing",
+        "buy","purchase","book","enquiry","inquiry",
+        "services","availability","consultation",
+        "contact","callback","schedule",
+        "onboarding","signup","register",
+        "property_search","site_visit",
     }
 
     try:
@@ -1117,13 +1117,15 @@ async def process_chat_message(
         async with asyncio.timeout(60):
 
             # ───────── INPUT ─────────
+            import re
             clean_message = sanitize_text(message or "", max_len=2000)
 
-            # ✅ FIX 1: Remove greetings
-            GREETING_WORDS = {"hi", "hello", "hey"}
-            tokens = clean_message.lower().split()
-            if tokens and tokens[0] in GREETING_WORDS:
-                clean_message = " ".join(tokens[1:]).strip()
+            clean_message = re.sub(
+                r"^(hi|hello|hey)[,\s!]*",
+                "",
+                clean_message,
+                flags=re.I
+            ).strip()
 
             if not clean_message:
                 return ChatResponse(
@@ -1134,6 +1136,20 @@ async def process_chat_message(
                     retrieved_chunk_ids=[],
                     retrieval_trace_id=None,
                 )
+
+            # ───────── LOW INTENT FIRST ─────────
+            LOW_INTENT_PATTERNS = [
+                "what is","who is","tell me about",
+                "about","information","details",
+                "explain","overview",
+            ]
+
+            msg_lower = clean_message.lower()
+
+            is_low_intent = any(
+                re.search(rf"\b{re.escape(p)}\b", msg_lower)
+                for p in LOW_INTENT_PATTERNS
+            )
 
             # ───────── IDEMPOTENCY ─────────
             redis = await get_redis_pool()
@@ -1170,7 +1186,7 @@ async def process_chat_message(
             session_id = session.id
             fsm_state_before = session.lead_fsm_state
 
-            # ───────── USER MESSAGE ─────────
+            # ───────── SAVE USER MESSAGE ─────────
             user_message = ChatMessage(
                 session_id=session_id,
                 role=MessageRole.user,
@@ -1187,58 +1203,24 @@ async def process_chat_message(
             raw_intent, confidence, runner_up, runner_up_score = _coerce_intent_result(
                 classify_intent(clean_message)
             )
+
             intent = _normalize_intent(raw_intent)
 
-            # ✅ FIX 2: Strong low-intent detection
-            LOW_INTENT_PATTERNS = [
-                "what is", "who is", "tell me about",
-                "about", "information", "details",
-                "explain", "overview",
-            ]
-
-            msg_lower = clean_message.lower()
-            is_low_intent = any(
-                msg_lower.startswith(p) or f" {p}" in msg_lower
-                for p in LOW_INTENT_PATTERNS
-            )
-
-            # ✅ FIX 3: Protect informational queries
-            if is_low_intent and confidence < 0.8:
+            # 🔥 OVERRIDE FOR LOW INTENT
+            if is_low_intent:
                 intent = "general"
-
-            logger.info(
-                "intent_detected",
-                extra={
-                    "intent": intent,
-                    "confidence": confidence,
-                    "is_low_intent": is_low_intent,
-                },
-            )
 
             # ───────── CONTEXT ─────────
             context_data = dict(session.context_data or {})
 
-            def extract_budget(text: str):
-                t = text.lower()
-                if any(k in t for k in ["lakh", "lac", "crore", "₹", "rs"]):
+            def extract_budget(text):
+                if any(k in text.lower() for k in ["lakh","lac","crore","₹","rs"]):
                     return text
                 return None
 
-            def extract_timeline(text: str):
-                t = text.lower()
-                if any(k in t for k in ["month", "week", "immediate"]):
+            def extract_timeline(text):
+                if any(k in text.lower() for k in ["month","week","immediate"]):
                     return text
-                return None
-
-            def extract_location(text: str):
-                t = text.strip()
-                if not t:
-                    return None
-                lower_t = t.lower()
-                if " in " in lower_t:
-                    return t.split(" in ", 1)[1].strip()[:120] or None
-                if any(k in lower_t for k in ["location", "area", "city"]):
-                    return t[:120]
                 return None
 
             if not context_data.get("budget"):
@@ -1251,33 +1233,17 @@ async def process_chat_message(
                 if t:
                     context_data["timeline"] = t
 
-            if not context_data.get("location"):
-                l = extract_location(clean_message)
-                if l:
-                    context_data["location"] = l
-
             session.context_data = context_data
 
             # ───────── QUALIFICATION ─────────
-            # ✅ FIX 5: Add confidence guard
             qualification_prompt = None
+
             if intent in LEAD_TRIGGER_INTENTS and not is_low_intent and confidence > 0.7:
 
                 if not context_data.get("budget"):
                     qualification_prompt = "Great! What is your budget?"
 
                 elif not context_data.get("location"):
-
-                    location = clean_message.strip()
-                    if len(location) >= 3 and location.lower() not in GREETING_WORDS:
-                        context_data["location"] = location
-                        session.context_data = context_data
-                    else:
-                        qualification_prompt = "Which location are you looking for?"
-
-                elif not context_data.get("timeline"):
-                    qualification_prompt = "When are you planning to buy?"
-
                     qualification_prompt = "Which location are you looking for?"
 
                 elif not context_data.get("timeline"):
@@ -1292,6 +1258,7 @@ async def process_chat_message(
                 )
                 db.add(assistant_message)
                 await db.commit()
+
                 return ChatResponse(
                     session_id=session.id,
                     message=qualification_prompt,
@@ -1301,9 +1268,7 @@ async def process_chat_message(
                     retrieval_trace_id=None,
                 )
 
-
             # ───────── FSM ─────────
-            fsm_state_before = session.lead_fsm_state
             fsm_state_after, context_data = await _handle_lead_fsm(
                 db=db,
                 session=session,
@@ -1316,6 +1281,7 @@ async def process_chat_message(
             session.lead_fsm_state = fsm_state_after
             session.context_data = context_data
             await db.flush()
+
 
             if qualification_prompt and fsm_state_after in (LeadFSMState.idle, LeadFSMState.captured):
                 assistant_text = qualification_prompt

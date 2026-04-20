@@ -457,11 +457,10 @@ async def _handle_lead_fsm(
         "purchase",
     }
 
-    if intent in HIGH_INTENT and not is_low_intent:
-        # run qualification (budget/location/timeline):
+    should_start_flow = intent in HIGH_INTENT and not is_low_intent
 
-        # 🟢 START
-        if fsm_state == LeadFSMState.idle:
+    # 🟢 START (only from idle)
+    if fsm_state == LeadFSMState.idle and should_start_flow:
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
@@ -477,8 +476,8 @@ async def _handle_lead_fsm(
             context_data["next_field"] = required_fields[0]
             return fsm_state, context_data
 
-        # 🟡 COLLECTING
-        elif fsm_state == LeadFSMState.collecting:
+    # 🟡 COLLECTING (continue regardless of current intent)
+    if fsm_state == LeadFSMState.collecting:
 
             next_field = context_data.get("next_field") or required_fields[0]
             value = raw_value
@@ -541,8 +540,8 @@ async def _handle_lead_fsm(
 
             return fsm_state, context_data
 
-        # 🔵 CONFIRMING
-        elif fsm_state == LeadFSMState.confirming:
+    # 🔵 CONFIRMING (continue regardless of current intent)
+    if fsm_state == LeadFSMState.confirming:
 
             confirm = raw_value.lower()
 
@@ -1223,7 +1222,16 @@ async def process_chat_message(
                     return text
                 return None
 
-            # ✅ FIX 4: REMOVE broken location extractor
+            def extract_location(text: str):
+                t = text.strip()
+                if not t:
+                    return None
+                lower_t = t.lower()
+                if " in " in lower_t:
+                    return t.split(" in ", 1)[1].strip()[:120] or None
+                if any(k in lower_t for k in ["location", "area", "city"]):
+                    return t[:120]
+                return None
 
             if not context_data.get("budget"):
                 b = extract_budget(clean_message)
@@ -1235,43 +1243,47 @@ async def process_chat_message(
                 if t:
                     context_data["timeline"] = t
 
+            if not context_data.get("location"):
+                l = extract_location(clean_message)
+                if l:
+                    context_data["location"] = l
+
             session.context_data = context_data
 
             # ───────── QUALIFICATION ─────────
             # ✅ FIX 5: Add confidence guard
+            qualification_prompt = None
             if intent in LEAD_TRIGGER_INTENTS and not is_low_intent and confidence > 0.7:
 
                 if not context_data.get("budget"):
-                    return ChatResponse(
-                        session_id=session.id,
-                        message="Great! What is your budget?",
-                        intent=intent,
-                        lead_fsm_state=session.lead_fsm_state,
-                        retrieved_chunk_ids=[],
-                        retrieval_trace_id=None,
-                    )
+                    qualification_prompt = "Great! What is your budget?"
 
-                if not context_data.get("location"):
-                    return ChatResponse(
-                        session_id=session.id,
-                        message="Which location are you looking for?",
-                        intent=intent,
-                        lead_fsm_state=session.lead_fsm_state,
-                        retrieved_chunk_ids=[],
-                        retrieval_trace_id=None,
-                    )
+                elif not context_data.get("location"):
+                    qualification_prompt = "Which location are you looking for?"
 
-                if not context_data.get("timeline"):
-                    return ChatResponse(
-                        session_id=session.id,
-                        message="When are you planning to buy?",
-                        intent=intent,
-                        lead_fsm_state=session.lead_fsm_state,
-                        retrieved_chunk_ids=[],
-                        retrieval_trace_id=None,
-                    )
+                elif not context_data.get("timeline"):
+                    qualification_prompt = "When are you planning to buy?"
+
+            if qualification_prompt:
+                assistant_message = ChatMessage(
+                    session_id=session_id,
+                    role=MessageRole.assistant,
+                    content=qualification_prompt,
+                    tokens_used=token_count(qualification_prompt),
+                )
+                db.add(assistant_message)
+                await db.commit()
+                return ChatResponse(
+                    session_id=session.id,
+                    message=qualification_prompt,
+                    intent=intent,
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                )
 
             # ───────── FSM ─────────
+            fsm_state_before = session.lead_fsm_state
             fsm_state_after, context_data = await _handle_lead_fsm(
                 db=db,
                 session=session,

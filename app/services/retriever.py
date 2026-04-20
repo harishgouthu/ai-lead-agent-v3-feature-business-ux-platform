@@ -879,7 +879,8 @@ async def retrieve_with_trace(
 
     intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
 
-    if _is_about_query(query):
+    is_about_query = _is_about_query(query)
+    if is_about_query:
         intent_filters = [ContentTypeEnum.about]
 
     elif not intent_filters:
@@ -939,7 +940,29 @@ async def retrieve_with_trace(
             content_types=intent_filters or None,
         )
 
+        if is_about_query and not candidates:
+            logger.warning(
+                "about_query_no_about_chunks_fallback_to_general",
+                extra={"client_id": request.client_id, "query": query},
+            )
+            intent_filters = [
+                ContentTypeEnum.about,
+                ContentTypeEnum.product_detail,
+                ContentTypeEnum.faq,
+                ContentTypeEnum.use_cases,
+            ]
+            candidates = await _get_candidates(
+                db,
+                client_id=request.client_id,
+                top_k=request.top_k,
+                content_types=intent_filters,
+            )
+
         if not candidates or len(candidates) < request.top_k:
+            logger.info(
+                "retrieval_candidates_fallback_to_unfiltered",
+                extra={"client_id": request.client_id, "intent": request.intent, "candidate_count": len(candidates)},
+            )
             extra = await _get_candidates(
                 db,
                 client_id=request.client_id,
@@ -984,14 +1007,12 @@ async def retrieve_with_trace(
             except Exception:
                 logger.exception("Vector search failed")
 
-        keyword_rows = []
-        if len(vector_results) < request.top_k * 2:
-            keyword_rows = await keyword_search(
-                db,
-                request.client_id,
-                query,
-                limit=min(request.top_k * 2, 30),
-            )
+        keyword_rows = await keyword_search(
+            db,
+            request.client_id,
+            query,
+            limit=min(request.top_k * 2, 30),
+        )
 
         def rrf(rank, k=60):
             return 1 / (k + rank)
@@ -1015,6 +1036,10 @@ async def retrieve_with_trace(
         ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
         if not ranked and candidate_embedding_ids:
             # Ensure deterministic fallback instead of returning empty retrieval.
+            logger.warning(
+                "retrieval_rank_empty_using_candidate_fallback",
+                extra={"client_id": request.client_id, "query": query},
+            )
             ranked = [
                 (eid, 1 / (60 + rank))
                 for rank, eid in enumerate(candidate_embedding_ids, start=1)
@@ -1149,6 +1174,40 @@ async def retrieve_with_trace(
         if len(chunks) > 1 and reranker:
             chunks, scores = await rerank(query, chunks, reranker)
 
+        if not chunks:
+            logger.warning(
+                "retrieval_empty_chunks_using_any_chunk_fallback",
+                extra={"client_id": request.client_id, "intent": request.intent, "query": query},
+            )
+            fallback_rows = (
+                await db.execute(
+                    select(DocumentChunk)
+                    .join(
+                        Document,
+                        and_(
+                            Document.id == DocumentChunk.document_id,
+                            Document.client_id == DocumentChunk.client_id,
+                        ),
+                    )
+                    .where(
+                        DocumentChunk.client_id == request.client_id,
+                        DocumentChunk.deleted_at.is_(None),
+                        Document.deleted_at.is_(None),
+                        DocumentChunk.document_version == Document.version,
+                    )
+                    .order_by(DocumentChunk.id.desc())
+                    .limit(max(request.top_k, 1))
+                )
+            ).scalars().all()
+
+            if fallback_rows:
+                chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
+                scores = [0.5] * len(chunks)
+                logger.info(
+                    "retrieval_any_chunk_fallback_applied",
+                    extra={"client_id": request.client_id, "fallback_count": len(chunks)},
+                )
+
         retrieval_ms = int((perf_counter() - started) * 1000)
 
         if redis and chunks:
@@ -1170,7 +1229,38 @@ async def retrieve_with_trace(
     except Exception as exc:
         logger.exception("Retrieval pipeline error: %s", exc)
         try:
-            await db.rollback()
+            fallback_rows = (
+                await db.execute(
+                    select(DocumentChunk)
+                    .join(
+                        Document,
+                        and_(
+                            Document.id == DocumentChunk.document_id,
+                            Document.client_id == DocumentChunk.client_id,
+                        ),
+                    )
+                    .where(
+                        DocumentChunk.client_id == request.client_id,
+                        DocumentChunk.deleted_at.is_(None),
+                        Document.deleted_at.is_(None),
+                        DocumentChunk.document_version == Document.version,
+                    )
+                    .order_by(DocumentChunk.id.desc())
+                    .limit(max(request.top_k, 1))
+                )
+            ).scalars().all()
+
+            if fallback_rows:
+                logger.warning(
+                    "retrieval_exception_fallback_applied",
+                    extra={"client_id": request.client_id, "fallback_count": len(fallback_rows)},
+                )
+                return RetrievalResult(
+                    chunks=[DocumentChunkResponse.model_validate(r) for r in fallback_rows],
+                    scores=[0.5] * len(fallback_rows),
+                    trace_id=0,
+                    retrieval_ms=int((perf_counter() - started) * 1000),
+                )
         except Exception:
             pass
-        return RetrievalResult([], [], 0, 0)
+        return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))

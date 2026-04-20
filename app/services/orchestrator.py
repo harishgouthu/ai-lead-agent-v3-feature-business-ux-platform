@@ -1117,7 +1117,6 @@ async def process_chat_message(
         async with asyncio.timeout(60):
 
             # ───────── INPUT ─────────
-            import re
             clean_message = sanitize_text(message or "", max_len=2000)
 
             clean_message = re.sub(
@@ -1207,7 +1206,7 @@ async def process_chat_message(
             intent = _normalize_intent(raw_intent)
 
             # 🔥 OVERRIDE FOR LOW INTENT
-            if is_low_intent:
+            if is_low_intent and intent not in {"pricing", "contact", "services"}:
                 intent = "general"
 
             # ───────── CONTEXT ─────────
@@ -1223,6 +1222,38 @@ async def process_chat_message(
                     return text
                 return None
 
+            def extract_location(text):
+                lowered = text.lower()
+                patterns = [
+                    r"\b(?:location is|located in|looking (?:for|at)?\s*in|in)\s+([a-z][a-z\s\-]{1,60})$",
+                    r"\b(?:my preferred location is|area is|city is)\s+([a-z][a-z\s\-]{1,60})$",
+                ]
+                stop_terms = {
+                    "it", "this", "that", "there", "here", "details", "information",
+                    "budget", "timeline", "price", "pricing", "contact", "services",
+                }
+
+                for pattern in patterns:
+                    match = re.search(pattern, lowered, flags=re.IGNORECASE)
+                    if not match:
+                        continue
+
+                    value = match.group(1).strip(" .,!?:;")
+                    if not value:
+                        continue
+
+                    tokens = [t for t in value.split() if t]
+                    if len(tokens) > 5:
+                        continue
+                    if any(token in stop_terms for token in tokens):
+                        continue
+                    if not all(re.fullmatch(r"[a-z\-]+", token) for token in tokens):
+                        continue
+
+                    return " ".join(token.title() for token in tokens)
+
+                return None
+
             if not context_data.get("budget"):
                 b = extract_budget(clean_message)
                 if b:
@@ -1233,21 +1264,36 @@ async def process_chat_message(
                 if t:
                     context_data["timeline"] = t
 
+            if not context_data.get("location"):
+                loc = extract_location(clean_message)
+                if loc:
+                    context_data["location"] = loc
+
             session.context_data = context_data
 
             # ───────── QUALIFICATION ─────────
             qualification_prompt = None
 
             if intent in LEAD_TRIGGER_INTENTS and not is_low_intent and confidence > 0.7:
-
-                if not context_data.get("budget"):
-                    qualification_prompt = "Great! What is your budget?"
-
-                elif not context_data.get("location"):
-                    qualification_prompt = "Which location are you looking for?"
-
-                elif not context_data.get("timeline"):
-                    qualification_prompt = "When are you planning to buy?"
+                prompt_by_field = {
+                    "budget": "Great! What is your budget?",
+                    "location": "Which location are you looking for?",
+                    "timeline": "When are you planning to buy?",
+                }
+                next_missing_field = next(
+                    (
+                        field
+                        for field in ("budget", "location", "timeline")
+                        if not context_data.get(field)
+                    ),
+                    None,
+                )
+                if next_missing_field:
+                    candidate_prompt = prompt_by_field[next_missing_field]
+                    if context_data.get("last_qualification_prompt") != candidate_prompt:
+                        qualification_prompt = candidate_prompt
+                        context_data["last_qualification_prompt"] = candidate_prompt
+                    session.context_data = context_data
 
             if qualification_prompt:
                 assistant_message = ChatMessage(
@@ -1281,39 +1327,6 @@ async def process_chat_message(
             session.lead_fsm_state = fsm_state_after
             session.context_data = context_data
             await db.flush()
-
-
-            if qualification_prompt and fsm_state_after in (LeadFSMState.idle, LeadFSMState.captured):
-                assistant_text = qualification_prompt
-                assistant_message = ChatMessage(
-                    session_id=session_id,
-                    role=MessageRole.assistant,
-                    content=assistant_text,
-                    tokens_used=token_count(assistant_text),
-                )
-                db.add(assistant_message)
-                await db.commit()
-
-                try:
-                    await enqueue_analytics_event(
-                        client_id=client_id,
-                        intent=intent,
-                        total_tokens=user_message.tokens_used + assistant_message.tokens_used,
-                        retrieval_ms=0,
-                        lead_captured=False,
-                        event_id=event_id,
-                    )
-                except Exception:
-                    logger.exception("analytics_enqueue_failed")
-
-                return ChatResponse(
-                    session_id=session_id,
-                    message=assistant_text,
-                    intent=intent,
-                    lead_fsm_state=fsm_state_after,
-                    retrieved_chunk_ids=[],
-                    retrieval_trace_id=None,
-                )
 
             # ───────── REMAINING CODE SAME (LLM, retrieval, analytics) ─────────
 

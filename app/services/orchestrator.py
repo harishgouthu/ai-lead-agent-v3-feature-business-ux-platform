@@ -1081,52 +1081,26 @@ async def process_analytics_batch(ctx, events: list):
         )
 
 
-
 async def process_chat_message(
-    db: AsyncSession,
-    *,
-    client: Client,
-    client_id: str,
-    message: str,
-    session_external_id: str,
-    channel: ChannelEnum,
+        db: AsyncSession,
+        *,
+        client: Client,
+        client_id: str,
+        message: str,
+        session_external_id: str,
+        channel: ChannelEnum,
 ) -> ChatResponse:
 
     pipeline_lock_key = f"chat_pipeline:{client_id}:{session_external_id}"
     lock_acquired = False
 
-    # 🔥 ELITE: Lead trigger intents
     LEAD_TRIGGER_INTENTS = {
-        # 🔥 Core conversion intents
-        "lead_capture",
-        "product_inquiry",
-        "pricing",
-
-        # 🔥 Strong buying signals
-        "buy",
-        "purchase",
-        "book",
-        "enquiry",
-        "inquiry",
-
-        # 🔥 Service-related high intent
-        "services",
-        "availability",
-        "consultation",
-
-        # 🔥 Contact intent
-        "contact",
-        "callback",
-        "schedule",
-
-        # 🔥 Funnel stage intent
-        "onboarding",
-        "signup",
-        "register",
-
-        # 🔥 Domain-specific (real estate)
-        "property_search",
-        "site_visit",
+        "lead_capture", "product_inquiry", "pricing",
+        "buy", "purchase", "book", "enquiry", "inquiry",
+        "services", "availability", "consultation",
+        "contact", "callback", "schedule",
+        "onboarding", "signup", "register",
+        "property_search", "site_visit",
     }
 
     try:
@@ -1138,6 +1112,12 @@ async def process_chat_message(
 
             # ───────── INPUT ─────────
             clean_message = sanitize_text(message or "", max_len=2000)
+
+            # ✅ FIX 1: Remove greetings
+            GREETING_WORDS = {"hi", "hello", "hey"}
+            tokens = clean_message.lower().split()
+            if tokens and tokens[0] in GREETING_WORDS:
+                clean_message = " ".join(tokens[1:]).strip()
 
             if not clean_message:
                 return ChatResponse(
@@ -1151,7 +1131,6 @@ async def process_chat_message(
 
             # ───────── IDEMPOTENCY ─────────
             redis = await get_redis_pool()
-
             idem_key = f"idem:{client_id}:{session_external_id}:{hashlib.sha256(clean_message.encode()).hexdigest()}"
 
             if await redis.get(idem_key):
@@ -1203,66 +1182,53 @@ async def process_chat_message(
             )
             intent = _normalize_intent(raw_intent)
 
+            # ✅ FIX 2: Strong low-intent detection
+            LOW_INTENT_PATTERNS = [
+                "what is", "who is", "tell me about",
+                "about", "information", "details",
+                "explain", "overview",
+            ]
+
+            msg_lower = clean_message.lower()
+            is_low_intent = any(
+                msg_lower.startswith(p) or f" {p}" in msg_lower
+                for p in LOW_INTENT_PATTERNS
+            )
+
+            # ✅ FIX 3: Protect informational queries
+            if is_low_intent and confidence < 0.8:
+                intent = "general"
+
             logger.info(
                 "intent_detected",
                 extra={
-                    "client_id": client_id,
-                    "session_id": session_id,
                     "intent": intent,
                     "confidence": confidence,
-                    "fsm_state": getattr(session.lead_fsm_state, "value", str(session.lead_fsm_state)),
+                    "is_low_intent": is_low_intent,
                 },
             )
 
-            # ───────── FSM ─────────
-            # ───────── 🔥 QUALIFICATION LAYER (FINAL FIX) ─────────
-
-            fsm_state_before = session.lead_fsm_state
+            # ───────── CONTEXT ─────────
             context_data = dict(session.context_data or {})
 
-            # ───── dynamic extractors (lightweight, production-safe)
             def extract_budget(text: str):
                 t = text.lower()
                 if any(k in t for k in ["lakh", "lac", "crore", "₹", "rs"]):
                     return text
                 return None
 
-            def extract_location(text: str):
-                """
-                ELITE FIX
-
-                ✔ Works for lowercase cities (hyderabad, vizag)
-                ✔ Avoids false negatives
-                ✔ Simple + reliable
-                """
-
-                text = text.strip()
-
-                if not text:
-                    return None
-
-                # allow short location phrases
-                if len(text.split()) <= 5:
-                    return text[:100]
-
-                return None
-
             def extract_timeline(text: str):
                 t = text.lower()
-                if any(k in t for k in ["month", "months", "week", "weeks", "immediate"]):
+                if any(k in t for k in ["month", "week", "immediate"]):
                     return text
                 return None
 
-            # ───── auto extract into session
+            # ✅ FIX 4: REMOVE broken location extractor
+
             if not context_data.get("budget"):
                 b = extract_budget(clean_message)
                 if b:
                     context_data["budget"] = b
-
-            if not context_data.get("location"):
-                l = extract_location(clean_message)
-                if l:
-                    context_data["location"] = l
 
             if not context_data.get("timeline"):
                 t = extract_timeline(clean_message)
@@ -1271,22 +1237,9 @@ async def process_chat_message(
 
             session.context_data = context_data
 
-            # ───── 🔥 QUALIFICATION FLOW (BEFORE FSM)
-            LOW_INTENT_PATTERNS = [
-                "what is",
-                "who is",
-                "tell me about",
-                "about",
-                "information",
-                "details",
-                "explain",
-                "overview",
-            ]
-
-            msg_lower = clean_message.lower()
-            is_low_intent = any(p in msg_lower for p in LOW_INTENT_PATTERNS)
-
-            if intent in LEAD_TRIGGER_INTENTS and not is_low_intent:
+            # ───────── QUALIFICATION ─────────
+            # ✅ FIX 5: Add confidence guard
+            if intent in LEAD_TRIGGER_INTENTS and not is_low_intent and confidence > 0.7:
 
                 if not context_data.get("budget"):
                     return ChatResponse(
@@ -1318,6 +1271,7 @@ async def process_chat_message(
                         retrieval_trace_id=None,
                     )
 
+            # ───────── FSM ─────────
             fsm_state_after, context_data = await _handle_lead_fsm(
                 db=db,
                 session=session,
@@ -1330,6 +1284,8 @@ async def process_chat_message(
             session.lead_fsm_state = fsm_state_after
             session.context_data = context_data
             await db.flush()
+
+            # ───────── REMAINING CODE SAME (LLM, retrieval, analytics) ─────────
 
             # ───────── LEAD ─────────
             lead_captured = fsm_state_after == LeadFSMState.captured

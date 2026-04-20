@@ -463,9 +463,6 @@ async def _handle_lead_fsm(
         or fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming)
     )
 
-    if should_progress:
-        # run qualification (budget/location/timeline):
-
     should_start_flow = intent in HIGH_INTENT and not is_low_intent
 
 

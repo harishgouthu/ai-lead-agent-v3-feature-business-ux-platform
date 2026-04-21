@@ -1012,7 +1012,7 @@ async def retrieve_with_trace(
                 client_id=namespace,  # ✅ FIX
                 query_vector=query_vec,
                 top_k=request.top_k * 2,
-                allowed_ids=candidate_ids,
+                allowed_ids=None,
             )
             vector_results = [(str(r["id"]), r["score"]) for r in raw if r]
         except Exception:

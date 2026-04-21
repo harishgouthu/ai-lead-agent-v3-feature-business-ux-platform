@@ -1006,8 +1006,10 @@ async def retrieve_with_trace(
     vector_results = []
     if query_vec is not None and vector_store:
         try:
+            namespace = f"client_{request.client_id}"
+
             raw = await vector_store.search(
-                client_id=request.client_id,
+                client_id=namespace,  # ✅ FIX
                 query_vector=query_vec,
                 top_k=request.top_k * 2,
                 allowed_ids=candidate_ids,

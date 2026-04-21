@@ -57,7 +57,7 @@ import time
 from app.db.session import AsyncSessionLocal
 import hashlib
 from sqlalchemy.exc import IntegrityError
-
+from pathlib import Path
 from sqlalchemy import delete, select, update
 
 
@@ -1270,9 +1270,11 @@ async def run_ingestion_job(
         if response.status_code != 200:
             raise ValueError("Failed to download document")
 
-        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+        ext = Path(document.filename).suffix or ".txt"
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
             tmp.write(response.content)
-            source_path = tmp.name
+            source_path = Path(tmp.name)
 
         try:
             chunk_texts = await asyncio.wait_for(
@@ -1281,7 +1283,7 @@ async def run_ingestion_job(
             )
         finally:
             try:
-                os.remove(source_path)
+                os.remove(str(source_path))
             except Exception:
                 logger.warning("temp_file_cleanup_failed")
 

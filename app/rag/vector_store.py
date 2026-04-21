@@ -48,7 +48,8 @@ class VectorStoreManager:
         return self._locks[client_id]
 
     def _paths(self, client_id: str):
-        root = self.base / client_id
+        # 🔥 Use /tmp for Render (ephemeral but safe during runtime)
+        root = Path("/tmp/vector_store") / client_id
         root.mkdir(parents=True, exist_ok=True)
 
         return {
@@ -109,7 +110,6 @@ class VectorStoreManager:
     # ------------------------------------------------------------------
     # Disk Save (UTF8 Safe + Atomic Write)
     # ------------------------------------------------------------------
-
     def _save_index_sync(self, paths, index, meta):
 
         with FileLock(str(paths["lock"])):
@@ -134,6 +134,27 @@ class VectorStoreManager:
 
             tmp.replace(paths["meta"])
 
+            # 🔥 NEW: Upload to Supabase (persistence layer)
+            try:
+                from app.utils.supabase_storage import upload_file
+
+                client_id = paths["index"].parent.name
+
+                upload_file(
+                    f"vector_store/client_{client_id}/index.faiss",  # 🔥 FIX
+                    str(paths["index"])
+                )
+
+                upload_file(
+                    f"vector_store/client_{client_id}/meta.json",  # 🔥 FIX
+                    str(paths["meta"])
+                )
+
+            except Exception:
+                logger.exception(
+                    "faiss_upload_failed",
+                    extra={"client_id": paths["index"].parent.name},
+                )
     # ------------------------------------------------------------------
     # Index Loader
     # ------------------------------------------------------------------
@@ -148,6 +169,35 @@ class VectorStoreManager:
             self._metadata_cache.move_to_end(client_id)
             return self._cache[client_id], paths
 
+        # 🔥 NEW: Ensure FAISS exists locally (download from Supabase if needed)
+        from app.utils.supabase_storage import download_file
+
+        remote_index = f"vector_store/client_{client_id}/index.faiss"
+        remote_meta = f"vector_store/client_{client_id}/meta.json"
+
+        # Download index if missing
+        if not paths["index"].exists():
+            try:
+                download_file(remote_index, str(paths["index"]))
+                logger.info("faiss_index_downloaded", extra={"client_id": client_id})
+            except Exception:
+                logger.warning(
+                    "faiss_index_not_found_remote",
+                    extra={"client_id": client_id}
+                )
+
+        # Download metadata if missing
+        if not paths["meta"].exists():
+            try:
+                download_file(remote_meta, str(paths["meta"]))
+                logger.info("faiss_meta_downloaded", extra={"client_id": client_id})
+            except Exception:
+                logger.warning(
+                    "faiss_meta_not_found_remote",
+                    extra={"client_id": client_id}
+                )
+
+        # 🔥 Load index (existing logic)
         loop = asyncio.get_running_loop()
 
         index = await loop.run_in_executor(
@@ -155,6 +205,7 @@ class VectorStoreManager:
             partial(self._load_index_sync, paths),
         )
 
+        # 🔥 Load metadata
         meta: dict[int, str] = {}
 
         if paths["meta"].exists():
@@ -163,32 +214,33 @@ class VectorStoreManager:
                 meta = {int(k): v for k, v in json.loads(raw).items()}
             except Exception:
                 logger.warning(
-                    "Metadata corrupted client_id=%s",
-                    client_id
+                    "metadata_corrupted",
+                    extra={"client_id": client_id}
                 )
                 meta = {}
 
-        # ✅ Consistency check between FAISS index and metadata
+        # ✅ Consistency check
         if index.ntotal != len(meta):
             logger.warning(
-                "FAISS index and metadata mismatch | client_id=%s | index=%d meta=%d",
-                client_id,
-                index.ntotal,
-                len(meta),
+                "faiss_meta_mismatch",
+                extra={
+                    "client_id": client_id,
+                    "index_count": index.ntotal,
+                    "meta_count": len(meta),
+                },
             )
 
-        # ✅ LRU eviction (remove least recently used)
+        # ✅ LRU eviction
         MAX_CLIENTS = 100
         if len(self._cache) >= MAX_CLIENTS:
             old_client, _ = self._cache.popitem(last=False)
             self._metadata_cache.pop(old_client, None)
 
-        # ✅ Add as most recently used
+        # ✅ Cache
         self._cache[client_id] = index
         self._metadata_cache[client_id] = meta
 
         return index, paths
-
     # ------------------------------------------------------------------
     # Add Vector
     # ------------------------------------------------------------------

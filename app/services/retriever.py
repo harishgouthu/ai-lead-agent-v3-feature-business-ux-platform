@@ -1014,7 +1014,7 @@ async def retrieve_with_trace(
                 top_k=request.top_k * 2,
                 allowed_ids=None,
             )
-            vector_results = [(str(r["id"]), r["score"]) for r in raw if r]
+            vector_results = [(str(eid), score) for eid, score in raw]
         except Exception:
             logger.exception("Vector search failed")
 

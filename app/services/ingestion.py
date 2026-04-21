@@ -34,7 +34,8 @@ from functools import partial
 from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
-
+import tempfile
+import requests
 from app.db.models import (
     ContentTypeEnum,
     Document,
@@ -1256,23 +1257,33 @@ async def run_ingestion_job(
         document.status = DocumentStatus.processing
         await db.flush()
 
-        # ─────────────────────────────────────
-        # 🔥 PARSE + CHUNK
-        # ─────────────────────────────────────
         loop = asyncio.get_running_loop()
 
-        source_path = document_store.safe_path(
-            job.client_id,
-            document.filename
-        )
 
-        chunk_texts = await asyncio.wait_for(
-            loop.run_in_executor(None, partial(_parse_and_chunk, source_path)),
-            timeout=60
-        )
+        import os
 
-        if not chunk_texts:
-            raise ValueError("No content extracted")
+        if not document.file_url:
+            raise ValueError("Document file_url missing")
+
+        response = requests.get(document.file_url, timeout=20)
+
+        if response.status_code != 200:
+            raise ValueError("Failed to download document")
+
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(response.content)
+            source_path = tmp.name
+
+        try:
+            chunk_texts = await asyncio.wait_for(
+                loop.run_in_executor(None, partial(_parse_and_chunk, source_path)),
+                timeout=60
+            )
+        finally:
+            try:
+                os.remove(source_path)
+            except Exception:
+                logger.warning("temp_file_cleanup_failed")
 
         # ─────────────────────────────────────
         # 🔥 CHUNK BUILD + DEDUP

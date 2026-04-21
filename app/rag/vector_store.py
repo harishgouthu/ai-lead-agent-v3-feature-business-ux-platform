@@ -204,46 +204,41 @@ class VectorStoreManager:
         if len(prepared) != len(embedding_ids):
             raise ValueError("vector/embedding_id length mismatch")
 
+        # metadata no longer needed for FAISS mapping (kept for compatibility)
         if metadatas and len(metadatas) != len(embedding_ids):
             raise ValueError("metadata length mismatch")
-
-        # fallback if metadata not provided
-        if metadatas is None:
-            metadatas = [{} for _ in embedding_ids]
 
         async with self._lock(client_id):
 
             index, paths = await self._get_index(client_id)
 
-            # 🔥 CHANGE: meta now stores FULL metadata (not just id)
-            meta = self._metadata_cache.get(client_id, {})
+            # ✅ meta now stores ONLY embedding_id (string)
+            meta: dict[int, str] = self._metadata_cache.get(client_id, {})
 
-            # prevent duplicates
-            existing_ids = {v.get("embedding_id") for v in meta.values()}
+            # ✅ FIX: existing ids are simple strings
+            existing_ids = set(meta.values())
 
             filtered_vectors = []
             filtered_ids = []
-            filtered_meta = []
 
-            for vec, eid, md in zip(prepared, embedding_ids, metadatas):
+            for vec, eid in zip(prepared, embedding_ids):
+                if not eid:
+                    continue
+
+                eid = str(eid)
+
                 if eid in existing_ids:
                     continue
+
                 filtered_vectors.append(vec)
                 filtered_ids.append(eid)
-
-                # ensure embedding_id always present
-                md = md or {}
-                md["embedding_id"] = eid
-                filtered_meta.append(md)
 
             if not filtered_vectors:
                 return
 
             prepared = np.array(filtered_vectors, dtype="float32")
-            embedding_ids = filtered_ids
-            metadatas = filtered_meta
 
-            # normalize for cosine similarity
+            # ✅ normalize for cosine similarity
             faiss.normalize_L2(prepared)
 
             start_id = index.ntotal
@@ -256,9 +251,9 @@ class VectorStoreManager:
 
             index.add_with_ids(prepared, ids)
 
-            # 🔥 STORE FULL METADATA
-            for i, md in zip(ids.tolist(), metadatas):
-                meta[int(i)] = md
+            # ✅ CRITICAL FIX: store ONLY embedding_id
+            for i, eid in zip(ids.tolist(), filtered_ids):
+                meta[int(i)] = eid
 
             self._metadata_cache[client_id] = meta
 
@@ -268,7 +263,6 @@ class VectorStoreManager:
                 None,
                 partial(self._save_index_sync, paths, index, meta),
             )
-
     # ------------------------------------------------------------------
     # Search Path
     # ------------------------------------------------------------------
@@ -283,18 +277,15 @@ class VectorStoreManager:
 
         prepared = self._to_float32(query_vector)
 
-        # ❌ REMOVED: already normalized in embedding step
-        # faiss.normalize_L2(prepared)
-
         index, _ = await self._get_index(client_id)
 
         if index.ntotal == 0:
             return []
 
-        # ✅ Optimize allowed_ids lookup
+        # ✅ normalize allowed_ids once
         allowed_set = set(map(str, allowed_ids)) if allowed_ids else None
 
-        # 🔥 Optimized internal_k (BALANCED)
+        # 🔥 balanced internal_k
         if allowed_set:
             internal_k = min(index.ntotal, max(top_k * 3, top_k))
         else:
@@ -307,7 +298,7 @@ class VectorStoreManager:
             partial(index.search, prepared, internal_k),
         )
 
-        meta = self._metadata_cache.get(client_id, {})
+        meta: dict[int, str] = self._metadata_cache.get(client_id, {})
 
         results = []
         seen = set()
@@ -316,18 +307,14 @@ class VectorStoreManager:
             if idx == -1:
                 continue
 
+            # ✅ FIX: direct string mapping only
             embedding_id = meta.get(int(idx))
 
-            # 🔥 FIX: correct metadata extraction
-            if isinstance(embedding_id, dict):
-                embedding_id = embedding_id.get("embedding_id")
-
-            if not embedding_id:
+            # 🔥 STRICT VALIDATION (CRITICAL FIX)
+            if not embedding_id or not isinstance(embedding_id, str):
                 continue
 
-            embedding_id = str(embedding_id)
-
-            # ✅ filtering
+            # ✅ filter by allowed ids
             if allowed_set and embedding_id not in allowed_set:
                 continue
 
@@ -337,7 +324,7 @@ class VectorStoreManager:
             results.append((embedding_id, float(score)))
             seen.add(embedding_id)
 
-            # 🔥 EARLY EXIT (IMPORTANT)
+            # 🔥 early stop for performance
             if len(results) >= top_k:
                 break
 

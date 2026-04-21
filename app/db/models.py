@@ -278,6 +278,10 @@ class Document(Base):
 
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     file_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    file_url: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
 
     # 🔥 ELITE++: content hash (for deduplication)
     file_hash: Mapped[str] = mapped_column(
@@ -364,7 +368,7 @@ class Document(Base):
         Index("ix_documents_client_active", "client_id", "deleted_at"),
 
         Index("ix_documents_processing", "status", "client_id"),
-
+        Index("ix_documents_file_url", "file_url"),
         CheckConstraint(
             "status IN ('pending','processing','ready','failed')",
             name="ck_document_status_valid"

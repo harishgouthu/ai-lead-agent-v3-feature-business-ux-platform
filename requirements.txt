@@ -27,3 +27,4 @@ tenacity==9.1.4
 pydantic[email]
 filelock
 beautifulsoup4
+supabase

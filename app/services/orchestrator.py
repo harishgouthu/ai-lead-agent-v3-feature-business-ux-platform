@@ -301,7 +301,7 @@ You MUST extract ALL required documents clearly.
     chunks_text = (
         "\n\n".join(formatted_chunks)
         if formatted_chunks
-        else "No specific context found. Provide a helpful general answer."
+        else "No context available. Answer ONLY using provided context. If not available, say you don't have information."
     )
 
     # ─────────────────────────────

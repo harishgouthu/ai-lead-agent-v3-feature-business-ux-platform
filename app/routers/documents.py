@@ -29,6 +29,7 @@ from app.schemas.document import (
     DocumentUploadResponse,
     IngestionJobResponse,
 )
+from app.utils.storage import  upload_file, delete_file
 from app.services.document_store import document_store
 from app.services.ingestion import create_ingestion_job, get_latest_job
 from app.rag.vector_store import vector_store
@@ -101,6 +102,7 @@ def _enforce_document_scope(user: User, doc: Document, scoped_client_id: str | N
     raise HTTPException(status_code=403, detail="Not authorized for this document.")
 
 
+# ✅ NEW
 
 @router.post(
     "/upload",
@@ -186,7 +188,7 @@ async def upload_document(
         )
 
     # ─────────────────────────────────────────────
-    # 🔴 SAFE INSERT + FILE SAVE
+    # 🔴 SAFE INSERT + SUPABASE UPLOAD
     # ─────────────────────────────────────────────
     try:
         doc = Document(
@@ -202,39 +204,41 @@ async def upload_document(
         await db.flush()
 
         logger.info(
-            "Saving file: client_id=%s filename=%s size=%d",
+            "Uploading to Supabase: client_id=%s filename=%s size=%d",
             scoped_client_id,
             filename,
             len(content),
         )
 
-        # ✅ FILE SAVE (FIXED WITH ROLLBACK)
+        # ✅ Supabase upload
         try:
-            saved_path = await document_store.save(
-                scoped_client_id,
-                filename,
-                content,
+            class FileObj:
+                def read(self_inner):
+                    return content
+
+            file_url = upload_file(
+                file_obj=FileObj(),
+                filename=f"{scoped_client_id}/{filename}"
             )
-        except ValueError as e:
-            await db.rollback()  # 🔥 CRITICAL FIX
-            logger.exception("DOCUMENT_STORE_VALIDATION_FAILED")
-            raise HTTPException(status_code=400, detail=str(e))
-        except Exception as e:
-            await db.rollback()  # 🔥 CRITICAL FIX
-            logger.exception("DOCUMENT_STORE_FAILED")
-            raise HTTPException(status_code=500, detail="File storage failed")
 
-        doc.filename = saved_path.name
+        except Exception:
+            await db.rollback()
+            logger.exception("SUPABASE_UPLOAD_FAILED")
+            raise HTTPException(status_code=500, detail="File upload failed")
 
-        # ✅ JOB CREATION (FIXED WITH ROLLBACK)
+        # ✅ Store URL
+        doc.file_url = file_url
+        doc.filename = filename
+
+        # ✅ Create ingestion job
         try:
             job = await create_ingestion_job(
                 document_id=doc.id,
                 client_id=scoped_client_id,
                 db=db,
             )
-        except Exception as e:
-            await db.rollback()  # 🔥 CRITICAL FIX
+        except Exception:
+            await db.rollback()
             logger.exception("JOB_CREATION_FAILED")
             raise HTTPException(status_code=500, detail="Job creation failed")
 
@@ -270,18 +274,6 @@ async def upload_document(
         )
 
     # ─────────────────────────────────────────────
-    # 🔴 HANDLE VALUE ERROR
-    # ─────────────────────────────────────────────
-    except ValueError as e:
-        await db.rollback()
-        logger.exception("VALIDATION_ERROR")
-
-        raise HTTPException(
-            status_code=400,
-            detail=str(e),
-        )
-
-    # ─────────────────────────────────────────────
     # 🔴 GENERIC FAILURE
     # ─────────────────────────────────────────────
     except Exception as e:
@@ -301,7 +293,6 @@ async def upload_document(
         job_id=job.id,
         status=job.status,
     )
-
 
 @router.get("", response_model=DocumentListResponse)
 async def list_documents(
@@ -540,6 +531,14 @@ async def get_document(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
 )
+
+# ✅ NEW (optional)
+
+@router.delete(
+    "/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
 async def delete_document(
     document_id: int,
     client_id: str | None = Query(default=None),
@@ -583,7 +582,6 @@ async def delete_document(
             .values(deleted_at=deleted_at)
         )
 
-        # ✅ Commit DB first (consistency boundary)
         await db.commit()
 
     except Exception as exc:
@@ -621,20 +619,17 @@ async def delete_document(
         )
 
     # ─────────────────────────────────────────────
-    # 🔴 File cleanup (NON-BLOCKING FIX)
+    # 🔴 Supabase file cleanup (NON-CRITICAL)
     # ─────────────────────────────────────────────
     try:
-        await asyncio.to_thread(
-            document_store.delete,
-            doc.client_id,
-            doc.filename,
-        )
+        if doc.file_url:
+            await asyncio.to_thread(delete_file, doc.file_url)
     except Exception:
         logger.exception(
-            "file_delete_failed",
+            "supabase_delete_failed",
             extra={
                 "document_id": doc.id,
-                "filename": doc.filename,
+                "file_url": doc.file_url,
             },
         )
 
@@ -651,7 +646,6 @@ async def delete_document(
     )
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
-
 @router.get("/{document_id}/chunks", response_model=DocumentChunkListResponse)
 async def list_document_chunks(
     document_id: int,

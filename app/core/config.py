@@ -65,13 +65,21 @@ class Settings(BaseSettings):
     # Frontend base URL — used to build invite/reset links in emails
     frontend_url: str = Field(default='http://localhost:3000')
 
-    data_dir: Path = Field(default=Path('./data'))
-    max_index_cache: int = Field(default=50)
 
-    faiss_index_path: str = Field(default="./data/vector_store", alias="FAISS_INDEX_PATH")
-    upload_dir: str = Field(default="./data/documents", alias="UPLOAD_DIR")
+    max_index_cache: int = Field(default=50)
+    # data_dir: Path = Field(default=Path('./data'))
+    # faiss_index_path: str = Field(default="./data/vector_store", alias="FAISS_INDEX_PATH")
+    # upload_dir: str = Field(default="./data/documents", alias="UPLOAD_DIR")
+    data_dir: Path = Field(default=Path('/tmp'))  # temp only
+    faiss_index_path: str = Field(default="/tmp/vector_store")
+    upload_dir: str = Field(default="/tmp/documents")
 
     SESSION_TIMEOUT_HOURS: int = Field(default=24)
+
+    # ── Supabase Storage ─────────────────────────────────────
+    supabase_url: str = Field(default="")
+    supabase_key: str = Field(default="")
+    supabase_bucket: str = Field(default="ai-lead-agent")
 
     @model_validator(mode='after')
     def validate_production_security(self) -> 'Settings':

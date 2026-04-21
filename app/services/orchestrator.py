@@ -416,7 +416,6 @@ def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> 
 
 
 # ── FSM handler ────────────────────────────────────────────────────────────────
-
 import re
 
 async def _handle_lead_fsm(
@@ -427,23 +426,10 @@ async def _handle_lead_fsm(
     client: Client,
     is_low_intent: bool = False,
 ) -> tuple[LeadFSMState, dict[str, Any]]:
-    """
-    ELITE++ PRODUCTION FSM
-
-    ✔ Works AFTER qualification layer
-    ✔ Collects ONLY contact fields
-    ✔ Strong validation (phone/email)
-    ✔ Safe transitions (DB logged)
-    ✔ Handles user mistakes
-    ✔ No random resets
-    ✔ Conversion optimized
-    """
 
     fsm_state = session.lead_fsm_state
     context_data: dict[str, Any] = dict(session.context_data or {})
     required_fields = _get_required_fields(client)
-
-
 
     if client.lead_capture_mode == LeadCaptureMode.disabled:
         return fsm_state, context_data
@@ -454,155 +440,171 @@ async def _handle_lead_fsm(
     raw_value = str(message or "").strip()
 
     # ─────────────────────────────
-    # 🔥 SAFETY: ensure structure
+    # 🔥 SAFETY INIT
     # ─────────────────────────────
     context_data.setdefault("lead_data", {})
     lead_data: dict[str, Any] = context_data["lead_data"]
 
-    # ─────────────────────────────
-    # 🚀 START FLOW
-    # ─────────────────────────────
-    HIGH_INTENT = {
-        "lead_capture",
-        "buy",
-        "purchase",
-    }
-
-
-    should_progress = (
-        (intent in HIGH_INTENT and not is_low_intent)
-        or fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming)
-    )
+    HIGH_INTENT = {"lead_capture", "buy", "purchase"}
 
     should_start_flow = intent in HIGH_INTENT and not is_low_intent
 
-
-    # 🟢 START (only from idle)
+    # ─────────────────────────────
+    # 🟢 START FLOW
+    # ─────────────────────────────
     if fsm_state == LeadFSMState.idle and should_start_flow:
+        fsm_state, _ = await transition_fsm(
+            db,
+            FSMTransitionRequest(
+                session=session,
+                from_state=LeadFSMState.idle,
+                to_state=LeadFSMState.collecting,
+                event_type="lead_flow_started",
+                payload={"intent": intent},
+            ),
+        )
+
+        context_data["lead_data"] = {}
+        context_data["next_field"] = required_fields[0]
+        return fsm_state, context_data
+
+    # ─────────────────────────────
+    # 🟡 COLLECTING
+    # ─────────────────────────────
+    if fsm_state == LeadFSMState.collecting:
+
+        # 🚨 CRITICAL FIX — EXIT FSM FOR QUESTIONS
+        QUESTION_INTENTS = {"general", "faq", "about", "pricing", "services", "contact"}
+        QUESTION_WORDS = {"what", "why", "how", "tell", "which", "who"}
+
+        is_question = (
+            "?" in raw_value
+            or len(raw_value.split()) >= 4
+            or any(raw_value.lower().startswith(q) for q in QUESTION_WORDS)
+        )
+
+        if intent in QUESTION_INTENTS or is_question:
+            return LeadFSMState.idle, {
+                "lead_data": {},
+                "next_field": None,
+            }
+
+        # 🚨 Prevent full sentences as field values
+        if len(raw_value.split()) > 3:
+            return LeadFSMState.idle, {
+                "lead_data": {},
+                "next_field": None,
+            }
+
+        next_field = context_data.get("next_field") or required_fields[0]
+        value = raw_value
+
+        # ───────── VALIDATION ─────────
+
+        if next_field == "phone":
+            value = re.sub(r"\D", "", raw_value)
+            if len(value) < 10:
+                context_data["validation_error"] = "invalid_phone"
+                return fsm_state, context_data
+
+        elif next_field == "email":
+            value = raw_value.lower().strip()
+            if "@" not in value or "." not in value:
+                context_data["validation_error"] = "invalid_email"
+                return fsm_state, context_data
+
+        elif next_field == "name":
+            value = raw_value.strip().title()
+            if len(value) < 2:
+                context_data["validation_error"] = "invalid_name"
+                return fsm_state, context_data
+
+        else:
+            value = raw_value[:300]
+
+        # clear validation error
+        context_data.pop("validation_error", None)
+
+        # ───────── SAVE FIELD ─────────
+        lead_data[next_field] = value
+        context_data["lead_data"] = lead_data
+
+        # ───────── NEXT FIELD ─────────
+        try:
+            idx = required_fields.index(next_field)
+        except ValueError:
+            idx = -1
+
+        next_index = idx + 1
+
+        if next_index < len(required_fields):
+            context_data["next_field"] = required_fields[next_index]
+            return fsm_state, context_data
+
+        # ───────── MOVE TO CONFIRM ─────────
+        context_data["next_field"] = "confirm"
+
+        fsm_state, _ = await transition_fsm(
+            db,
+            FSMTransitionRequest(
+                session=session,
+                from_state=LeadFSMState.collecting,
+                to_state=LeadFSMState.confirming,
+                event_type="all_fields_collected",
+                payload={"lead_keys": list(lead_data.keys())},
+            ),
+        )
+
+        return fsm_state, context_data
+
+    # ─────────────────────────────
+    # 🔵 CONFIRMING
+    # ─────────────────────────────
+    if fsm_state == LeadFSMState.confirming:
+
+        confirm = raw_value.lower()
+
+        # 🚨 Allow exit on question
+        if "?" in raw_value or len(raw_value.split()) > 3:
+            return LeadFSMState.idle, {}
+
+        if confirm in {"yes", "y", "confirm", "ok", "sure"}:
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
                     session=session,
-                    from_state=LeadFSMState.idle,
-                    to_state=LeadFSMState.collecting,
-                    event_type="lead_flow_started",
+                    from_state=LeadFSMState.confirming,
+                    to_state=LeadFSMState.captured,
+                    event_type="lead_confirmed",
                     payload={"intent": intent},
                 ),
             )
-
-            context_data["lead_data"] = {}
-            context_data["next_field"] = required_fields[0]
             return fsm_state, context_data
 
-    # 🟡 COLLECTING (continue regardless of current intent)
-    if fsm_state == LeadFSMState.collecting:
-
-            next_field = context_data.get("next_field") or required_fields[0]
-            value = raw_value
-
-            # ───────── VALIDATION ─────────
-
-            if next_field == "phone":
-                value = re.sub(r"\D", "", raw_value)
-                if len(value) < 10:
-                    context_data["validation_error"] = "invalid_phone"
-                    return fsm_state, context_data
-
-            elif next_field == "email":
-                value = raw_value.lower().strip()
-                if "@" not in value or "." not in value:
-                    context_data["validation_error"] = "invalid_email"
-                    return fsm_state, context_data
-
-            elif next_field == "name":
-                value = raw_value.strip().title()
-                if len(value) < 2:
-                    context_data["validation_error"] = "invalid_name"
-                    return fsm_state, context_data
-
-            else:
-                value = raw_value[:300]
-
-            # clear validation error
-            context_data.pop("validation_error", None)
-
-            # ───────── SAVE FIELD ─────────
-            lead_data[next_field] = value
-            context_data["lead_data"] = lead_data
-
-            # ───────── NEXT FIELD ─────────
-            try:
-                idx = required_fields.index(next_field)
-            except ValueError:
-                idx = -1
-
-            next_index = idx + 1
-
-            if next_index < len(required_fields):
-                context_data["next_field"] = required_fields[next_index]
-                return fsm_state, context_data
-
-            # ───────── MOVE TO CONFIRM ─────────
-            context_data["next_field"] = "confirm"
+        elif confirm in {"no", "n", "edit", "change"}:
+            context_data["lead_data"] = {}
+            context_data["next_field"] = required_fields[0]
 
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
                     session=session,
-                    from_state=LeadFSMState.collecting,
-                    to_state=LeadFSMState.confirming,
-                    event_type="all_fields_collected",
-                    payload={"lead_keys": list(lead_data.keys())},
+                    from_state=LeadFSMState.confirming,
+                    to_state=LeadFSMState.collecting,
+                    event_type="lead_declined",
                 ),
             )
-
             return fsm_state, context_data
 
-    # 🔵 CONFIRMING (continue regardless of current intent)
-    if fsm_state == LeadFSMState.confirming:
-
-            confirm = raw_value.lower()
-
-            if confirm in {"yes", "y", "confirm", "ok", "sure"}:
-                fsm_state, _ = await transition_fsm(
-                    db,
-                    FSMTransitionRequest(
-                        session=session,
-                        from_state=LeadFSMState.confirming,
-                        to_state=LeadFSMState.captured,
-                        event_type="lead_confirmed",
-                        payload={"intent": intent},
-                    ),
-                )
-                return fsm_state, context_data
-
-            elif confirm in {"no", "n", "edit", "change"}:
-                # restart cleanly
-                context_data["lead_data"] = {}
-                context_data["next_field"] = required_fields[0]
-
-                fsm_state, _ = await transition_fsm(
-                    db,
-                    FSMTransitionRequest(
-                        session=session,
-                        from_state=LeadFSMState.confirming,
-                        to_state=LeadFSMState.collecting,
-                        event_type="lead_declined",
-                    ),
-                )
-                return fsm_state, context_data
-
-            # unclear answer → stay in confirm
-            context_data["validation_error"] = "confirm_unclear"
-            return fsm_state, context_data
+        context_data["validation_error"] = "confirm_unclear"
+        return fsm_state, context_data
 
     # ─────────────────────────────
-    # ⚠️ SAFE RESET (CONTROLLED)
+    # ⚠️ SAFE RESET
     # ─────────────────────────────
     elif fsm_state not in (LeadFSMState.idle, LeadFSMState.captured):
 
         if intent not in {"general", "chitchat"}:
-
             logger.info(
                 "fsm_reset",
                 extra={

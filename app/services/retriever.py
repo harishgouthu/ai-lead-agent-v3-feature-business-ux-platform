@@ -863,7 +863,6 @@ def _is_contact_query(q: str) -> bool:
     return matches >= 1
 
 
-
 async def retrieve_with_trace(
     db: AsyncSession,
     request: RetrievalRequest,
@@ -871,20 +870,19 @@ async def retrieve_with_trace(
 ) -> RetrievalResult:
 
     started = perf_counter()
-
     query = _normalize_query(request.query)
 
+    # ─────────────────────────────────────
+    # 🔴 SHORT QUERY FALLBACK
+    # ─────────────────────────────────────
     if not query or len(query) < 3:
         fallback_rows = (
             await db.execute(
                 select(DocumentChunk)
-                .join(
-                    Document,
-                    and_(
-                        Document.id == DocumentChunk.document_id,
-                        Document.client_id == DocumentChunk.client_id,
-                    ),
-                )
+                .join(Document, and_(
+                    Document.id == DocumentChunk.document_id,
+                    Document.client_id == DocumentChunk.client_id,
+                ))
                 .where(
                     DocumentChunk.client_id == request.client_id,
                     DocumentChunk.deleted_at.is_(None),
@@ -895,6 +893,7 @@ async def retrieve_with_trace(
                 .limit(1)
             )
         ).scalars().all()
+
         if fallback_rows:
             return RetrievalResult(
                 chunks=[DocumentChunkResponse.model_validate(fallback_rows[0])],
@@ -902,16 +901,22 @@ async def retrieve_with_trace(
                 trace_id=0,
                 retrieval_ms=int((perf_counter() - started) * 1000),
             )
+
         return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
 
+    # ─────────────────────────────────────
+    # 🔥 INTENT FILTER FIX (CRITICAL)
+    # ─────────────────────────────────────
     intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
 
     is_about_query = _is_about_query(query)
+
     if is_about_query and request.intent == "general":
         intent_filters = [
             ContentTypeEnum.about,
             ContentTypeEnum.product_detail,
             ContentTypeEnum.general,
+            ContentTypeEnum.documents,  # ✅ FIXED
         ]
 
     elif not intent_filters:
@@ -921,432 +926,161 @@ async def retrieve_with_trace(
             intent_filters = [ContentTypeEnum.pricing]
         elif any(w in query for w in ["how", "process", "steps"]):
             intent_filters = [ContentTypeEnum.onboarding]
-        elif any(w in query for w in [
-            "documents", "kyc", "pan", "aadhaar",
-            "papers", "requirements", "proof"
-        ]):
+        elif any(w in query for w in ["documents", "kyc", "pan", "aadhaar"]):
             intent_filters = [ContentTypeEnum.documents]
 
+    # 🔥 FINAL GENERAL FIX
     if request.intent == "general" and not intent_filters:
         intent_filters = [
             ContentTypeEnum.about,
             ContentTypeEnum.product_detail,
             ContentTypeEnum.faq,
             ContentTypeEnum.general,
+            ContentTypeEnum.documents,  # ✅ CRITICAL FIX
         ]
 
-    try:
-        redis = await get_redis_pool()
-    except Exception:
-        redis = None
+    logger.info(f"[RETRIEVAL] intent={request.intent} filters={intent_filters}")
 
-    CACHE_VERSION = "v4"
-    query_hash = hashlib.md5(query.encode()).hexdigest()
-
-    cache_key = (
-        f"retrieval:{CACHE_VERSION}:{_EMBED_MODEL_VERSION}:"
-        f"{request.client_id}:{request.intent}:{query_hash}:{request.top_k}"
+    # ─────────────────────────────────────
+    # 🔥 CANDIDATE FETCH
+    # ─────────────────────────────────────
+    candidates = await _get_candidates(
+        db,
+        client_id=request.client_id,
+        top_k=request.top_k,
+        content_types=intent_filters or None,
     )
 
-    if redis:
-        try:
-            cached = await asyncio.wait_for(redis.get(cache_key), timeout=2)
-            if cached:
-                data = json.loads(
-                    cached.decode() if isinstance(cached, bytes) else cached
-                )
-                return RetrievalResult(
-                    chunks=[DocumentChunkResponse(**c) for c in data["chunks"]],
-                    scores=data["scores"],
-                    trace_id=0,
-                    retrieval_ms=data["retrieval_ms"],
-                )
-        except Exception:
-            pass
-
-    try:
+    # fallback to all if empty
+    if not candidates:
+        logger.warning("No candidates → fallback to ALL")
         candidates = await _get_candidates(
             db,
             client_id=request.client_id,
             top_k=request.top_k,
-            content_types=intent_filters or None,
+            content_types=None,
         )
 
-        if is_about_query and not candidates:
-            logger.warning(
-                "about_query_no_about_chunks_fallback_to_general",
-                extra={"client_id": request.client_id, "query": query},
-            )
-            intent_filters = [
-                ContentTypeEnum.about,
-                ContentTypeEnum.product_detail,
-                ContentTypeEnum.faq,
-                ContentTypeEnum.use_cases,
-            ]
-            candidates = await _get_candidates(
-                db,
-                client_id=request.client_id,
-                top_k=request.top_k,
-                content_types=intent_filters,
-            )
+    # dedupe
+    seen = set()
+    deduped = []
+    for eid, cid in candidates:
+        if eid not in seen:
+            seen.add(eid)
+            deduped.append((eid, cid))
 
-        if not candidates or len(candidates) < request.top_k:
-            logger.info(
-                "retrieval_candidates_fallback_to_unfiltered",
-                extra={"client_id": request.client_id, "intent": request.intent, "candidate_count": len(candidates)},
-            )
-            extra = await _get_candidates(
-                db,
-                client_id=request.client_id,
-                top_k=request.top_k,
-                content_types=None,
-            )
-            candidates.extend(extra)
+    candidate_ids = [str(eid) for eid, _ in deduped][:100]
 
-        seen = set()
-        deduped = []
+    # ─────────────────────────────────────
+    # 🔥 VECTOR + KEYWORD HYBRID
+    # ─────────────────────────────────────
+    query_vec = await _embed_query(query)
 
-        for eid, cid in candidates:
-            if eid not in seen:
-                seen.add(eid)
-                deduped.append((eid, cid))
-
-        candidate_embedding_ids = [str(eid) for eid, _ in deduped][:100]
-
-        if not candidate_embedding_ids:
-            fallback_rows = (
-                await db.execute(
-                    select(DocumentChunk)
-                    .join(
-                        Document,
-                        and_(
-                            Document.id == DocumentChunk.document_id,
-                            Document.client_id == DocumentChunk.client_id,
-                        ),
-                    )
-                    .where(
-                        DocumentChunk.client_id == request.client_id,
-                        DocumentChunk.deleted_at.is_(None),
-                        Document.deleted_at.is_(None),
-                        DocumentChunk.document_version == Document.version,
-                    )
-                    .order_by(DocumentChunk.id.desc())
-                    .limit(1)
-                )
-            ).scalars().all()
-            if fallback_rows:
-                return RetrievalResult(
-                    chunks=[DocumentChunkResponse.model_validate(fallback_rows[0])],
-                    scores=[0.5],
-                    trace_id=0,
-                    retrieval_ms=int((perf_counter() - started) * 1000),
-                )
-            return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
-
-        query_vec = await _embed_query(query)
-
-        vector_results = []
-        if query_vec is not None and vector_store:
-            try:
-                raw_results = await asyncio.wait_for(
-                    vector_store.search(
-                        client_id=request.client_id,
-                        query_vector=query_vec,
-                        top_k=request.top_k * 2,
-                        allowed_ids=candidate_embedding_ids,
-                    ),
-                    timeout=5,
-                )
-                vector_results = [
-                    (str(item["id"]), item["score"])
-                    if isinstance(item, dict)
-                    else (str(item[0]), item[1])
-                    for item in raw_results if item
-                ]
-            except Exception:
-                logger.exception("Vector search failed")
-
-        keyword_rows = await keyword_search(
-            db,
-            request.client_id,
-            query,
-            limit=min(request.top_k * 2, 30),
-        )
-
-        def rrf(rank, k=60):
-            return 1 / (k + rank)
-
-        score_map = {}
-        vector_weight = 0.7
-        keyword_weight = 0.3
-
-        if len(vector_results) < request.top_k:
-            vector_weight = 0.5
-            keyword_weight = 0.5
-
-        for rank, (eid, _) in enumerate(vector_results, start=1):
-            score_map[eid] = score_map.get(eid, 0) + (vector_weight * rrf(rank))
-
-        for rank, (eid, _) in enumerate(keyword_rows, start=1):
-            score_map[eid] = score_map.get(eid, 0) + (keyword_weight * rrf(rank))
-
-        valid_ids = set(candidate_embedding_ids)
-        score_map = {eid: score for eid, score in score_map.items() if eid in valid_ids}
-        ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
-        if not ranked and candidate_embedding_ids:
-            # Ensure deterministic fallback instead of returning empty retrieval.
-            logger.warning(
-                "retrieval_rank_empty_using_candidate_fallback",
-                extra={"client_id": request.client_id, "query": query},
-            )
-            ranked = [
-                (eid, 1 / (60 + rank))
-                for rank, eid in enumerate(candidate_embedding_ids, start=1)
-            ]
-
-        if not ranked and deduped:
-            ranked = [(str(eid), 1e-6) for eid, _ in deduped[: max(request.top_k * 2, 10)]]
-
-        embedding_ids = [eid for eid, _ in ranked][:100]
-
-        chunk_rows = (
-            await db.execute(
-                select(DocumentChunk)
-                .join(Document, and_(
-                    Document.id == DocumentChunk.document_id,
-                    Document.client_id == DocumentChunk.client_id,
-                ))
-                .where(
-                    DocumentChunk.client_id == request.client_id,
-                    DocumentChunk.deleted_at.is_(None),
-                    Document.deleted_at.is_(None),
-                    DocumentChunk.embedding_id.in_(embedding_ids),
-                    DocumentChunk.document_version == Document.version,
-                )
-            )
-        ).scalars().all()
-
-        row_map = {str(r.embedding_id): r for r in chunk_rows if r.embedding_id}
-
-        # 🔥 IMPORTANT TYPES (never drop)
-        IMPORTANT_TYPES = {
-            ContentTypeEnum.pricing,
-            ContentTypeEnum.contact,
-            ContentTypeEnum.documents,
-            ContentTypeEnum.about,
-        }
-
-        seen_texts = set()
-        chunks, scores = [], []
-        threshold = 0.08
-
-        for eid, score in ranked:
-            row = row_map.get(eid)
-            if not row:
-                continue
-
-            content = row.content or ""
-            key = content[:100]
-
-            if key in seen_texts:
-                continue
-            seen_texts.add(key)
-
-            # 🔥 FIXED FILTERING
-            if row.content_type not in IMPORTANT_TYPES:
-                if score < threshold:
-                    continue
-                if is_low_information(content):
-                    continue
-
-            # 🔥 BOOSTS
-            if is_high_value(content):
-                score *= 1.2
-
-            if request.intent == "pricing" and row.content_type == ContentTypeEnum.pricing:
-                score *= 1.5
-
-            if request.intent == "contact" and row.content_type == ContentTypeEnum.contact:
-                score *= 1.3
-
-            chunks.append(DocumentChunkResponse.model_validate(row))
-            scores.append(score)
-
-            if len(chunks) >= request.top_k:
-                break
-
-        # 🔥 GUARANTEED PRICING FALLBACK
-        if request.intent == "pricing":
-            if not any(c.content_type == ContentTypeEnum.pricing for c in chunks):
-                for r in row_map.values():
-                    if r.content_type == ContentTypeEnum.pricing:
-                        chunks.insert(0, DocumentChunkResponse.model_validate(r))
-                        scores.insert(0, 1.0)
-                        break
-
-        if _is_contact_query(query) and not chunks:
-
-            fallback_rows = (
-                await db.execute(
-                    select(DocumentChunk)
-                    .join(
-                        Document,
-                        and_(
-                            Document.id == DocumentChunk.document_id,
-                            Document.client_id == DocumentChunk.client_id,
-                        ),
-                    )
-                    .where(
-                        DocumentChunk.client_id == request.client_id,
-                        DocumentChunk.content_type == ContentTypeEnum.contact,
-                        DocumentChunk.deleted_at.is_(None),
-                        Document.deleted_at.is_(None),
-                        DocumentChunk.document_version == Document.version,
-                    )
-                    .limit(request.top_k)
-                )
-            ).scalars().all()
-
-            fallback_rows = (await db.execute(
-                select(DocumentChunk)
-                .join(Document, and_(
-                    Document.id == DocumentChunk.document_id,
-                    Document.client_id == DocumentChunk.client_id,
-                ))
-                .where(
-                    DocumentChunk.client_id == request.client_id,
-                    DocumentChunk.content_type == ContentTypeEnum.contact,
-                    DocumentChunk.deleted_at.is_(None),
-                    Document.deleted_at.is_(None),
-                    DocumentChunk.document_version == Document.version,
-                    DocumentChunk.embedding_id.is_not(None),
-                    DocumentChunk.embedding_status == "indexed",
-                )
-                .order_by(DocumentChunk.id.desc())
-                .limit(request.top_k)
-            )).scalars().all()
-
-
-            chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
-            scores = [1.0] * len(chunks)
-
-        if len(chunks) > 1 and reranker:
-            chunks, scores = await rerank(query, chunks, reranker)
-
-        if not chunks:
-            logger.warning(
-                "retrieval_empty_chunks_using_any_chunk_fallback",
-                extra={"client_id": request.client_id, "intent": request.intent, "query": query},
-            )
-            fallback_rows = (
-                await db.execute(
-                    select(DocumentChunk)
-                    .join(
-                        Document,
-                        and_(
-                            Document.id == DocumentChunk.document_id,
-                            Document.client_id == DocumentChunk.client_id,
-                        ),
-                    )
-                    .where(
-                        DocumentChunk.client_id == request.client_id,
-                        DocumentChunk.deleted_at.is_(None),
-                        Document.deleted_at.is_(None),
-                        DocumentChunk.document_version == Document.version,
-                    )
-                    .order_by(DocumentChunk.id.desc())
-                    .limit(max(request.top_k, 1))
-                )
-            ).scalars().all()
-
-            if fallback_rows:
-                chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
-                scores = [0.5] * len(chunks)
-                logger.info(
-                    "retrieval_any_chunk_fallback_applied",
-                    extra={"client_id": request.client_id, "fallback_count": len(chunks)},
-                )
-
-        retrieval_ms = int((perf_counter() - started) * 1000)
-
-        if redis and chunks:
-            try:
-                await redis.set(
-                    cache_key,
-                    json.dumps({
-                        "chunks": [c.model_dump() for c in chunks],
-                        "scores": scores,
-                        "retrieval_ms": retrieval_ms,
-                    }),
-                    ex=120,
-                )
-            except Exception:
-                pass
-
-        return RetrievalResult(chunks=chunks, scores=scores, trace_id=0, retrieval_ms=retrieval_ms)
-
-    except Exception as exc:
-        logger.exception("Retrieval pipeline error: %s", exc)
+    vector_results = []
+    if query_vec is not None and vector_store:
         try:
-            fallback_rows = (
-                await db.execute(
-                    select(DocumentChunk)
-                    .join(
-                        Document,
-                        and_(
-                            Document.id == DocumentChunk.document_id,
-                            Document.client_id == DocumentChunk.client_id,
-                        ),
-                    )
-                    .where(
-                        DocumentChunk.client_id == request.client_id,
-                        DocumentChunk.deleted_at.is_(None),
-                        Document.deleted_at.is_(None),
-                        DocumentChunk.document_version == Document.version,
-                    )
-                    .order_by(DocumentChunk.id.desc())
-                    .limit(max(request.top_k, 1))
-                )
-            ).scalars().all()
-
-            if fallback_rows:
-                logger.warning(
-                    "retrieval_exception_fallback_applied",
-                    extra={"client_id": request.client_id, "fallback_count": len(fallback_rows)},
-                )
-                return RetrievalResult(
-                    chunks=[DocumentChunkResponse.model_validate(r) for r in fallback_rows],
-                    scores=[0.5] * len(fallback_rows),
-                    trace_id=0,
-                    retrieval_ms=int((perf_counter() - started) * 1000),
-                )
+            raw = await vector_store.search(
+                client_id=request.client_id,
+                query_vector=query_vec,
+                top_k=request.top_k * 2,
+                allowed_ids=candidate_ids,
+            )
+            vector_results = [(str(r["id"]), r["score"]) for r in raw if r]
         except Exception:
-            pass
+            logger.exception("Vector search failed")
+
+    keyword_rows = await keyword_search(
+        db,
+        request.client_id,
+        query,
+        limit=request.top_k * 2,
+    )
+
+    def rrf(rank, k=60):
+        return 1 / (k + rank)
+
+    score_map = {}
+
+    for rank, (eid, _) in enumerate(vector_results, start=1):
+        score_map[eid] = score_map.get(eid, 0) + (0.7 * rrf(rank))
+
+    for rank, (eid, _) in enumerate(keyword_rows, start=1):
+        score_map[eid] = score_map.get(eid, 0) + (0.3 * rrf(rank))
+
+    ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
+
+    if not ranked:
+        ranked = [(eid, 0.1) for eid in candidate_ids]
+
+    embedding_ids = [eid for eid, _ in ranked][:100]
+
+    # ─────────────────────────────────────
+    # 🔥 FETCH CHUNKS
+    # ─────────────────────────────────────
+    rows = (
+        await db.execute(
+            select(DocumentChunk)
+            .join(Document, and_(
+                Document.id == DocumentChunk.document_id,
+                Document.client_id == DocumentChunk.client_id,
+            ))
+            .where(
+                DocumentChunk.client_id == request.client_id,
+                DocumentChunk.embedding_id.in_(embedding_ids),
+                DocumentChunk.deleted_at.is_(None),
+                Document.deleted_at.is_(None),
+                DocumentChunk.document_version == Document.version,
+            )
+        )
+    ).scalars().all()
+
+    row_map = {str(r.embedding_id): r for r in rows if r.embedding_id}
+
+    chunks, scores = [], []
+
+    for eid, score in ranked:
+        row = row_map.get(eid)
+        if not row:
+            continue
+
+        chunks.append(DocumentChunkResponse.model_validate(row))
+        scores.append(score)
+
+        if len(chunks) >= request.top_k:
+            break
+
+    # ─────────────────────────────────────
+    # 🔥 FINAL FALLBACK (CRITICAL FIX)
+    # ─────────────────────────────────────
+    if not chunks:
+        logger.warning("FORCED DOCUMENT FALLBACK")
+
         fallback_rows = (
             await db.execute(
                 select(DocumentChunk)
-                .join(
-                    Document,
-                    and_(
-                        Document.id == DocumentChunk.document_id,
-                        Document.client_id == DocumentChunk.client_id,
-                    ),
-                )
+                .join(Document, and_(
+                    Document.id == DocumentChunk.document_id,
+                    Document.client_id == DocumentChunk.client_id,
+                ))
                 .where(
                     DocumentChunk.client_id == request.client_id,
+                    DocumentChunk.content_type == ContentTypeEnum.documents,
                     DocumentChunk.deleted_at.is_(None),
                     Document.deleted_at.is_(None),
-                    DocumentChunk.document_version == Document.version,
                 )
-                .order_by(DocumentChunk.id.desc())
-                .limit(1)
+                .limit(request.top_k)
             )
         ).scalars().all()
+
         if fallback_rows:
-            return RetrievalResult(
-                chunks=[DocumentChunkResponse.model_validate(fallback_rows[0])],
-                scores=[0.5],
-                trace_id=0,
-                retrieval_ms=int((perf_counter() - started) * 1000),
-            )
-        return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
+            chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
+            scores = [0.9] * len(chunks)
+
+    logger.info(f"[RETRIEVAL RESULT] chunks={len(chunks)}")
+
+    return RetrievalResult(
+        chunks=chunks,
+        scores=scores,
+        trace_id=0,
+        retrieval_ms=int((perf_counter() - started) * 1000),
+    )

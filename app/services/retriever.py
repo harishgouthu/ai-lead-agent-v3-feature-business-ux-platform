@@ -907,8 +907,12 @@ async def retrieve_with_trace(
     intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
 
     is_about_query = _is_about_query(query)
-    if is_about_query:
-        intent_filters = [ContentTypeEnum.about]
+    if is_about_query and request.intent == "general":
+        intent_filters = [
+            ContentTypeEnum.about,
+            ContentTypeEnum.product_detail,
+            ContentTypeEnum.general,
+        ]
 
     elif not intent_filters:
         if _is_contact_query(query):
@@ -928,6 +932,7 @@ async def retrieve_with_trace(
             ContentTypeEnum.about,
             ContentTypeEnum.product_detail,
             ContentTypeEnum.faq,
+            ContentTypeEnum.general,
         ]
 
     try:

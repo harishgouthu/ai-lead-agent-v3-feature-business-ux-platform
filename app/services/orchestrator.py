@@ -1137,14 +1137,7 @@ async def process_chat_message(
                 )
 
             LOW_INTENT_PATTERNS = [
-                "what is",
-                "who is",
-                "tell me about",
-                "about",
-                "information",
-                "details",
-                "explain",
-                "overview",
+                "what is", "who is", "tell me about", "overview",
             ]
             msg_lower = clean_message.lower()
             is_low_intent = any(

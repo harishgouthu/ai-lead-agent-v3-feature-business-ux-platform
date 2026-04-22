@@ -1849,17 +1849,27 @@ async def process_chat_message(
                 "How can I help you further?"
             )
 
-            assistant_text = _build_fsm_assistant_response(client_name, fsm_state_after, context_data) or ""
-            llm_skipped = bool(assistant_text)
-            llm_skipped_reason: str | None = "fsm" if assistant_text else None
-            if intent == "product_inquiry" and not assistant_text:
+            assistant_text = ""
+
+            # 🔥 HARD OVERRIDE FOR BUYER INTENT (CRITICAL FIX)
+            if intent == "product_inquiry":
+                assistant_text = _build_fsm_assistant_response(client_name, fsm_state_after, context_data)
+
+                # 🚨 CRITICAL FALLBACK (MUST NEVER BE EMPTY)
+                if not assistant_text or not assistant_text.strip():
+                    assistant_text = "Great! I’ll help you with that. Could you share your name and phone number?"
+
+                llm_skipped = True
+                llm_skipped_reason: str | None = "forced_fsm"
+            else:
                 assistant_text = _build_fsm_assistant_response(client_name, fsm_state_after, context_data) or ""
-                llm_skipped = True
-                llm_skipped_reason = "forced_intent"
-            if not assistant_text and _should_use_retrieval_first_answer(intent, fsm_state_after, retrieved_chunks):
-                assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
-                llm_skipped = True
-                llm_skipped_reason = "retrieval"
+                llm_skipped = bool(assistant_text)
+                llm_skipped_reason = "fsm" if assistant_text else None
+
+                if not assistant_text and _should_use_retrieval_first_answer(intent, fsm_state_after, retrieved_chunks):
+                    assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
+                    llm_skipped = True
+                    llm_skipped_reason = "retrieval"
             if not assistant_text and is_noise_guard:
                 assistant_text = (
                     f"I can help with details for {client_name}. "

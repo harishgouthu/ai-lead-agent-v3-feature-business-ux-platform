@@ -1427,6 +1427,7 @@ async def process_analytics_batch(ctx, events: list):
         )
 
 
+
 async def process_chat_message(
     db: AsyncSession,
     *,
@@ -1530,7 +1531,7 @@ async def process_chat_message(
                     name = context_data.get("lead_data", {}).get("name") or "there"
                     assistant_text = f"Thanks {name}! Our team will contact you shortly."
 
-                    # 🔥 reset FSM immediately
+                    # reset FSM
                     session.lead_fsm_state = LeadFSMState.idle
                     session.context_data = context_data
                     await db.flush()
@@ -1544,13 +1545,6 @@ async def process_chat_message(
                 LeadFSMState.collecting,
                 LeadFSMState.confirming,
             )
-
-            # IMPORTANT FIX → allow retrieval for buyers
-            if intent == "product_inquiry" and session.lead_fsm_state in (
-                LeadFSMState.collecting,
-                LeadFSMState.confirming,
-            ):
-                skip_retrieval = True
 
             # ---------------- FSM RESPONSE ----------------
             fsm_response = _build_fsm_assistant_response(
@@ -1575,6 +1569,7 @@ async def process_chat_message(
                             query=clean_message,
                             client_id=client_id,
                             session_id=session_id,
+                            message_id=session_id,  # 🔥 FIXED
                             intent=intent,
                             fsm_state=session.lead_fsm_state.value,
                         ),
@@ -1602,7 +1597,10 @@ async def process_chat_message(
 
                 else:
                     try:
-                        assistant_text = await complete(clean_message)
+                        assistant_text = await complete(
+                            clean_message,
+                            fallback_message=f"{client_name} can help you. Please tell me more.",  # 🔥 FIXED
+                        )
                     except Exception:
                         assistant_text = f"{client_name} can help you. Please tell me more."
 

@@ -1173,7 +1173,9 @@ async def process_chat_message(
                 raise RuntimeError("session_id_generation_failed")
 
             redis = await get_redis_pool()
-            raw = f"{client_id}:{session_external_id}:{clean_message}"
+            import uuid
+
+            raw = f"{client_id}:{session_external_id}:{uuid.uuid4()}"
             idem_key = hashlib.sha256(raw.encode()).hexdigest()
             idem_response_key = f"{idem_key}:response"
 
@@ -1248,15 +1250,36 @@ async def process_chat_message(
                     retrieval_trace_id=None,
                 )
 
-            user_message = ChatMessage(
+            from sqlalchemy.dialects.postgresql import insert
+            from sqlalchemy import select
+
+            stmt = insert(ChatMessage).values(
                 session_id=session_id,
                 role=MessageRole.user,
                 content=clean_message,
                 tokens_used=token_count(clean_message),
                 idempotency_key=idem_key,
             )
-            db.add(user_message)
-            await db.flush()
+
+            stmt = stmt.on_conflict_do_nothing(
+                index_elements=["idempotency_key"]
+            )
+
+            result = await db.execute(stmt)
+
+            # ✅ If duplicate → get existing message
+            if result.rowcount == 0:
+                # duplicate → fetch existing
+                existing = await db.execute(
+                    select(ChatMessage).where(ChatMessage.idempotency_key == idem_key)
+                )
+                user_message = existing.scalar_one()
+            else:
+                # new insert → fetch inserted row
+                inserted = await db.execute(
+                    select(ChatMessage).where(ChatMessage.idempotency_key == idem_key)
+                )
+                user_message = inserted.scalar_one()
 
             message_id = user_message.id
 

@@ -14,7 +14,7 @@ from filelock import FileLock
 from collections import OrderedDict
 from app.core.config import get_settings
 from app.rag.embeddings import EMBEDDING_DIM
-
+from app.utils.supabase_storage import download_file
 logger = logging.getLogger(__name__)
 
 VectorInput = Union[list[list[float]], np.ndarray]
@@ -134,27 +134,50 @@ class VectorStoreManager:
 
             tmp.replace(paths["meta"])
 
-            # 🔥 NEW: Upload to Supabase (persistence layer)
+            # 🔥 Upload to Supabase (FIXED)
             try:
                 from app.utils.supabase_storage import upload_file
+                import os
 
                 client_id = paths["index"].parent.name
 
-                upload_file(
-                    f"vector_store/client_{client_id}/index.faiss",  # 🔥 FIX
-                    str(paths["index"])
+                index_path = str(paths["index"])
+                meta_path = str(paths["meta"])
+
+                # ✅ Ensure files exist
+                if not os.path.exists(index_path):
+                    raise RuntimeError(f"FAISS index missing: {index_path}")
+
+                if not os.path.exists(meta_path):
+                    raise RuntimeError(f"FAISS meta missing: {meta_path}")
+
+                # 🔥 FIX: pass file object (NOT path)
+                with open(index_path, "rb") as f:
+                    upload_file(
+                        f,
+                        f"vector_store/client_{client_id}/index.faiss"
+                    )
+
+                with open(meta_path, "rb") as f:
+                    upload_file(
+                        f,
+                        f"vector_store/client_{client_id}/meta.json"
+                    )
+
+                logger.info(
+                    "faiss_upload_success",
+                    extra={"client_id": client_id}
                 )
 
-                upload_file(
-                    f"vector_store/client_{client_id}/meta.json",  # 🔥 FIX
-                    str(paths["meta"])
-                )
-
-            except Exception:
+            except Exception as e:
                 logger.exception(
                     "faiss_upload_failed",
-                    extra={"client_id": paths["index"].parent.name},
+                    extra={
+                        "client_id": paths["index"].parent.name,
+                        "error": str(e)
+                    },
                 )
+                raise  # 🔥 VERY IMPORTANT — do NOT silently ignore
     # ------------------------------------------------------------------
     # Index Loader
     # ------------------------------------------------------------------
@@ -170,7 +193,7 @@ class VectorStoreManager:
             return self._cache[client_id], paths
 
         # 🔥 NEW: Ensure FAISS exists locally (download from Supabase if needed)
-        from app.utils.supabase_storage import download_file
+
 
         remote_index = f"vector_store/client_{client_id}/index.faiss"
         remote_meta = f"vector_store/client_{client_id}/meta.json"

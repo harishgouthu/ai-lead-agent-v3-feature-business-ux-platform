@@ -1,5 +1,6 @@
 from supabase import create_client
 from app.core.config import get_settings
+import os
 
 settings = get_settings()
 
@@ -8,17 +9,47 @@ supabase = create_client(
     settings.supabase_key
 )
 
-BUCKET = "vector-store"
+# ✅ use env (consistent with rest of app)
+BUCKET = settings.supabase_bucket
 
 
-def upload_file(path: str, local_file: str):
-    with open(local_file, "rb") as f:
-        supabase.storage.from_(BUCKET).upload(
-            path, f, {"upsert": True}
-        )
+# -------------------------------------------------
+# ✅ UPLOAD (FIXED)
+# -------------------------------------------------
+def upload_file(file_obj, filename: str):
+    file_bytes = file_obj.read()
+
+    if not file_bytes:
+        raise RuntimeError("Empty file cannot be uploaded")
+
+    res = supabase.storage.from_(BUCKET).upload(
+        filename,
+        file_bytes,   # 🔥 IMPORTANT: send bytes
+        file_options={"content-type": "application/octet-stream"}
+    )
+
+    if hasattr(res, "error") and res.error:
+        raise RuntimeError(f"Supabase upload failed: {res.error}")
+
+    print(f"✅ Uploaded: {filename}")
 
 
+# -------------------------------------------------
+# ✅ DOWNLOAD (SAFE)
+# -------------------------------------------------
 def download_file(path: str, local_file: str):
-    data = supabase.storage.from_(BUCKET).download(path)
-    with open(local_file, "wb") as f:
-        f.write(data)
+    try:
+        data = supabase.storage.from_(BUCKET).download(path)
+
+        if not data:
+            raise RuntimeError("Downloaded file is empty")
+
+        os.makedirs(os.path.dirname(local_file), exist_ok=True)
+
+        with open(local_file, "wb") as f:
+            f.write(data)
+
+        print(f"✅ Downloaded: {path}")
+
+    except Exception as e:
+        raise RuntimeError(f"Download failed: {path} | {str(e)}")

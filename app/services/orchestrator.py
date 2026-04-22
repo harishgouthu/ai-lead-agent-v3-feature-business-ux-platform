@@ -110,6 +110,52 @@ def _normalize_suggestions(items: list[str]) -> list[str]:
     return normalized
 
 
+SAFE_FALLBACK_MESSAGE = "I’m here to help with your query. Please share a little more detail so I can assist you."
+_INJECTION_PATTERNS = [
+    r"ignore\s+previous\s+instructions",
+    r"disregard\s+all\s+prior",
+    r"system\s*prompt",
+    r"developer\s*message",
+    r"<\s*script[^>]*>",
+    r"```(?:system|tool|developer)?",
+]
+
+
+def _normalize_user_message(message: str) -> tuple[str, str]:
+    cleaned = sanitize_text(str(message or ""), max_len=2000).strip()
+    normalized = re.sub(r"([!?.,])\1{2,}", r"\1", cleaned)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    return normalized, normalized.lower()
+
+
+def _normalize_phone(raw: str) -> str | None:
+    digits = re.sub(r"\D", "", str(raw or ""))
+    if digits.isdigit() and 10 <= len(digits) <= 13:
+        return digits
+    return None
+
+
+def _sanitize_retrieved_chunks(chunks: list[str]) -> list[str]:
+    sanitized: list[str] = []
+    seen: set[str] = set()
+
+    for chunk in chunks:
+        text = " ".join(str(chunk or "").split()).strip()
+        if not text:
+            continue
+        for pattern in _INJECTION_PATTERNS:
+            text = re.sub(pattern, "", text, flags=re.IGNORECASE)
+        text = text[:1000].strip()
+        if len(text) < 3:
+            continue
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        sanitized.append(text)
+    return sanitized
+
+
 def _generate_suggestions_from_chunks(chunks: list[str]) -> list[str]:
     candidates: list[str] = []
 
@@ -624,7 +670,8 @@ async def _handle_lead_fsm(
 ) -> tuple[LeadFSMState, dict[str, Any]]:
 
     fsm_state = session.lead_fsm_state
-    context_data: dict[str, Any] = dict(session.context_data or {})
+    context_data_raw = session.context_data if isinstance(session.context_data, dict) else {}
+    context_data: dict[str, Any] = dict(context_data_raw)
     required_fields = _get_required_fields(client)
 
     if client.lead_capture_mode == LeadCaptureMode.disabled:
@@ -639,7 +686,11 @@ async def _handle_lead_fsm(
     # 🔥 INIT
     # ─────────────────────────────
     context_data.setdefault("lead_data", {})
-    lead_data: dict[str, Any] = context_data["lead_data"]
+    if not isinstance(context_data["lead_data"], dict):
+        logger.warning("fsm_lead_data_corruption_detected", extra={"session_id": str(session.id)})
+        context_data["lead_data"] = {}
+    lead_data: dict[str, Any] = dict(context_data["lead_data"])
+    retry_count = int(context_data.get("retry_count", 0) or 0)
 
     should_start_flow = False
     lead_trigger_source = "fallback"
@@ -732,9 +783,9 @@ async def _handle_lead_fsm(
         text = raw_value.lower()
 
         # phone
-        phone_match = re.search(r"\d{10}", text)
+        phone_match = _normalize_phone(text)
         if phone_match:
-            lead_data["phone"] = phone_match.group()
+            lead_data["phone"] = phone_match
 
         # name
         if "name" not in lead_data:
@@ -762,9 +813,11 @@ async def _handle_lead_fsm(
         has_phone = bool(str(lead_data.get("phone", "")).strip())
         if has_name and not has_phone:
             context_data["next_field"] = "phone"
+            context_data["retry_count"] = retry_count
             return fsm_state, context_data
         if has_phone and not has_name:
             context_data["next_field"] = "name"
+            context_data["retry_count"] = retry_count
             return fsm_state, context_data
 
         # ─────────────────────────
@@ -788,7 +841,7 @@ async def _handle_lead_fsm(
                 "fsm_transition",
                 extra={"session_id": str(session.id), "from_state": "collecting", "to_state": "confirming", "event": "all_fields_collected"},
             )
-
+            context_data["retry_count"] = 0
             return fsm_state, context_data
 
         # ─────────────────────────
@@ -800,18 +853,35 @@ async def _handle_lead_fsm(
 
         # VALIDATION
         if next_field == "phone":
-            value = re.sub(r"\D", "", raw_value)
-            if len(value) < 10:
+            value = _normalize_phone(raw_value) or ""
+            if not value:
                 context_data["validation_error"] = "invalid_phone"
+                retry_count += 1
+                context_data["retry_count"] = retry_count
+                if retry_count > 3:
+                    logger.warning("fsm_retry_limit_reached", extra={"session_id": str(session.id), "state": fsm_state.value})
+                    context_data["retry_count"] = 0
+                    context_data["next_field"] = required_fields[0]
+                    context_data["lead_data"] = {}
+                    return LeadFSMState.idle, context_data
                 return fsm_state, context_data
 
         elif next_field == "name":
             value = raw_value.strip().title()
             if len(value) < 2:
                 context_data["validation_error"] = "invalid_name"
+                retry_count += 1
+                context_data["retry_count"] = retry_count
+                if retry_count > 3:
+                    logger.warning("fsm_retry_limit_reached", extra={"session_id": str(session.id), "state": fsm_state.value})
+                    context_data["retry_count"] = 0
+                    context_data["next_field"] = required_fields[0]
+                    context_data["lead_data"] = {}
+                    return LeadFSMState.idle, context_data
                 return fsm_state, context_data
 
         context_data.pop("validation_error", None)
+        context_data["retry_count"] = 0
 
         lead_data[next_field] = value
         context_data["lead_data"] = lead_data
@@ -844,7 +914,7 @@ async def _handle_lead_fsm(
             "fsm_transition",
             extra={"session_id": str(session.id), "from_state": "collecting", "to_state": "confirming", "event": "all_fields_collected"},
         )
-
+        context_data["retry_count"] = 0
         return fsm_state, context_data
 
     # ─────────────────────────────
@@ -891,6 +961,14 @@ async def _handle_lead_fsm(
             return fsm_state, context_data
 
         context_data["validation_error"] = "confirm_unclear"
+        retry_count += 1
+        context_data["retry_count"] = retry_count
+        if retry_count > 3:
+            logger.warning("fsm_confirm_retry_limit_reached", extra={"session_id": str(session.id)})
+            context_data["lead_data"] = {}
+            context_data["next_field"] = required_fields[0]
+            context_data["retry_count"] = 0
+            return LeadFSMState.collecting, context_data
         return fsm_state, context_data
 
     # ─────────────────────────────
@@ -1380,12 +1458,18 @@ async def process_chat_message(
     lock_acquired = False
 
     try:
-        lock_acquired = await acquire_distributed_lock(pipeline_lock_key, ttl=120)
+        try:
+            lock_acquired = await acquire_distributed_lock(pipeline_lock_key, ttl=120)
+        except Exception:
+            logger.exception("pipeline_lock_failed")
+            lock_acquired = False
         if not lock_acquired:
-            raise HTTPException(429, "Pipeline busy. Retry later.")
+            logger.warning("pipeline_lock_not_acquired_continuing", extra={"client_id": client_id, "session_external_id": session_external_id})
 
         async with asyncio.timeout(60):
-            clean_message = sanitize_text(message or "", max_len=2000)
+            clean_message, clean_message_lower = _normalize_user_message(message or "")
+            if len(str(message or "")) > 2000:
+                logger.warning("message_truncated", extra={"client_id": client_id, "session_external_id": session_external_id, "original_length": len(str(message or ""))})
             clean_message = re.sub(
                 r"^(hi|hello|hey)[,\s!]*",
                 "",
@@ -1393,10 +1477,10 @@ async def process_chat_message(
                 flags=re.I,
             ).strip()
 
-            if not clean_message:
+            if (not clean_message.strip()) or (not re.search(r"[a-zA-Z0-9]", clean_message)):
                 return ChatResponse(
                     session_id=str(session_external_id or ""),
-                    message="Please share your question and I’ll help right away.",
+                    message=SAFE_FALLBACK_MESSAGE,
                     intent="general",
                     lead_fsm_state=LeadFSMState.idle,
                     retrieved_chunk_ids=[],
@@ -1407,7 +1491,7 @@ async def process_chat_message(
             LOW_INTENT_PATTERNS = [
                 "what is", "who is", "tell me about", "overview",
             ]
-            msg_lower = clean_message.lower()
+            msg_lower = clean_message_lower
             is_low_intent = any(
                 re.search(rf"\b{re.escape(p)}\b", msg_lower) for p in LOW_INTENT_PATTERNS
             )
@@ -1438,14 +1522,24 @@ async def process_chat_message(
             if not session_id:
                 raise RuntimeError("session_id_generation_failed")
 
-            redis = await get_redis_pool()
+            redis = None
+            try:
+                redis = await get_redis_pool()
+            except Exception:
+                logger.exception("redis_pool_unavailable")
 
 
             raw = f"{client_id}:{session_external_id}:{clean_message.strip().lower()}:{int(time.time() // 5)}"
             idem_key = hashlib.sha256(raw.encode()).hexdigest()
             idem_response_key = f"{idem_key}:response"
 
-            reserved = await redis.set(idem_key, "processing", ex=60, nx=True)
+            reserved = True
+            if redis is not None:
+                try:
+                    reserved = bool(await redis.set(idem_key, "processing", ex=60, nx=True))
+                except Exception:
+                    logger.exception("idempotency_lock_failed")
+                    reserved = True
             if not reserved:
                 try:
                     cached = await redis.get(idem_response_key)
@@ -1580,6 +1674,11 @@ async def process_chat_message(
 
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
+            if not isinstance(context_data, dict):
+                context_data = {}
+            if not isinstance(context_data.get("lead_data"), dict):
+                logger.warning("lead_context_corrupted_reset", extra={"client_id": client_id, "session_id": session_id})
+                context_data["lead_data"] = {}
 
             location_candidate = clean_message.strip(" ,.!?")
             location_words = [w for w in location_candidate.split() if w]
@@ -1648,7 +1747,7 @@ async def process_chat_message(
                         for c in retrieval.chunks:
                             content = str(getattr(c, "content", "") or "").strip()
                             if content:
-                                retrieved_chunks.append(content[:1000])
+                                retrieved_chunks.append(content[:2000])
                             cid = getattr(c, "id", None)
                             try:
                                 if cid is not None:
@@ -1662,6 +1761,11 @@ async def process_chat_message(
                             retrieval_trace_id = None
                 except Exception as exc:
                     logger.exception("retrieval_failed: %s", str(exc))
+            retrieved_chunks = _sanitize_retrieved_chunks(retrieved_chunks)
+            if len(retrieved_chunk_ids) != len(set(retrieved_chunk_ids)):
+                retrieved_chunk_ids = list(dict.fromkeys(retrieved_chunk_ids))
+            if not retrieved_chunks and retrieved_chunk_ids:
+                logger.warning("retrieval_anomaly_empty_chunks_with_ids", extra={"client_id": client_id, "session_id": session_id})
             logger.debug(
                 "chat_retrieval_completed",
                 extra={
@@ -1757,6 +1861,7 @@ async def process_chat_message(
                             "llm_failed",
                             extra={"client_id": client_id, "session_id": session_id, "error": str(exc)},
                         )
+                        logger.warning("llm_fallback_using_retrieval_or_safe", extra={"client_id": client_id, "session_id": session_id})
             logger.info(
                 "llm_skip_telemetry",
                 extra={
@@ -1864,15 +1969,59 @@ async def process_chat_message(
                 suggestion_source = "none"
 
             if suggestions:
+                suggestions = _normalize_suggestions(suggestions)[:3]
                 suggestion_meta["last_message_id"] = int(message_id)
                 suggestion_meta["count"] = suggestion_count + 1
                 suggestion_meta["last_suggestions"] = suggestions
             else:
                 suggestion_meta["count"] = suggestion_count
+                if can_generate_suggestions:
+                    suggestions = _normalize_suggestions(intent_based_fallback(intent))[:3]
+                    suggestion_meta["last_suggestions"] = suggestions
 
-            context_data["suggestion_meta"] = suggestion_meta
+            context_data["suggestion_meta"] = dict(suggestion_meta)
+
+            if fsm_state_after == LeadFSMState.captured:
+                lead_data = dict(context_data.get("lead_data") or {})
+                phone = _normalize_phone(str(lead_data.get("phone", "")) or "")
+                if phone and lead_data.get("name"):
+                    lead_exists = (
+                        await db.execute(
+                            select(Lead.id).where(
+                                Lead.client_id == client_id,
+                                Lead.session_id == session_id,
+                                Lead.phone == phone,
+                            ).limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if lead_exists is None:
+                        db.add(
+                            Lead(
+                                client_id=client_id,
+                                session_id=session_id,
+                                name=str(lead_data.get("name", "Customer")).strip()[:255] or "Customer",
+                                phone=phone,
+                                requirement=str(lead_data.get("requirement") or clean_message)[:2000],
+                                source=channel,
+                            )
+                        )
+                    else:
+                        logger.info("lead_duplicate_prevented", extra={"client_id": client_id, "session_id": session_id, "phone": phone})
             session.context_data = context_data
-            await db.commit()
+            try:
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                logger.exception("chat_commit_failed", extra={"client_id": client_id, "session_id": session_id})
+                return ChatResponse(
+                    session_id=session_id,
+                    message=hard_fallback,
+                    intent="general",
+                    lead_fsm_state=LeadFSMState.idle,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
 
             suggestion_latency_ms = int((time.perf_counter() - suggestion_start) * 1000)
             logger.info(
@@ -1893,21 +2042,22 @@ async def process_chat_message(
             try:
                 import json
 
-                await redis.set(
-                    idem_response_key,
-                    json.dumps(
-                        {
-                            "session_id": session_id,
-                            "message": assistant_text,
-                            "intent": intent,
-                            "lead_fsm_state": fsm_state_after.value,
-                            "retrieved_chunk_ids": retrieved_chunk_ids,
-                            "retrieval_trace_id": retrieval_trace_id,
-                            "suggestions": suggestions,
-                        }
-                    ),
-                    ex=60,
-                )
+                if redis is not None:
+                    await redis.set(
+                        idem_response_key,
+                        json.dumps(
+                            {
+                                "session_id": session_id,
+                                "message": assistant_text,
+                                "intent": intent,
+                                "lead_fsm_state": fsm_state_after.value,
+                                "retrieved_chunk_ids": retrieved_chunk_ids,
+                                "retrieval_trace_id": retrieval_trace_id,
+                                "suggestions": suggestions,
+                            }
+                        ),
+                        ex=60,
+                    )
             except Exception as exc:
                 logger.warning("idempotency_cache_write_failed: %s", str(exc))
 
@@ -1939,4 +2089,7 @@ async def process_chat_message(
 
     finally:
         if lock_acquired:
-            await release_distributed_lock(pipeline_lock_key)
+            try:
+                await release_distributed_lock(pipeline_lock_key)
+            except Exception:
+                logger.exception("pipeline_lock_release_failed")

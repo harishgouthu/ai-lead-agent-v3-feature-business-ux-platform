@@ -37,6 +37,7 @@ from app.schemas.chat import ChatResponse
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.llm import complete, token_count
 from app.services.notification import create_delivery
+from app.services.suggestions import generate_suggestions
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
 from app.db.session import AsyncSessionLocal
 from app.core.redis_pool import get_redis_pool
@@ -417,6 +418,37 @@ def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> 
     return all(str(lead_data.get(f, "")).strip() for f in required_fields)
 
 
+
+async def should_trigger_lead_flow(message: str, intent: str) -> bool:
+    """
+    Dynamic lead trigger using LLM (no hardcoding)
+    """
+
+    prompt = f"""
+You are an intent analyzer.
+
+User message:
+"{message}"
+
+Intent detected:
+"{intent}"
+
+Question:
+Is the user showing interest in buying, booking, contacting, or requiring assistance from a human?
+
+Respond ONLY with:
+YES or NO
+"""
+
+    try:
+        from app.services.llm import complete
+
+        result = await complete(prompt)
+
+        return "YES" in result.upper()
+
+    except Exception:
+        return False
 # ── FSM handler ────────────────────────────────────────────────────────────────
 import re
 
@@ -449,10 +481,20 @@ async def _handle_lead_fsm(
     context_data.setdefault("lead_data", {})
     lead_data: dict[str, Any] = context_data["lead_data"]
 
-    HIGH_INTENT = {"lead_capture", "buy", "purchase"}
+    should_start_flow = False
 
-    should_start_flow = intent in HIGH_INTENT and not is_low_intent
+    if not is_low_intent:
 
+        # 🔥 Fast path (no LLM)
+        if intent in {"lead_capture", "contact", "product_inquiry"}:
+            should_start_flow = True
+
+        # 🔥 LLM only when unsure
+        else:
+            should_start_flow = await should_trigger_lead_flow(
+                raw_value,
+                intent
+            )
     # ─────────────────────────────
     # 🟢 START FLOW
     # ─────────────────────────────
@@ -1495,6 +1537,26 @@ async def process_chat_message(
             )
             await db.commit()
 
+            # 🔥 SUGGESTIONS GENERATION (ADD HERE)
+            suggestions = []
+
+            if retrieved_chunks and fsm_state_after not in (
+                    LeadFSMState.collecting,
+                    LeadFSMState.confirming,
+            ):
+                try:
+                    from app.services.suggestions import generate_suggestions
+
+                    suggestions = await generate_suggestions(
+                        query=clean_message,
+                        intent=intent,
+                        chunks=retrieved_chunks,
+                        fsm_state=fsm_state_after.value,
+                    )
+                except Exception as e:
+                    logger.warning(f"suggestions_failed: {str(e)}")
+                    suggestions = []
+
             try:
                 import json
 
@@ -1522,6 +1584,7 @@ async def process_chat_message(
                 lead_fsm_state=fsm_state_after,
                 retrieved_chunk_ids=retrieved_chunk_ids,
                 retrieval_trace_id=retrieval_trace_id,
+                suggestions=suggestions,
             )
 
     except Exception as exc:

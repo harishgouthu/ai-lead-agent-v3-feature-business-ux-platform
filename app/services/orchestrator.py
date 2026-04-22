@@ -808,7 +808,7 @@ async def _handle_lead_fsm(
                     lead_data["name"] = extracted_name.title()
             else:
                 words = raw_value.split()
-                if words:
+                if len(words) == 1 and len(words[0]) > 2:
                     lead_data["name"] = words[0].title()
 
         # requirement
@@ -1643,6 +1643,13 @@ async def process_chat_message(
                 classify_intent(clean_message)
             )
             intent = _normalize_intent(raw_intent)
+            logger.info(
+                "intent_confidence",
+                extra={
+                    "intent": intent,
+                    "confidence": _confidence,
+                },
+            )
             lead_keywords = getattr(client, "lead_keywords", None)
             if lead_keywords:
                 lead_keywords = [str(k).lower() for k in lead_keywords]
@@ -1717,7 +1724,7 @@ async def process_chat_message(
                 "who",
             }
             if (
-                0 < len(location_words) <= 3
+                2 <= len(location_words) <= 3
                 and not clean_message.endswith("?")
                 and intent != "product_inquiry"
                 and all(w.lower() not in ignore_words for w in location_words)
@@ -1736,15 +1743,13 @@ async def process_chat_message(
             session.context_data = context_data
             await db.flush()
 
-            fallback = (
-                f"Thanks for your message to {client_name}. I can help with services, pricing, and contact info. "
-                f"Tell me what you'd like to know about {client_name}."
-            )
+            fallback = getattr(client, "fallback_message", None) or SAFE_FALLBACK_MESSAGE
             fsm_response = _build_fsm_assistant_response(
                 client_name,
                 fsm_state_after,
                 context_data,
             )
+            assistant_text = fsm_response or ""
             llm_skipped = False
             llm_skipped_reason: str | None = None
 
@@ -1796,11 +1801,12 @@ async def process_chat_message(
                 LeadFSMState.confirming,
             )
 
-            assistant_text = ""
             if fsm_state_after in (LeadFSMState.collecting, LeadFSMState.confirming):
                 assistant_text = fsm_response or fallback
                 llm_skipped = True
                 llm_skipped_reason = "fsm_strict"
+            if assistant_text:
+                skip_retrieval = True
 
             if (
                 not assistant_text
@@ -1910,10 +1916,6 @@ async def process_chat_message(
             )
 
             if not assistant_text:
-                assistant_text = fsm_response or ""
-                llm_skipped = bool(assistant_text)
-                llm_skipped_reason = "fsm" if assistant_text else None
-
                 if not assistant_text and _should_use_retrieval_first_answer(intent, fsm_state_after, retrieved_chunks):
                     assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
                     llm_skipped = True
@@ -2049,7 +2051,7 @@ async def process_chat_message(
                     )
                     suggestions = intent_based_fallback(intent)
                     suggestion_source = "fallback"
-            elif can_generate_suggestions:
+            elif can_generate_suggestions and intent != "general":
                 suggestions = intent_based_fallback(intent)
                 suggestions_generated = True
                 suggestion_source = "fallback"
@@ -2076,7 +2078,13 @@ async def process_chat_message(
 
             lead_data = dict(context_data.get("lead_data") or {})
             phone = _normalize_phone(str(lead_data.get("phone", "")) or "")
-            if phone and lead_data.get("name"):
+            name = str(lead_data.get("name", "")).strip()
+            if (
+                phone
+                and name
+                and len(name) > 2
+                and not name.isdigit()
+            ):
                 lead_exists = (
                     await db.execute(
                         select(Lead.id).where(

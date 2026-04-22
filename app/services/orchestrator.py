@@ -1757,7 +1757,6 @@ async def process_chat_message(
 
             if fsm_state_after == LeadFSMState.captured:
 
-                # respond ONLY once after capture
                 if not context_data.get("capture_acknowledged"):
                     context_data["capture_acknowledged"] = True
 
@@ -1765,7 +1764,12 @@ async def process_chat_message(
                     user_name = lead_data.get("name") or "there"
 
                     assistant_text = f"Thanks {user_name}! Our team will contact you shortly."
-                    session.lead_fsm_state = LeadFSMState.idle
+
+                    session.context_data = context_data
+                    await db.flush()
+
+                else:
+                    assistant_text = ""
 
                 else:
                     # after first response → allow normal chatbot flow

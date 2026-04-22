@@ -1688,6 +1688,33 @@ async def process_chat_message(
                 is_low_intent=is_low_intent,
                 skip_llm_trigger=is_noise_guard,
             )
+
+            # 🔥 POST-CAPTURE CONTROL (CRITICAL FIX)
+            if fsm_state_after == LeadFSMState.captured:
+
+                # respond ONLY once
+                if not context_data.get("capture_acknowledged"):
+                    context_data["capture_acknowledged"] = True
+
+                    lead_data = context_data.get("lead_data", {})
+                    user_name = lead_data.get("name") or "there"
+
+                    assistant_text = f"Thanks {user_name}! Our team will contact you shortly."
+
+                    llm_skipped = True
+                    llm_skipped_reason = "lead_captured"
+
+                    return ChatResponse(
+                        session_id=session_id,
+                        message=assistant_text,
+                        intent=intent,
+                        lead_fsm_state=fsm_state_after,
+                        retrieved_chunk_ids=[],
+                        retrieval_trace_id=None,
+                        suggestions=[],
+                    )
+
+                # after first response → continue normal flow
             session.lead_fsm_state = fsm_state_after
             logger.debug(
                 "chat_fsm_state_updated",

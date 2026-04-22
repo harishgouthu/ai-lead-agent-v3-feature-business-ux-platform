@@ -1,3 +1,5 @@
+from app.services.llm import complete
+
 async def generate_suggestions(
     query: str,
     intent: str,
@@ -31,7 +33,7 @@ Output:
 """
 
     try:
-        from app.services.llm import complete
+
 
         result = await complete(prompt)
 

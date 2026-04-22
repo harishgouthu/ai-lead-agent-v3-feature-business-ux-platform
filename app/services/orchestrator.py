@@ -812,7 +812,7 @@ async def _handle_lead_fsm(
                     lead_data["name"] = words[0].title()
 
         # requirement
-        if "requirement" not in lead_data:
+        if "requirement" not in lead_data and len(raw_value.strip()) > 5:
             lead_data["requirement"] = raw_value
 
         context_data["lead_data"] = lead_data
@@ -1725,8 +1725,9 @@ async def process_chat_message(
             }
             if (
                 2 <= len(location_words) <= 3
+                and len(location_words) >= 2
                 and not clean_message.endswith("?")
-                and intent != "product_inquiry"
+                and intent not in {"product_inquiry", "lead_capture"}
                 and all(w.lower() not in ignore_words for w in location_words)
                 and not any(ch.isdigit() for ch in location_candidate)
                 and len(location_candidate) <= 40
@@ -1862,15 +1863,16 @@ async def process_chat_message(
                     "retrieval_trace_id": retrieval_trace_id,
                 },
             )
-            logger.info(
-                "retrieval_debug",
-                extra={
-                    "client_id": client_id,
-                    "session_id": session_id,
-                    "query": clean_message,
-                    "chunks_found": len(retrieved_chunks),
-                },
-            )
+            if retrieved_chunks:
+                logger.info(
+                    "retrieval_debug",
+                    extra={
+                        "client_id": client_id,
+                        "session_id": session_id,
+                        "query": clean_message,
+                        "chunks_found": len(retrieved_chunks),
+                    },
+                )
 
             history = (
                 await db.execute(
@@ -1927,6 +1929,13 @@ async def process_chat_message(
                 )
                 llm_skipped = True
                 llm_skipped_reason = "intent"
+            if (
+                not assistant_text
+                and fsm_state_after in (LeadFSMState.collecting, LeadFSMState.confirming)
+            ):
+                assistant_text = fsm_response or fallback
+                llm_skipped = True
+                llm_skipped_reason = "fsm_final_lock"
 
             if assistant_text:
                 pass
@@ -2070,7 +2079,7 @@ async def process_chat_message(
                 suggestion_meta["last_suggestions"] = suggestions
             else:
                 suggestion_meta["count"] = suggestion_count
-                if can_generate_suggestions:
+                if can_generate_suggestions and suggestion_source != "fallback":
                     suggestions = _normalize_suggestions(intent_based_fallback(intent))[:3]
                     suggestion_meta["last_suggestions"] = suggestions
 

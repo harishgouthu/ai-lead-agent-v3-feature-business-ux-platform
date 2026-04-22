@@ -15,7 +15,9 @@ import time
 from datetime import date
 from typing import Any
 import asyncio
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy import select
+
 from sqlalchemy.ext.asyncio import AsyncSession
 import hashlib
 from app.agents.intent import IntentResult, classify_intent
@@ -1250,8 +1252,6 @@ async def process_chat_message(
                     retrieval_trace_id=None,
                 )
 
-            from sqlalchemy.dialects.postgresql import insert
-            from sqlalchemy import select
 
             stmt = insert(ChatMessage).values(
                 session_id=session_id,

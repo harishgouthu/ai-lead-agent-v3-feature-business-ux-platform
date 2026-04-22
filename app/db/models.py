@@ -842,8 +842,7 @@ class ChatMessage(Base):
         Index(
             "uq_chat_messages_idempotency",
             "idempotency_key",
-            unique=True,
-            postgresql_where="idempotency_key IS NOT NULL"
+            unique=True
         ),
 
         # ✅ Safety

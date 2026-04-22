@@ -1,46 +1,40 @@
 from __future__ import annotations
 
-from fastapi import HTTPException
-
-
-from app.services.chat_helpers import acquire_distributed_lock, sanitize_text, release_distributed_lock
-
-"""
-orchestrator.py — Chat Message Orchestrator
-(unchanged except classify_intent fix — sync call + IntentResult namedtuple support)
-"""
-import uuid
+import asyncio
+import hashlib
 import logging
+import re
 import time
 from datetime import date
 from typing import Any
-import asyncio
-import re
-from sqlalchemy.dialects.postgresql import insert, JSONB
-from sqlalchemy import select, func, cast, Integer
-
+from sqlalchemy import Integer, cast, func, select
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
-import hashlib
+
 from app.agents.intent import IntentResult, classify_intent
+from app.core.redis_pool import get_redis_pool
 from app.db.models import (
     Analytics,
     ChannelEnum,
     ChatMessage,
     ChatSession,
     Client,
-    IntentDecisionLog,
     Lead,
     LeadCaptureMode,
     LeadFSMState,
-    MessageRole, ContentTypeEnum,
+    MessageRole,
 )
+from app.db.session import AsyncSessionLocal
 from app.schemas.chat import ChatResponse
+from app.services.chat_helpers import (
+    acquire_distributed_lock,
+    release_distributed_lock,
+    sanitize_text,
+)
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.llm import complete, token_count
-from app.services.notification import create_delivery
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
-from app.db.session import AsyncSessionLocal
-from app.core.redis_pool import get_redis_pool
+
 logger = logging.getLogger(__name__)
 
 # ── Intent normalization ───────────────────────────────────────────────────────
@@ -773,11 +767,6 @@ async def _handle_lead_fsm(
         # 🔥 ONLY reset if no data collected
         QUESTION_INTENTS = {"general", "faq", "about", "pricing", "services", "contact"}
 
-        is_question = (
-            "?" in raw_value
-            or any(raw_value.lower().startswith(q) for q in ["what", "why", "how", "tell"])
-        )
-
         if intent in QUESTION_INTENTS and not lead_data and not should_start_flow:
             return LeadFSMState.idle, {
                 "lead_data": {},
@@ -1087,9 +1076,6 @@ async def _update_analytics(
         # 🔴 execute with timeout
         await asyncio.wait_for(db.execute(stmt), timeout=3)
 
-        # ✅ commit (production-safe)
-        await db.commit()
-
         # 📊 observability (important)
         logger.info(
             "analytics_updated",
@@ -1104,20 +1090,14 @@ async def _update_analytics(
 
     except asyncio.TimeoutError:
         logger.error("analytics_update_timeout", extra={"client_id": client_id})
-        try:
-            await db.rollback()
-        except Exception:
-            pass
+        raise
 
     except Exception as exc:
         logger.exception(
             "analytics_update_failed",
             extra={"client_id": client_id, "error": str(exc)},
         )
-        try:
-            await db.rollback()
-        except Exception:
-            pass
+        raise
 
 async def enqueue_analytics_event(
     client_id: str,
@@ -1308,6 +1288,7 @@ async def process_analytics_batch(ctx, events: list):
     if not events:
         return
 
+    db: AsyncSession | None = None
     try:
         async with AsyncSessionLocal() as db:
 
@@ -1431,10 +1412,11 @@ async def process_analytics_batch(ctx, events: list):
 
     except Exception as exc:
         # 🔴 CRITICAL FIX: rollback
-        try:
-            await db.rollback()
-        except Exception:
-            pass
+        if db is not None:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
 
         logger.exception(
             "analytics_batch_failed",

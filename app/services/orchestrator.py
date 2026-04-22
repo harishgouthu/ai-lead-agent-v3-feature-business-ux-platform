@@ -16,8 +16,8 @@ from datetime import date
 from typing import Any
 import asyncio
 import re
-from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert, JSONB
+from sqlalchemy import select, func, cast, Integer
 
 from sqlalchemy.ext.asyncio import AsyncSession
 import hashlib
@@ -984,12 +984,6 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     return fsm_state, context_data
 # ── Analytics ──────────────────────────────────────────────────────────────────
-import time
-
-from sqlalchemy.dialects.postgresql import insert, JSONB
-from sqlalchemy import func, cast, Integer
-from datetime import date
-import asyncio
 
 async def _update_analytics(
     db: AsyncSession,
@@ -1650,8 +1644,21 @@ async def process_chat_message(
             )
             intent = _normalize_intent(raw_intent)
             lead_keywords = getattr(client, "lead_keywords", None)
-            if lead_keywords and any(k in clean_message_lower for k in lead_keywords):
-                intent = "product_inquiry"
+            if lead_keywords:
+                lead_keywords = [str(k).lower() for k in lead_keywords]
+
+                if any(
+                    re.search(rf"\b{re.escape(k)}\b", clean_message_lower)
+                    for k in lead_keywords
+                ):
+                    logger.info(
+                        "intent_overridden_by_keyword",
+                        extra={
+                            "original_intent": raw_intent,
+                            "final_intent": "product_inquiry",
+                        },
+                    )
+                    intent = "product_inquiry"
             if is_low_intent and intent not in {"pricing", "contact", "services", "product_inquiry"}:
                 intent = "general"
             is_noise_guard = len(clean_message.split()) <= 1 and intent == "general"
@@ -1712,6 +1719,7 @@ async def process_chat_message(
             if (
                 0 < len(location_words) <= 3
                 and not clean_message.endswith("?")
+                and intent != "product_inquiry"
                 and all(w.lower() not in ignore_words for w in location_words)
                 and not any(ch.isdigit() for ch in location_candidate)
                 and len(location_candidate) <= 40
@@ -1748,6 +1756,17 @@ async def process_chat_message(
                 llm_skipped = True
                 llm_skipped_reason = "lead_captured"
 
+                db.add(
+                    ChatMessage(
+                        session_id=session_id,
+                        role=MessageRole.assistant,
+                        content=assistant_text,
+                        tokens_used=token_count(assistant_text),
+                    )
+                )
+
+                await db.commit()
+
                 logger.info(
                     "final_decision",
                     extra={
@@ -1776,10 +1795,18 @@ async def process_chat_message(
                 LeadFSMState.collecting,
                 LeadFSMState.confirming,
             )
-            if intent == "product_inquiry":
-                skip_retrieval = True
 
-            if getattr(client, "embedding_enabled", True) and not skip_retrieval:
+            assistant_text = ""
+            if fsm_state_after in (LeadFSMState.collecting, LeadFSMState.confirming):
+                assistant_text = fsm_response or fallback
+                llm_skipped = True
+                llm_skipped_reason = "fsm_strict"
+
+            if (
+                not assistant_text
+                and getattr(client, "embedding_enabled", True)
+                and not skip_retrieval
+            ):
                 try:
                     retrieval = await asyncio.wait_for(
                         retrieve_with_trace(
@@ -1882,17 +1909,7 @@ async def process_chat_message(
                 "How can I help you further?"
             )
 
-            assistant_text = ""
-
-            if not assistant_text and intent == "product_inquiry":
-                if not fsm_response or not fsm_response.strip():
-                    fsm_response = fallback
-
-                assistant_text = fsm_response
-
-                llm_skipped = True
-                llm_skipped_reason = "forced_fsm"
-            elif not assistant_text:
+            if not assistant_text:
                 assistant_text = fsm_response or ""
                 llm_skipped = bool(assistant_text)
                 llm_skipped_reason = "fsm" if assistant_text else None
@@ -1991,6 +2008,9 @@ async def process_chat_message(
             prior_suggestions = _normalize_suggestions(list(suggestion_meta.get("last_suggestions", []) or []))
             suggestion_source = "none"
             suggestion_skip_reason = None
+            if fsm_state_after in (LeadFSMState.collecting, LeadFSMState.confirming):
+                suggestions = []
+                suggestion_skip_reason = "fsm_strict"
             can_generate_suggestions = (
                 fsm_state_after not in (LeadFSMState.collecting, LeadFSMState.confirming)
                 and (message_id - last_suggestion_message_id) >= 3

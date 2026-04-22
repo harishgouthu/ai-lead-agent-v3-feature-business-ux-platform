@@ -429,6 +429,8 @@ async def _handle_lead_fsm(
     is_low_intent: bool = False,
 ) -> tuple[LeadFSMState, dict[str, Any]]:
 
+    import re
+
     fsm_state = session.lead_fsm_state
     context_data: dict[str, Any] = dict(session.context_data or {})
     required_fields = _get_required_fields(client)
@@ -442,7 +444,7 @@ async def _handle_lead_fsm(
     raw_value = str(message or "").strip()
 
     # ─────────────────────────────
-    # 🔥 SAFETY INIT
+    # 🔥 INIT
     # ─────────────────────────────
     context_data.setdefault("lead_data", {})
     lead_data: dict[str, Any] = context_data["lead_data"]
@@ -475,44 +477,74 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     if fsm_state == LeadFSMState.collecting:
 
-        # 🚨 CRITICAL FIX — EXIT FSM FOR QUESTIONS
+        # 🔥 ONLY reset if no data collected
         QUESTION_INTENTS = {"general", "faq", "about", "pricing", "services", "contact"}
-        QUESTION_WORDS = {"what", "why", "how", "tell", "which", "who"}
 
         is_question = (
             "?" in raw_value
-            or len(raw_value.split()) >= 4
-            or any(raw_value.lower().startswith(q) for q in QUESTION_WORDS)
+            or any(raw_value.lower().startswith(q) for q in ["what", "why", "how", "tell"])
         )
 
-        if intent in QUESTION_INTENTS or is_question:
+        if intent in QUESTION_INTENTS and not lead_data:
             return LeadFSMState.idle, {
                 "lead_data": {},
                 "next_field": None,
             }
 
-        # 🚨 Prevent full sentences as field values
-        if len(raw_value.split()) > 3:
-            return LeadFSMState.idle, {
-                "lead_data": {},
-                "next_field": None,
-            }
+        # ─────────────────────────
+        # 🔥 MULTI-FIELD EXTRACTION
+        # ─────────────────────────
+
+        text = raw_value.lower()
+
+        # phone
+        phone_match = re.search(r"\d{10}", text)
+        if phone_match:
+            lead_data["phone"] = phone_match.group()
+
+        # name
+        if "name" not in lead_data:
+            words = raw_value.split()
+            if words:
+                lead_data["name"] = words[0].title()
+
+        # requirement
+        lead_data["requirement"] = raw_value
+
+        context_data["lead_data"] = lead_data
+
+        # ─────────────────────────
+        # 🔥 AUTO COMPLETE
+        # ─────────────────────────
+        if _is_lead_complete(lead_data, required_fields):
+
+            context_data["next_field"] = "confirm"
+
+            fsm_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=session,
+                    from_state=LeadFSMState.collecting,
+                    to_state=LeadFSMState.confirming,
+                    event_type="all_fields_collected",
+                    payload={"lead_keys": list(lead_data.keys())},
+                ),
+            )
+
+            return fsm_state, context_data
+
+        # ─────────────────────────
+        # 🔁 NORMAL FIELD FLOW
+        # ─────────────────────────
 
         next_field = context_data.get("next_field") or required_fields[0]
         value = raw_value
 
-        # ───────── VALIDATION ─────────
-
+        # VALIDATION
         if next_field == "phone":
             value = re.sub(r"\D", "", raw_value)
             if len(value) < 10:
                 context_data["validation_error"] = "invalid_phone"
-                return fsm_state, context_data
-
-        elif next_field == "email":
-            value = raw_value.lower().strip()
-            if "@" not in value or "." not in value:
-                context_data["validation_error"] = "invalid_email"
                 return fsm_state, context_data
 
         elif next_field == "name":
@@ -521,17 +553,11 @@ async def _handle_lead_fsm(
                 context_data["validation_error"] = "invalid_name"
                 return fsm_state, context_data
 
-        else:
-            value = raw_value[:300]
-
-        # clear validation error
         context_data.pop("validation_error", None)
 
-        # ───────── SAVE FIELD ─────────
         lead_data[next_field] = value
         context_data["lead_data"] = lead_data
 
-        # ───────── NEXT FIELD ─────────
         try:
             idx = required_fields.index(next_field)
         except ValueError:
@@ -543,7 +569,7 @@ async def _handle_lead_fsm(
             context_data["next_field"] = required_fields[next_index]
             return fsm_state, context_data
 
-        # ───────── MOVE TO CONFIRM ─────────
+        # move to confirm
         context_data["next_field"] = "confirm"
 
         fsm_state, _ = await transition_fsm(
@@ -565,10 +591,6 @@ async def _handle_lead_fsm(
     if fsm_state == LeadFSMState.confirming:
 
         confirm = raw_value.lower()
-
-        # 🚨 Allow exit on question
-        if "?" in raw_value or len(raw_value.split()) > 3:
-            return LeadFSMState.idle, {}
 
         if confirm in {"yes", "y", "confirm", "ok", "sure"}:
             fsm_state, _ = await transition_fsm(
@@ -604,35 +626,6 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     # ⚠️ SAFE RESET
     # ─────────────────────────────
-    elif fsm_state not in (LeadFSMState.idle, LeadFSMState.captured):
-
-        if intent not in {"general", "chitchat"}:
-            logger.info(
-                "fsm_reset",
-                extra={
-                    "client_id": session.client_id,
-                    "session_id": session.id,
-                    "intent": intent,
-                    "fsm_state": fsm_state.value,
-                },
-            )
-
-            fsm_state, _ = await transition_fsm(
-                db,
-                FSMTransitionRequest(
-                    session=session,
-                    from_state=fsm_state,
-                    to_state=LeadFSMState.idle,
-                    event_type="fsm_reset",
-                    payload={"intent": intent},
-                ),
-            )
-
-            context_data = {
-                "lead_data": {},
-                "next_field": None,
-            }
-
     return fsm_state, context_data
 # ── Analytics ──────────────────────────────────────────────────────────────────
 import time

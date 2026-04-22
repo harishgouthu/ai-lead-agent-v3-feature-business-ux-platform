@@ -15,6 +15,7 @@ import time
 from datetime import date
 from typing import Any
 import asyncio
+import re
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy import select
 
@@ -421,17 +422,36 @@ def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> 
 
 async def should_trigger_lead_flow(message: str, intent: str) -> bool:
     """
-    Dynamic lead trigger using LLM (no hardcoding)
+    Hybrid lead trigger:
+      1) deterministic intent fast-path
+      2) short-message guard
+      3) LLM only when needed
     """
+    normalized_intent = str(intent or "").strip().lower()
+    normalized_message = str(message or "").strip()
+
+    if normalized_intent in {"lead_capture", "contact", "product_inquiry"}:
+        logger.info(
+            "lead_trigger_decision",
+            extra={"decision": True, "reason": "intent_fast_path", "intent": normalized_intent},
+        )
+        return True
+
+    if len(normalized_message.split()) <= 2:
+        logger.info(
+            "lead_trigger_decision",
+            extra={"decision": False, "reason": "short_message_guard", "intent": normalized_intent},
+        )
+        return False
 
     prompt = f"""
 You are an intent analyzer.
 
 User message:
-"{message}"
+"{normalized_message}"
 
 Intent detected:
-"{intent}"
+"{normalized_intent}"
 
 Question:
 Is the user showing interest in buying, booking, contacting, or requiring assistance from a human?
@@ -441,16 +461,34 @@ YES or NO
 """
 
     try:
-        from app.services.llm import complete
-
         result = await complete(prompt)
+        answer = str(result or "").strip().upper()
+        if answer.startswith("YES"):
+            logger.info(
+                "lead_trigger_decision",
+                extra={"decision": True, "reason": "llm_yes", "intent": normalized_intent},
+            )
+            return True
+        if answer.startswith("NO"):
+            logger.info(
+                "lead_trigger_decision",
+                extra={"decision": False, "reason": "llm_no", "intent": normalized_intent},
+            )
+            return False
 
-        return "YES" in result.upper()
+        logger.warning(
+            "lead_trigger_decision_unparseable",
+            extra={"intent": normalized_intent, "raw_answer": answer[:40]},
+        )
+        return False
 
     except Exception:
+        logger.exception(
+            "lead_trigger_decision_failed",
+            extra={"intent": normalized_intent},
+        )
         return False
 # ── FSM handler ────────────────────────────────────────────────────────────────
-import re
 
 async def _handle_lead_fsm(
     db: AsyncSession,
@@ -460,8 +498,6 @@ async def _handle_lead_fsm(
     client: Client,
     is_low_intent: bool = False,
 ) -> tuple[LeadFSMState, dict[str, Any]]:
-
-    import re
 
     fsm_state = session.lead_fsm_state
     context_data: dict[str, Any] = dict(session.context_data or {})
@@ -482,19 +518,17 @@ async def _handle_lead_fsm(
     lead_data: dict[str, Any] = context_data["lead_data"]
 
     should_start_flow = False
-
     if not is_low_intent:
-
-        # 🔥 Fast path (no LLM)
-        if intent in {"lead_capture", "contact", "product_inquiry"}:
-            should_start_flow = True
-
-        # 🔥 LLM only when unsure
-        else:
-            should_start_flow = await should_trigger_lead_flow(
-                raw_value,
-                intent
-            )
+        should_start_flow = await should_trigger_lead_flow(raw_value, intent)
+    logger.info(
+        "fsm_lead_trigger_evaluated",
+        extra={
+            "session_id": str(session.id),
+            "intent": intent,
+            "is_low_intent": is_low_intent,
+            "should_start_flow": should_start_flow,
+        },
+    )
     # ─────────────────────────────
     # 🟢 START FLOW
     # ─────────────────────────────
@@ -508,6 +542,10 @@ async def _handle_lead_fsm(
                 event_type="lead_flow_started",
                 payload={"intent": intent},
             ),
+        )
+        logger.info(
+            "fsm_transition",
+            extra={"session_id": str(session.id), "from_state": "idle", "to_state": "collecting", "event": "lead_flow_started"},
         )
 
         context_data["lead_data"] = {}
@@ -527,7 +565,7 @@ async def _handle_lead_fsm(
             or any(raw_value.lower().startswith(q) for q in ["what", "why", "how", "tell"])
         )
 
-        if intent in QUESTION_INTENTS and not lead_data:
+        if intent in QUESTION_INTENTS and not lead_data and not should_start_flow:
             return LeadFSMState.idle, {
                 "lead_data": {},
                 "next_field": None,
@@ -546,12 +584,23 @@ async def _handle_lead_fsm(
 
         # name
         if "name" not in lead_data:
-            words = raw_value.split()
-            if words:
-                lead_data["name"] = words[0].title()
+            name_match = re.search(
+                r"\b(?:my name is|i am|this is)\s+([A-Za-z][A-Za-z\-' ]{0,48})\b",
+                raw_value,
+                flags=re.IGNORECASE,
+            )
+            if name_match:
+                extracted_name = name_match.group(1).strip(" .,!?")
+                if extracted_name:
+                    lead_data["name"] = extracted_name.title()
+            else:
+                words = raw_value.split()
+                if words:
+                    lead_data["name"] = words[0].title()
 
         # requirement
-        lead_data["requirement"] = raw_value
+        if "requirement" not in lead_data:
+            lead_data["requirement"] = raw_value
 
         context_data["lead_data"] = lead_data
 
@@ -571,6 +620,10 @@ async def _handle_lead_fsm(
                     event_type="all_fields_collected",
                     payload={"lead_keys": list(lead_data.keys())},
                 ),
+            )
+            logger.info(
+                "fsm_transition",
+                extra={"session_id": str(session.id), "from_state": "collecting", "to_state": "confirming", "event": "all_fields_collected"},
             )
 
             return fsm_state, context_data
@@ -624,6 +677,10 @@ async def _handle_lead_fsm(
                 payload={"lead_keys": list(lead_data.keys())},
             ),
         )
+        logger.info(
+            "fsm_transition",
+            extra={"session_id": str(session.id), "from_state": "collecting", "to_state": "confirming", "event": "all_fields_collected"},
+        )
 
         return fsm_state, context_data
 
@@ -645,6 +702,10 @@ async def _handle_lead_fsm(
                     payload={"intent": intent},
                 ),
             )
+            logger.info(
+                "fsm_transition",
+                extra={"session_id": str(session.id), "from_state": "confirming", "to_state": "captured", "event": "lead_confirmed"},
+            )
             return fsm_state, context_data
 
         elif confirm in {"no", "n", "edit", "change"}:
@@ -659,6 +720,10 @@ async def _handle_lead_fsm(
                     to_state=LeadFSMState.collecting,
                     event_type="lead_declined",
                 ),
+            )
+            logger.info(
+                "fsm_transition",
+                extra={"session_id": str(session.id), "from_state": "confirming", "to_state": "collecting", "event": "lead_declined"},
             )
             return fsm_state, context_data
 
@@ -1173,6 +1238,7 @@ async def process_chat_message(
                     lead_fsm_state=LeadFSMState.idle,
                     retrieved_chunk_ids=[],
                     retrieval_trace_id=None,
+                    suggestions=[],
                 )
 
             LOW_INTENT_PATTERNS = [
@@ -1252,6 +1318,7 @@ async def process_chat_message(
                                 if str(cid).isdigit()
                             ],
                             retrieval_trace_id=parsed_trace_id,
+                            suggestions=list(payload.get("suggestions", []) or []),
                         )
                 except Exception as exc:
                     logger.warning("idempotency_cache_read_failed: %s", str(exc))
@@ -1276,6 +1343,7 @@ async def process_chat_message(
                         lead_fsm_state=session.lead_fsm_state,
                         retrieved_chunk_ids=[],
                         retrieval_trace_id=None,
+                        suggestions=[],
                     )
 
                 return ChatResponse(
@@ -1285,6 +1353,7 @@ async def process_chat_message(
                     lead_fsm_state=session.lead_fsm_state,
                     retrieved_chunk_ids=[],
                     retrieval_trace_id=None,
+                    suggestions=[],
                 )
 
 
@@ -1429,11 +1498,14 @@ async def process_chat_message(
                     "client_id": client_id,
                     "session_id": session_id,
                     "retrieval_count": len(retrieved_chunks),
+                    "retrieval_trace_id": retrieval_trace_id,
                 },
             )
             logger.info(
                 "retrieval_debug",
                 extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
                     "query": clean_message,
                     "chunks_found": len(retrieved_chunks),
                 },
@@ -1545,16 +1617,26 @@ async def process_chat_message(
                     LeadFSMState.confirming,
             ):
                 try:
-                    from app.services.suggestions import generate_suggestions
-
-                    suggestions = await generate_suggestions(
-                        query=clean_message,
-                        intent=intent,
-                        chunks=retrieved_chunks,
-                        fsm_state=fsm_state_after.value,
+                    suggestions = await asyncio.wait_for(
+                        generate_suggestions(
+                            query=clean_message,
+                            intent=intent,
+                            chunks=retrieved_chunks,
+                            fsm_state=fsm_state_after.value,
+                        ),
+                        timeout=5,
                     )
-                except Exception as e:
-                    logger.warning(f"suggestions_failed: {str(e)}")
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "suggestions_generation_timeout",
+                        extra={"client_id": client_id, "session_id": session_id, "intent": intent},
+                    )
+                    suggestions = []
+                except Exception:
+                    logger.exception(
+                        "suggestions_generation_failed",
+                        extra={"client_id": client_id, "session_id": session_id, "intent": intent},
+                    )
                     suggestions = []
 
             try:
@@ -1570,6 +1652,7 @@ async def process_chat_message(
                             "lead_fsm_state": fsm_state_after.value,
                             "retrieved_chunk_ids": retrieved_chunk_ids,
                             "retrieval_trace_id": retrieval_trace_id,
+                            "suggestions": suggestions,
                         }
                     ),
                     ex=6,
@@ -1600,6 +1683,7 @@ async def process_chat_message(
             lead_fsm_state=LeadFSMState.idle,
             retrieved_chunk_ids=[],
             retrieval_trace_id=None,
+            suggestions=[],
         )
 
     finally:

@@ -1765,6 +1765,7 @@ async def process_chat_message(
                     user_name = lead_data.get("name") or "there"
 
                     assistant_text = f"Thanks {user_name}! Our team will contact you shortly."
+                    session.lead_fsm_state = LeadFSMState.idle
 
                 else:
                     # after first response → allow normal chatbot flow
@@ -2101,10 +2102,11 @@ async def process_chat_message(
             phone = _normalize_phone(str(lead_data.get("phone", "")) or "")
             name = str(lead_data.get("name", "")).strip()
             if (
-                phone
-                and name
-                and len(name) > 2
-                and not name.isdigit()
+                    fsm_state_after == LeadFSMState.captured
+                    and phone
+                    and name
+                    and len(name) > 2
+                    and not name.isdigit()
             ):
                 lead_exists = (
                     await db.execute(

@@ -38,7 +38,6 @@ from app.schemas.chat import ChatResponse
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.llm import complete, token_count
 from app.services.notification import create_delivery
-from app.services.suggestions import generate_suggestions
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
 from app.db.session import AsyncSessionLocal
 from app.core.redis_pool import get_redis_pool
@@ -62,11 +61,31 @@ INTENT_PROMPT_HINTS = {
 }
 
 
-SUGGESTION_FALLBACKS = [
-    "What services do you offer?",
-    "What are your pricing details?",
-    "Can someone contact me?",
-]
+def intent_based_fallback(intent: str) -> list[str]:
+    normalized_intent = str(intent or "").strip().lower()
+    if normalized_intent == "pricing":
+        return [
+            "What is the price range?",
+            "Are there any additional charges?",
+            "Can someone explain pricing?",
+        ]
+    if normalized_intent == "services":
+        return [
+            "Which service is best for me?",
+            "Do you offer customization?",
+            "Can I get a consultation?",
+        ]
+    if normalized_intent == "contact":
+        return [
+            "Can someone call me?",
+            "What are your working hours?",
+            "How do I reach your team?",
+        ]
+    return [
+        "What services do you offer?",
+        "What are your pricing details?",
+        "Can someone contact me?",
+    ]
 
 
 def _normalize_suggestions(items: list[str]) -> list[str]:
@@ -127,7 +146,7 @@ def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, con
         if next_field == "phone":
             return "Great! I’ll help you find the best options. Could you share your phone number?"
         if next_field == "name":
-            return "Great! I’ll help you find the best options. Could you share your name and phone number?"
+            return "Great! I’ll help you with that. Could you share your name and phone number?"
 
     if fsm_state == LeadFSMState.confirming:
         lead_data = dict(context_data.get("lead_data") or {})
@@ -160,9 +179,9 @@ def _build_retrieval_first_answer(client_name: str, retrieved_chunks: list[str])
             bullets.append(f"- {c}")
 
     if not bullets:
-        return f"Here’s what I found for {client_name}."
+        return f"For {client_name}, here’s what I found."
 
-    return "Here’s what I found:\n" + "\n".join(bullets)
+    return f"For {client_name}, here’s what I found:\n" + "\n".join(bullets)
 
 
 def _coerce_intent_result(
@@ -601,6 +620,7 @@ async def _handle_lead_fsm(
     intent: str,
     client: Client,
     is_low_intent: bool = False,
+    skip_llm_trigger: bool = False,
 ) -> tuple[LeadFSMState, dict[str, Any]]:
 
     fsm_state = session.lead_fsm_state
@@ -622,8 +642,26 @@ async def _handle_lead_fsm(
     lead_data: dict[str, Any] = context_data["lead_data"]
 
     should_start_flow = False
+    lead_trigger_source = "fallback"
+    llm_skipped_reason = None
     if not is_low_intent:
-        should_start_flow = await should_trigger_lead_flow(raw_value, intent)
+        if intent in {"lead_capture", "contact", "product_inquiry"}:
+            should_start_flow = True
+            lead_trigger_source = "intent"
+            llm_skipped_reason = "intent"
+        elif len(raw_value.split()) <= 2:
+            should_start_flow = False
+            lead_trigger_source = "short_message_guard"
+            llm_skipped_reason = "intent"
+        elif skip_llm_trigger:
+            should_start_flow = False
+            lead_trigger_source = "noise_guard"
+            llm_skipped_reason = "intent"
+        else:
+            should_start_flow = await should_trigger_lead_flow(raw_value, intent)
+            lead_trigger_source = "llm"
+    else:
+        llm_skipped_reason = "intent"
 
     if (
         not should_start_flow
@@ -632,6 +670,7 @@ async def _handle_lead_fsm(
         and raw_value
     ):
         should_start_flow = True
+        lead_trigger_source = "fallback"
 
     logger.info(
         "fsm_lead_trigger_evaluated",
@@ -640,6 +679,8 @@ async def _handle_lead_fsm(
             "intent": intent,
             "is_low_intent": is_low_intent,
             "should_start_flow": should_start_flow,
+            "lead_trigger_source": lead_trigger_source,
+            "llm_skipped_reason": llm_skipped_reason,
         },
     )
     # ─────────────────────────────
@@ -1507,9 +1548,15 @@ async def process_chat_message(
             intent = _normalize_intent(raw_intent)
             if is_low_intent and intent not in {"pricing", "contact", "services"}:
                 intent = "general"
+            is_noise_guard = len(clean_message.split()) <= 1 and intent == "general"
             logger.debug(
                 "chat_intent_classified",
-                extra={"client_id": client_id, "session_id": session_id, "intent": intent},
+                extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
+                    "intent": intent,
+                    "noise_guard": is_noise_guard,
+                },
             )
 
             fsm_state_after, context_data = await _handle_lead_fsm(
@@ -1519,6 +1566,7 @@ async def process_chat_message(
                 intent=intent,
                 client=client,
                 is_low_intent=is_low_intent,
+                skip_llm_trigger=is_noise_guard,
             )
             session.lead_fsm_state = fsm_state_after
             logger.debug(
@@ -1681,11 +1729,19 @@ async def process_chat_message(
             )
 
             assistant_text = _build_fsm_assistant_response(client_name, fsm_state_after, context_data) or ""
-
             llm_skipped = bool(assistant_text)
+            llm_skipped_reason: str | None = "fsm" if assistant_text else None
             if not assistant_text and _should_use_retrieval_first_answer(intent, fsm_state_after, retrieved_chunks):
                 assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
                 llm_skipped = True
+                llm_skipped_reason = "retrieval"
+            if not assistant_text and is_noise_guard:
+                assistant_text = (
+                    f"I can help with details for {client_name}. "
+                    "Please share a bit more about what you need."
+                )
+                llm_skipped = True
+                llm_skipped_reason = "intent"
 
             if not assistant_text:
                 for _attempt in range(2):
@@ -1701,6 +1757,16 @@ async def process_chat_message(
                             "llm_failed",
                             extra={"client_id": client_id, "session_id": session_id, "error": str(exc)},
                         )
+            logger.info(
+                "llm_skip_telemetry",
+                extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
+                    "intent": intent,
+                    "llm_skipped": llm_skipped,
+                    "llm_skipped_reason": llm_skipped_reason,
+                },
+            )
 
             if not assistant_text or not assistant_text.strip():
                 logger.warning(
@@ -1743,42 +1809,68 @@ async def process_chat_message(
 
             suggestion_meta = dict(context_data.get("suggestion_meta") or {})
             last_suggestion_message_id = int(suggestion_meta.get("last_message_id", 0) or 0)
+            suggestion_count = int(suggestion_meta.get("count", 0) or 0)
+            prior_suggestions = _normalize_suggestions(list(suggestion_meta.get("last_suggestions", []) or []))
+            suggestion_source = "none"
+            suggestion_skip_reason = None
             can_generate_suggestions = (
                 fsm_state_after not in (LeadFSMState.collecting, LeadFSMState.confirming)
                 and (message_id - last_suggestion_message_id) >= 3
-                and (len(retrieved_chunks) >= 2 or len(retrieved_chunks) == 0)
             )
 
-            if can_generate_suggestions:
+            if is_noise_guard:
+                suggestion_skip_reason = "noise_guard"
+            elif suggestion_count > 10:
+                suggestion_skip_reason = "rate_cap"
+            elif not can_generate_suggestions:
+                suggestion_skip_reason = "interval_or_fsm_guard"
+            elif len(retrieved_chunks) >= 2:
                 try:
-                    async def _hybrid_suggestions() -> list[str]:
-                        if len(retrieved_chunks) >= 2:
-                            return _generate_suggestions_from_chunks(retrieved_chunks)
-                        return await generate_suggestions(
-                            query=clean_message,
-                            intent=intent,
-                            chunks=retrieved_chunks,
-                            fsm_state=fsm_state_after.value,
-                        )
-
-                    suggestions = await asyncio.wait_for(_hybrid_suggestions(), timeout=5)
+                    suggestions = await asyncio.wait_for(
+                        asyncio.to_thread(_generate_suggestions_from_chunks, retrieved_chunks),
+                        timeout=2,
+                    )
                     suggestions = _normalize_suggestions(suggestions)
                     if not suggestions:
-                        suggestions = list(SUGGESTION_FALLBACKS)
+                        suggestions = intent_based_fallback(intent)
+                        suggestion_source = "fallback"
+                    else:
+                        suggestion_source = "chunk"
                     suggestions_generated = True
-                    context_data["suggestion_meta"] = {"last_message_id": int(message_id)}
                 except asyncio.TimeoutError:
                     logger.warning(
                         "suggestions_generation_timeout",
                         extra={"client_id": client_id, "session_id": session_id, "intent": intent},
                     )
-                    suggestions = list(SUGGESTION_FALLBACKS)
+                    suggestions = intent_based_fallback(intent)
+                    suggestion_source = "fallback"
                 except Exception:
                     logger.exception(
                         "suggestions_generation_failed",
                         extra={"client_id": client_id, "session_id": session_id, "intent": intent},
                     )
-                    suggestions = list(SUGGESTION_FALLBACKS)
+                    suggestions = intent_based_fallback(intent)
+                    suggestion_source = "fallback"
+            elif can_generate_suggestions:
+                suggestions = intent_based_fallback(intent)
+                suggestions_generated = True
+                suggestion_source = "fallback"
+                suggestion_skip_reason = "weak_context"
+
+            if suggestions and prior_suggestions and suggestions == prior_suggestions:
+                suggestion_skip_reason = "duplicate_consecutive"
+                suggestions = []
+                suggestions_generated = False
+                suggestion_source = "none"
+
+            if suggestions:
+                suggestion_meta["last_message_id"] = int(message_id)
+                suggestion_meta["count"] = suggestion_count + 1
+                suggestion_meta["last_suggestions"] = suggestions
+            else:
+                suggestion_meta["count"] = suggestion_count
+
+            context_data["suggestion_meta"] = suggestion_meta
             session.context_data = context_data
             await db.commit()
 
@@ -1791,7 +1883,10 @@ async def process_chat_message(
                     "suggestions_generated": suggestions_generated,
                     "suggestion_count": len(suggestions),
                     "suggestion_latency_ms": suggestion_latency_ms,
+                    "suggestion_source": suggestion_source,
+                    "suggestion_skip_reason": suggestion_skip_reason,
                     "llm_skipped": llm_skipped,
+                    "llm_skipped_reason": llm_skipped_reason,
                 },
             )
 

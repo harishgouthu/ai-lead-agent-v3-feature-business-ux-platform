@@ -9,7 +9,7 @@ from app.services.chat_helpers import acquire_distributed_lock, sanitize_text, r
 orchestrator.py — Chat Message Orchestrator
 (unchanged except classify_intent fix — sync call + IntentResult namedtuple support)
 """
-
+import uuid
 import logging
 import time
 from datetime import date
@@ -1175,9 +1175,9 @@ async def process_chat_message(
                 raise RuntimeError("session_id_generation_failed")
 
             redis = await get_redis_pool()
-            import uuid
 
-            raw = f"{client_id}:{session_external_id}:{uuid.uuid4()}"
+
+            raw = f"{client_id}:{session_external_id}:{clean_message.strip().lower()}:{int(time.time() // 5)}"
             idem_key = hashlib.sha256(raw.encode()).hexdigest()
             idem_response_key = f"{idem_key}:response"
 
@@ -1265,21 +1265,13 @@ async def process_chat_message(
                 index_elements=["idempotency_key"]
             )
 
-            result = await db.execute(stmt)
+            await db.execute(stmt)
 
-            # ✅ If duplicate → get existing message
-            if result.rowcount == 0:
-                # duplicate → fetch existing
-                existing = await db.execute(
-                    select(ChatMessage).where(ChatMessage.idempotency_key == idem_key)
-                )
-                user_message = existing.scalar_one()
-            else:
-                # new insert → fetch inserted row
-                inserted = await db.execute(
-                    select(ChatMessage).where(ChatMessage.idempotency_key == idem_key)
-                )
-                user_message = inserted.scalar_one()
+            result = await db.execute(
+                select(ChatMessage).where(ChatMessage.idempotency_key == idem_key)
+            )
+
+            user_message = result.scalar_one()
 
             message_id = user_message.id
 
@@ -1404,6 +1396,13 @@ async def process_chat_message(
                     "retrieval_count": len(retrieved_chunks),
                 },
             )
+            logger.info(
+                "retrieval_debug",
+                extra={
+                    "query": clean_message,
+                    "chunks_found": len(retrieved_chunks),
+                },
+            )
 
             history = (
                 await db.execute(
@@ -1518,7 +1517,7 @@ async def process_chat_message(
                             "retrieval_trace_id": retrieval_trace_id,
                         }
                     ),
-                    ex=30,
+                    ex=6,
                 )
             except Exception as exc:
                 logger.warning("idempotency_cache_write_failed: %s", str(exc))

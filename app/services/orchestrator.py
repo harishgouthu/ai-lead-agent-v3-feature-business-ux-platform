@@ -190,9 +190,9 @@ def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, con
 
         next_field = str(context_data.get("next_field") or "name").lower()
         if next_field == "phone":
-            return "Great! I’ll help you find the best options. Could you share your phone number?"
+            return "Could you share your phone number?"
         if next_field == "name":
-            return "Great! I’ll help you with that. Could you share your name and phone number?"
+            return "Could you share your name and phone number?"
 
     if fsm_state == LeadFSMState.confirming:
         lead_data = dict(context_data.get("lead_data") or {})
@@ -726,6 +726,7 @@ async def _handle_lead_fsm(
         and fsm_state == LeadFSMState.idle
         and len(raw_value.split()) <= 3
         and raw_value
+        and intent in {"product_inquiry", "lead_capture", "contact"}
     ):
         should_start_flow = True
         lead_trigger_source = "fallback"
@@ -1648,12 +1649,8 @@ async def process_chat_message(
                 classify_intent(clean_message)
             )
             intent = _normalize_intent(raw_intent)
-            BUYER_KEYWORDS = [
-                "buy", "purchase", "looking", "need",
-                "bhk", "flat", "apartment", "property",
-                "house", "home",
-            ]
-            if any(k in clean_message_lower for k in BUYER_KEYWORDS):
+            lead_keywords = getattr(client, "lead_keywords", None)
+            if lead_keywords and any(k in clean_message_lower for k in lead_keywords):
                 intent = "product_inquiry"
             if is_low_intent and intent not in {"pricing", "contact", "services", "product_inquiry"}:
                 intent = "general"
@@ -1730,6 +1727,46 @@ async def process_chat_message(
 
             session.context_data = context_data
             await db.flush()
+
+            fallback = (
+                f"Thanks for your message to {client_name}. I can help with services, pricing, and contact info. "
+                f"Tell me what you'd like to know about {client_name}."
+            )
+            fsm_response = _build_fsm_assistant_response(
+                client_name,
+                fsm_state_after,
+                context_data,
+            )
+            llm_skipped = False
+            llm_skipped_reason: str | None = None
+
+            if fsm_state_after == LeadFSMState.captured:
+                if not fsm_response or not fsm_response.strip():
+                    fsm_response = fallback
+
+                assistant_text = fsm_response
+                llm_skipped = True
+                llm_skipped_reason = "lead_captured"
+
+                logger.info(
+                    "final_decision",
+                    extra={
+                        "intent": intent,
+                        "fsm_state": fsm_state_after.value,
+                        "skip_retrieval": True,
+                        "llm_skipped": llm_skipped,
+                    },
+                )
+
+                return ChatResponse(
+                    session_id=session_id,
+                    message=assistant_text,
+                    intent=intent,
+                    lead_fsm_state=fsm_state_after,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
 
             retrieved_chunks: list[str] = []
             retrieved_chunk_ids: list[int] = []
@@ -1840,10 +1877,6 @@ async def process_chat_message(
                     fsm_state=fsm_state_after.value,
                 )
 
-            fallback = (
-                f"Thanks for your message to {client_name}. I can help with services, pricing, and contact info. "
-                f"Tell me what you'd like to know about {client_name}."
-            )
             hard_fallback = (
                 f"{client_name} is a company that provides services and solutions. "
                 "How can I help you further?"
@@ -1851,18 +1884,16 @@ async def process_chat_message(
 
             assistant_text = ""
 
-            # 🔥 HARD OVERRIDE FOR BUYER INTENT (CRITICAL FIX)
-            if intent == "product_inquiry":
-                assistant_text = _build_fsm_assistant_response(client_name, fsm_state_after, context_data)
+            if not assistant_text and intent == "product_inquiry":
+                if not fsm_response or not fsm_response.strip():
+                    fsm_response = fallback
 
-                # 🚨 CRITICAL FALLBACK (MUST NEVER BE EMPTY)
-                if not assistant_text or not assistant_text.strip():
-                    assistant_text = "Great! I’ll help you with that. Could you share your name and phone number?"
+                assistant_text = fsm_response
 
                 llm_skipped = True
-                llm_skipped_reason: str | None = "forced_fsm"
-            else:
-                assistant_text = _build_fsm_assistant_response(client_name, fsm_state_after, context_data) or ""
+                llm_skipped_reason = "forced_fsm"
+            elif not assistant_text:
+                assistant_text = fsm_response or ""
                 llm_skipped = bool(assistant_text)
                 llm_skipped_reason = "fsm" if assistant_text else None
 
@@ -1878,7 +1909,9 @@ async def process_chat_message(
                 llm_skipped = True
                 llm_skipped_reason = "intent"
 
-            if not assistant_text:
+            if assistant_text:
+                pass
+            else:
                 for _attempt in range(2):
                     try:
                         assistant_text = await asyncio.wait_for(
@@ -1901,6 +1934,15 @@ async def process_chat_message(
                     "intent": intent,
                     "llm_skipped": llm_skipped,
                     "llm_skipped_reason": llm_skipped_reason,
+                },
+            )
+            logger.info(
+                "final_decision",
+                extra={
+                    "intent": intent,
+                    "fsm_state": fsm_state_after.value,
+                    "skip_retrieval": skip_retrieval,
+                    "llm_skipped": llm_skipped,
                 },
             )
 

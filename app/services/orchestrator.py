@@ -61,6 +61,110 @@ INTENT_PROMPT_HINTS = {
     "services": "Explain services clearly.",
 }
 
+
+SUGGESTION_FALLBACKS = [
+    "What services do you offer?",
+    "What are your pricing details?",
+    "Can someone contact me?",
+]
+
+
+def _normalize_suggestions(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    normalized: list[str] = []
+
+    for raw in items:
+        suggestion = " ".join(str(raw or "").strip().split())
+        if not suggestion:
+            continue
+
+        key = suggestion.lower()
+        if key in seen:
+            continue
+
+        seen.add(key)
+        normalized.append(suggestion[0].upper() + suggestion[1:] if len(suggestion) > 1 else suggestion.upper())
+
+        if len(normalized) >= 3:
+            break
+
+    return normalized
+
+
+def _generate_suggestions_from_chunks(chunks: list[str]) -> list[str]:
+    candidates: list[str] = []
+
+    for chunk in chunks[:4]:
+        text = str(chunk or "").strip()
+        if not text:
+            continue
+
+        short = text[:140].rstrip(" .")
+        if any(token in text.lower() for token in ["price", "pricing", "%", "fee", "cost"]):
+            candidates.append("Can you share pricing details for this?")
+        if any(token in text.lower() for token in ["service", "offer", "solution"]):
+            candidates.append("Which service is best for my requirement?")
+        if any(token in text.lower() for token in ["contact", "phone", "email", "call"]):
+            candidates.append("Can someone from your team contact me?")
+
+        candidates.append(f"Can you explain this in detail: {short}?")
+
+    return _normalize_suggestions(candidates)
+
+
+def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, context_data: dict[str, Any]) -> str | None:
+    if fsm_state == LeadFSMState.collecting:
+        lead_data = dict(context_data.get("lead_data") or {})
+        has_name = bool(str(lead_data.get("name", "")).strip())
+        has_phone = bool(str(lead_data.get("phone", "")).strip())
+
+        if has_name and not has_phone:
+            return f"Thanks {lead_data['name']}, please share your phone number so {client_name} can contact you."
+        if has_phone and not has_name:
+            return "Thanks! Could you share your name so I can complete your request?"
+
+        next_field = str(context_data.get("next_field") or "name").lower()
+        if next_field == "phone":
+            return "Great! I’ll help you find the best options. Could you share your phone number?"
+        if next_field == "name":
+            return "Great! I’ll help you find the best options. Could you share your name and phone number?"
+
+    if fsm_state == LeadFSMState.confirming:
+        lead_data = dict(context_data.get("lead_data") or {})
+        summary_bits = []
+        if lead_data.get("name"):
+            summary_bits.append(f"Name: {lead_data['name']}")
+        if lead_data.get("phone"):
+            summary_bits.append(f"Phone: {lead_data['phone']}")
+        details = "\n".join(f"- {bit}" for bit in summary_bits) or "- Name and phone captured"
+        return f"Please confirm these details:\n{details}\nReply YES to confirm or NO to update."
+
+    return None
+
+
+def _should_use_retrieval_first_answer(intent: str, fsm_state: LeadFSMState, retrieved_chunks: list[str]) -> bool:
+    if fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming):
+        return False
+
+    if len(retrieved_chunks) < 2:
+        return False
+
+    return intent in {"general", "pricing", "services", "contact", "documents", "process", "onboarding"}
+
+
+def _build_retrieval_first_answer(client_name: str, retrieved_chunks: list[str]) -> str:
+    bullets = []
+    for chunk in retrieved_chunks[:2]:
+        c = " ".join(str(chunk).split())[:220].rstrip()
+        if c:
+            bullets.append(f"- {c}")
+
+    if not bullets:
+        return f"Here’s what I found for {client_name}."
+
+    return "Here’s what I found:\n" + "\n".join(bullets)
+
+
 def _coerce_intent_result(
     classification: Any,
 ) -> tuple[str, float, str | None, float | None]:
@@ -461,7 +565,7 @@ YES or NO
 """
 
     try:
-        result = await complete(prompt)
+        result = await asyncio.wait_for(complete(prompt), timeout=8)
         answer = str(result or "").strip().upper()
         if answer.startswith("YES"):
             logger.info(
@@ -520,6 +624,15 @@ async def _handle_lead_fsm(
     should_start_flow = False
     if not is_low_intent:
         should_start_flow = await should_trigger_lead_flow(raw_value, intent)
+
+    if (
+        not should_start_flow
+        and fsm_state == LeadFSMState.idle
+        and len(raw_value.split()) <= 3
+        and raw_value
+    ):
+        should_start_flow = True
+
     logger.info(
         "fsm_lead_trigger_evaluated",
         extra={
@@ -603,6 +716,15 @@ async def _handle_lead_fsm(
             lead_data["requirement"] = raw_value
 
         context_data["lead_data"] = lead_data
+
+        has_name = bool(str(lead_data.get("name", "")).strip())
+        has_phone = bool(str(lead_data.get("phone", "")).strip())
+        if has_name and not has_phone:
+            context_data["next_field"] = "phone"
+            return fsm_state, context_data
+        if has_phone and not has_name:
+            context_data["next_field"] = "name"
+            return fsm_state, context_data
 
         # ─────────────────────────
         # 🔥 AUTO COMPLETE
@@ -1282,7 +1404,7 @@ async def process_chat_message(
             idem_key = hashlib.sha256(raw.encode()).hexdigest()
             idem_response_key = f"{idem_key}:response"
 
-            reserved = await redis.set(idem_key, "processing", ex=30, nx=True)
+            reserved = await redis.set(idem_key, "processing", ex=60, nx=True)
             if not reserved:
                 try:
                     cached = await redis.get(idem_response_key)
@@ -1558,20 +1680,27 @@ async def process_chat_message(
                 "How can I help you further?"
             )
 
-            assistant_text = ""
-            for _attempt in range(2):
-                try:
-                    assistant_text = await asyncio.wait_for(
-                        complete(prompt, fallback_message=fallback),
-                        timeout=20,
-                    )
-                    if assistant_text and assistant_text.strip():
-                        break
-                except Exception as exc:
-                    logger.exception(
-                        "llm_failed",
-                        extra={"client_id": client_id, "session_id": session_id, "error": str(exc)},
-                    )
+            assistant_text = _build_fsm_assistant_response(client_name, fsm_state_after, context_data) or ""
+
+            llm_skipped = bool(assistant_text)
+            if not assistant_text and _should_use_retrieval_first_answer(intent, fsm_state_after, retrieved_chunks):
+                assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
+                llm_skipped = True
+
+            if not assistant_text:
+                for _attempt in range(2):
+                    try:
+                        assistant_text = await asyncio.wait_for(
+                            complete(prompt, fallback_message=fallback),
+                            timeout=20,
+                        )
+                        if assistant_text and assistant_text.strip():
+                            break
+                    except Exception as exc:
+                        logger.exception(
+                            "llm_failed",
+                            extra={"client_id": client_id, "session_id": session_id, "error": str(exc)},
+                        )
 
             if not assistant_text or not assistant_text.strip():
                 logger.warning(
@@ -1607,37 +1736,64 @@ async def process_chat_message(
                     tokens_used=token_count(assistant_text),
                 )
             )
-            await db.commit()
 
-            # 🔥 SUGGESTIONS GENERATION (ADD HERE)
-            suggestions = []
+            suggestions: list[str] = []
+            suggestion_start = time.perf_counter()
+            suggestions_generated = False
 
-            if retrieved_chunks and fsm_state_after not in (
-                    LeadFSMState.collecting,
-                    LeadFSMState.confirming,
-            ):
+            suggestion_meta = dict(context_data.get("suggestion_meta") or {})
+            last_suggestion_message_id = int(suggestion_meta.get("last_message_id", 0) or 0)
+            can_generate_suggestions = (
+                fsm_state_after not in (LeadFSMState.collecting, LeadFSMState.confirming)
+                and (message_id - last_suggestion_message_id) >= 3
+                and (len(retrieved_chunks) >= 2 or len(retrieved_chunks) == 0)
+            )
+
+            if can_generate_suggestions:
                 try:
-                    suggestions = await asyncio.wait_for(
-                        generate_suggestions(
+                    async def _hybrid_suggestions() -> list[str]:
+                        if len(retrieved_chunks) >= 2:
+                            return _generate_suggestions_from_chunks(retrieved_chunks)
+                        return await generate_suggestions(
                             query=clean_message,
                             intent=intent,
                             chunks=retrieved_chunks,
                             fsm_state=fsm_state_after.value,
-                        ),
-                        timeout=5,
-                    )
+                        )
+
+                    suggestions = await asyncio.wait_for(_hybrid_suggestions(), timeout=5)
+                    suggestions = _normalize_suggestions(suggestions)
+                    if not suggestions:
+                        suggestions = list(SUGGESTION_FALLBACKS)
+                    suggestions_generated = True
+                    context_data["suggestion_meta"] = {"last_message_id": int(message_id)}
                 except asyncio.TimeoutError:
                     logger.warning(
                         "suggestions_generation_timeout",
                         extra={"client_id": client_id, "session_id": session_id, "intent": intent},
                     )
-                    suggestions = []
+                    suggestions = list(SUGGESTION_FALLBACKS)
                 except Exception:
                     logger.exception(
                         "suggestions_generation_failed",
                         extra={"client_id": client_id, "session_id": session_id, "intent": intent},
                     )
-                    suggestions = []
+                    suggestions = list(SUGGESTION_FALLBACKS)
+            session.context_data = context_data
+            await db.commit()
+
+            suggestion_latency_ms = int((time.perf_counter() - suggestion_start) * 1000)
+            logger.info(
+                "suggestions_observability",
+                extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
+                    "suggestions_generated": suggestions_generated,
+                    "suggestion_count": len(suggestions),
+                    "suggestion_latency_ms": suggestion_latency_ms,
+                    "llm_skipped": llm_skipped,
+                },
+            )
 
             try:
                 import json
@@ -1655,7 +1811,7 @@ async def process_chat_message(
                             "suggestions": suggestions,
                         }
                     ),
-                    ex=6,
+                    ex=60,
                 )
             except Exception as exc:
                 logger.warning("idempotency_cache_write_failed: %s", str(exc))

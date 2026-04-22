@@ -1689,32 +1689,6 @@ async def process_chat_message(
                 skip_llm_trigger=is_noise_guard,
             )
 
-            # 🔥 POST-CAPTURE CONTROL (CRITICAL FIX)
-            if fsm_state_after == LeadFSMState.captured:
-
-                # respond ONLY once
-                if not context_data.get("capture_acknowledged"):
-                    context_data["capture_acknowledged"] = True
-
-                    lead_data = context_data.get("lead_data", {})
-                    user_name = lead_data.get("name") or "there"
-
-                    assistant_text = f"Thanks {user_name}! Our team will contact you shortly."
-
-                    llm_skipped = True
-                    llm_skipped_reason = "lead_captured"
-
-                    return ChatResponse(
-                        session_id=session_id,
-                        message=assistant_text,
-                        intent=intent,
-                        lead_fsm_state=fsm_state_after,
-                        retrieved_chunk_ids=[],
-                        retrieval_trace_id=None,
-                        suggestions=[],
-                    )
-
-                # after first response → continue normal flow
             session.lead_fsm_state = fsm_state_after
             logger.debug(
                 "chat_fsm_state_updated",
@@ -1782,43 +1756,54 @@ async def process_chat_message(
             llm_skipped_reason: str | None = None
 
             if fsm_state_after == LeadFSMState.captured:
-                if not fsm_response or not fsm_response.strip():
-                    fsm_response = fallback
 
-                assistant_text = fsm_response
-                llm_skipped = True
-                llm_skipped_reason = "lead_captured"
+                # respond ONLY once after capture
+                if not context_data.get("capture_acknowledged"):
+                    context_data["capture_acknowledged"] = True
 
-                db.add(
-                    ChatMessage(
-                        session_id=session_id,
-                        role=MessageRole.assistant,
-                        content=assistant_text,
-                        tokens_used=token_count(assistant_text),
+                    lead_data = context_data.get("lead_data", {})
+                    user_name = lead_data.get("name") or "there"
+
+                    assistant_text = f"Thanks {user_name}! Our team will contact you shortly."
+
+                else:
+                    # after first response → allow normal chatbot flow
+                    assistant_text = ""
+
+                if assistant_text:
+                    llm_skipped = True
+                    llm_skipped_reason = "lead_captured"
+
+                    db.add(
+                        ChatMessage(
+                            session_id=session_id,
+                            role=MessageRole.assistant,
+                            content=assistant_text,
+                            tokens_used=token_count(assistant_text),
+                        )
                     )
-                )
 
-                await db.commit()
+                    await db.commit()
 
-                logger.info(
-                    "final_decision",
-                    extra={
-                        "intent": intent,
-                        "fsm_state": fsm_state_after.value,
-                        "skip_retrieval": True,
-                        "llm_skipped": llm_skipped,
-                    },
-                )
+                    logger.info(
+                        "final_decision",
+                        extra={
+                            "intent": intent,
+                            "fsm_state": fsm_state_after.value,
+                            "skip_retrieval": True,
+                            "llm_skipped": llm_skipped,
+                        },
+                    )
 
-                return ChatResponse(
-                    session_id=session_id,
-                    message=assistant_text,
-                    intent=intent,
-                    lead_fsm_state=fsm_state_after,
-                    retrieved_chunk_ids=[],
-                    retrieval_trace_id=None,
-                    suggestions=[],
-                )
+                    return ChatResponse(
+                        session_id=session_id,
+                        message=assistant_text,
+                        intent=intent,
+                        lead_fsm_state=fsm_state_after,
+                        retrieved_chunk_ids=[],
+                        retrieval_trace_id=None,
+                        suggestions=[],
+                    )
 
             retrieved_chunks: list[str] = []
             retrieved_chunk_ids: list[int] = []

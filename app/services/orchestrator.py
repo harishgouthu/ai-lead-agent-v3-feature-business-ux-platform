@@ -208,6 +208,9 @@ def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, con
 
 
 def _should_use_retrieval_first_answer(intent: str, fsm_state: LeadFSMState, retrieved_chunks: list[str]) -> bool:
+    if intent == "product_inquiry":
+        return False
+
     if fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming):
         return False
 
@@ -696,13 +699,17 @@ async def _handle_lead_fsm(
     lead_trigger_source = "fallback"
     llm_skipped_reason = None
     if not is_low_intent:
-        if intent in {"lead_capture", "contact", "product_inquiry"}:
+        if intent in {"lead_capture", "contact"}:
             should_start_flow = True
             lead_trigger_source = "intent"
             llm_skipped_reason = "intent"
         elif len(raw_value.split()) <= 2:
             should_start_flow = False
             lead_trigger_source = "short_message_guard"
+            llm_skipped_reason = "intent"
+        elif intent == "product_inquiry":
+            should_start_flow = True
+            lead_trigger_source = "forced_intent"
             llm_skipped_reason = "intent"
         elif skip_llm_trigger:
             should_start_flow = False
@@ -1476,6 +1483,7 @@ async def process_chat_message(
                 clean_message,
                 flags=re.I,
             ).strip()
+            clean_message_lower = clean_message.lower()
 
             if (not clean_message.strip()) or (not re.search(r"[a-zA-Z0-9]", clean_message)):
                 return ChatResponse(
@@ -1640,7 +1648,14 @@ async def process_chat_message(
                 classify_intent(clean_message)
             )
             intent = _normalize_intent(raw_intent)
-            if is_low_intent and intent not in {"pricing", "contact", "services"}:
+            BUYER_KEYWORDS = [
+                "buy", "purchase", "looking", "need",
+                "bhk", "flat", "apartment", "property",
+                "house", "home",
+            ]
+            if any(k in clean_message_lower for k in BUYER_KEYWORDS):
+                intent = "product_inquiry"
+            if is_low_intent and intent not in {"pricing", "contact", "services", "product_inquiry"}:
                 intent = "general"
             is_noise_guard = len(clean_message.split()) <= 1 and intent == "general"
             logger.debug(
@@ -1724,6 +1739,8 @@ async def process_chat_message(
                 LeadFSMState.collecting,
                 LeadFSMState.confirming,
             )
+            if intent == "product_inquiry":
+                skip_retrieval = True
 
             if getattr(client, "embedding_enabled", True) and not skip_retrieval:
                 try:
@@ -1835,6 +1852,10 @@ async def process_chat_message(
             assistant_text = _build_fsm_assistant_response(client_name, fsm_state_after, context_data) or ""
             llm_skipped = bool(assistant_text)
             llm_skipped_reason: str | None = "fsm" if assistant_text else None
+            if intent == "product_inquiry" and not assistant_text:
+                assistant_text = _build_fsm_assistant_response(client_name, fsm_state_after, context_data) or ""
+                llm_skipped = True
+                llm_skipped_reason = "forced_intent"
             if not assistant_text and _should_use_retrieval_first_answer(intent, fsm_state_after, retrieved_chunks):
                 assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
                 llm_skipped = True
@@ -1981,32 +2002,40 @@ async def process_chat_message(
 
             context_data["suggestion_meta"] = dict(suggestion_meta)
 
-            if fsm_state_after == LeadFSMState.captured:
-                lead_data = dict(context_data.get("lead_data") or {})
-                phone = _normalize_phone(str(lead_data.get("phone", "")) or "")
-                if phone and lead_data.get("name"):
-                    lead_exists = (
-                        await db.execute(
-                            select(Lead.id).where(
-                                Lead.client_id == client_id,
-                                Lead.session_id == session_id,
-                                Lead.phone == phone,
-                            ).limit(1)
+            lead_data = dict(context_data.get("lead_data") or {})
+            phone = _normalize_phone(str(lead_data.get("phone", "")) or "")
+            if phone and lead_data.get("name"):
+                lead_exists = (
+                    await db.execute(
+                        select(Lead.id).where(
+                            Lead.client_id == client_id,
+                            Lead.session_id == session_id,
+                            Lead.phone == phone,
+                        ).limit(1)
+                    )
+                ).scalar_one_or_none()
+                if lead_exists is None:
+                    db.add(
+                        Lead(
+                            client_id=client_id,
+                            session_id=session_id,
+                            name=str(lead_data.get("name", "Customer")).strip()[:255] or "Customer",
+                            phone=phone,
+                            requirement=str(lead_data.get("requirement") or clean_message)[:2000],
+                            source=channel,
                         )
-                    ).scalar_one_or_none()
-                    if lead_exists is None:
-                        db.add(
-                            Lead(
-                                client_id=client_id,
-                                session_id=session_id,
-                                name=str(lead_data.get("name", "Customer")).strip()[:255] or "Customer",
-                                phone=phone,
-                                requirement=str(lead_data.get("requirement") or clean_message)[:2000],
-                                source=channel,
-                            )
-                        )
-                    else:
-                        logger.info("lead_duplicate_prevented", extra={"client_id": client_id, "session_id": session_id, "phone": phone})
+                    )
+                    logger.info(
+                        "lead_auto_captured",
+                        extra={
+                            "client_id": client_id,
+                            "session_id": session_id,
+                            "phone": phone,
+                            "fsm_state": fsm_state_after.value,
+                        },
+                    )
+                else:
+                    logger.info("lead_duplicate_prevented", extra={"client_id": client_id, "session_id": session_id, "phone": phone})
             session.context_data = context_data
             try:
                 await db.commit()

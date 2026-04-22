@@ -1661,7 +1661,7 @@ async def process_chat_message(
                 },
             )
 
-            fsm_state_after, context_data = await _handle_lead_fsm(
+            session.lead_fsm_state, context_data = await _handle_lead_fsm(
                 db=db,
                 session=session,
                 message=clean_message,
@@ -1670,8 +1670,6 @@ async def process_chat_message(
                 is_low_intent=is_low_intent,
                 skip_llm_trigger=is_noise_guard,
             )
-
-            session.lead_fsm_state = fsm_state_after
             logger.debug(
                 "chat_fsm_state_updated",
                 extra={
@@ -1733,26 +1731,21 @@ async def process_chat_message(
                 session.lead_fsm_state,
                 context_data,
             )
-            assistant_text = fsm_response or ""
+            assistant_text = ""
             llm_skipped = False
             llm_skipped_reason: str | None = None
             lead_just_captured = False
 
             if session.lead_fsm_state == LeadFSMState.captured:
-                # Reset FSM after successful capture
                 if not context_data.get("capture_acknowledged"):
                     context_data["capture_acknowledged"] = True
                     lead_just_captured = True
-                    session.lead_fsm_state = LeadFSMState.idle
-
-                    session.context_data = context_data
-                    await db.flush()
-
                     lead_data = context_data.get("lead_data", {})
                     user_name = lead_data.get("name") or "there"
                     assistant_text = f"Thanks {user_name}! Our team will contact you shortly."
                     llm_skipped = True
                     llm_skipped_reason = "lead_captured"
+                    session.lead_fsm_state = LeadFSMState.idle
                 else:
                     assistant_text = ""
 
@@ -1764,19 +1757,20 @@ async def process_chat_message(
                 LeadFSMState.collecting,
                 LeadFSMState.confirming,
             )
+            if intent == "product_inquiry":
+                skip_retrieval = True
 
             if session.lead_fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming):
                 assistant_text = fsm_response or fallback
                 llm_skipped = True
                 llm_skipped_reason = "fsm_strict"
-            if assistant_text:
+            if assistant_text and session.lead_fsm_state in (
+                LeadFSMState.collecting,
+                LeadFSMState.confirming,
+            ):
                 skip_retrieval = True
 
-            if (
-                not assistant_text
-                and getattr(client, "embedding_enabled", True)
-                and not skip_retrieval
-            ):
+            if getattr(client, "embedding_enabled", True) and not skip_retrieval:
                 try:
                     retrieval = await asyncio.wait_for(
                         retrieve_with_trace(
@@ -1880,28 +1874,24 @@ async def process_chat_message(
                 "How can I help you further?"
             )
 
-            if not assistant_text:
-                if not assistant_text and _should_use_retrieval_first_answer(intent, session.lead_fsm_state, retrieved_chunks):
-                    assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
-                    llm_skipped = True
-                    llm_skipped_reason = "retrieval"
-            if not assistant_text and is_noise_guard:
+            if session.lead_fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming):
+                assistant_text = fsm_response or fallback
+                llm_skipped = True
+                llm_skipped_reason = "fsm_final_lock"
+            elif lead_just_captured:
+                llm_skipped = True
+                llm_skipped_reason = "lead_captured"
+            elif _should_use_retrieval_first_answer(intent, session.lead_fsm_state, retrieved_chunks):
+                assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
+                llm_skipped = True
+                llm_skipped_reason = "retrieval"
+            elif is_noise_guard:
                 assistant_text = (
                     f"I can help with details for {client_name}. "
                     "Please share a bit more about what you need."
                 )
                 llm_skipped = True
                 llm_skipped_reason = "intent"
-            if (
-                not assistant_text
-                and session.lead_fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming)
-            ):
-                assistant_text = fsm_response or fallback
-                llm_skipped = True
-                llm_skipped_reason = "fsm_final_lock"
-
-            if assistant_text:
-                pass
             else:
                 for _attempt in range(2):
                     try:

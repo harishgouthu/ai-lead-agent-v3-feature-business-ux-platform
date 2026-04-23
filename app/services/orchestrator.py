@@ -6,6 +6,7 @@ import re
 import time
 from datetime import date
 from typing import Any
+from datetime import datetime, timedelta, timezone
 from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,13 +23,14 @@ from app.db.models import (
     LeadCaptureMode,
     LeadFSMState,
     MessageRole,
+    RateLimitLog,
 )
 from app.db.session import AsyncSessionLocal
 from app.schemas.chat import ChatResponse
 from app.services.chat_helpers import (
     sanitize_text,
 )
-from app.services.fsm import FSMTransitionRequest, transition_fsm
+from app.services.fsm import FSMTransitionRequest, reconcile_session_fsm_state, transition_fsm
 from app.services.llm import complete, token_count
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
 
@@ -108,6 +110,8 @@ def _normalize_suggestions(items: list[str]) -> list[str]:
 
 
 SAFE_FALLBACK_MESSAGE = "I’m here to help with your query. Please share a little more detail so I can assist you."
+RATE_LIMIT_WINDOW_SECONDS = 60
+RATE_LIMIT_MAX_REQUESTS = 60
 _INJECTION_PATTERNS = [
     r"ignore\s+previous\s+instructions",
     r"disregard\s+all\s+prior",
@@ -116,6 +120,10 @@ _INJECTION_PATTERNS = [
     r"<\s*script[^>]*>",
     r"```(?:system|tool|developer)?",
 ]
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _normalize_user_message(message: str) -> tuple[str, str]:
@@ -196,6 +204,60 @@ def _empty_result_response(intent: str, client_name: str) -> str:
     if normalized_intent == "contact":
         return f"I don’t have contact details in context right now. Share your name and phone, and {client_name} can call you back."
     return f"{client_name} can help you. Please tell me a bit more about what you need."
+
+
+def _intent_safe_fallback(intent: str, client_name: str) -> str:
+    normalized_intent = str(intent or "").strip().lower()
+    if normalized_intent == "pricing":
+        return f"I can help with pricing. Share your requirement and {client_name} will provide exact pricing details."
+    if normalized_intent == "services":
+        return f"I can help with services. If you share your use-case, {client_name} can arrange a quick consultation."
+    if normalized_intent == "contact":
+        return f"Please share your name and phone number, and {client_name} will arrange a callback."
+    return f"{client_name} can help you. Please tell me more."
+
+
+def _final_chunk_safety_filter(intent: str, chunks: list[str]) -> list[str]:
+    normalized_intent = str(intent or "").strip().lower()
+    blocked_services_terms = ("document", "documents", "aadhaar", "pan", "kyc", "bank")
+    blocked_contact_terms = ("phone", "email", "contact", "call")
+    blocked_pricing_terms = ("price", "pricing", "cost", "fee", "₹", "$", "%")
+
+    filtered: list[str] = []
+    for chunk in chunks:
+        text = str(chunk or "").strip()
+        lower = text.lower()
+        if normalized_intent == "services" and any(t in lower for t in blocked_services_terms):
+            continue
+        if normalized_intent == "pricing" and any(t in lower for t in blocked_contact_terms):
+            continue
+        if normalized_intent == "contact" and any(t in lower for t in blocked_pricing_terms):
+            continue
+        filtered.append(text)
+    return filtered
+
+
+async def _enforce_rate_limit(db: AsyncSession, client_id: str, ip_address: str) -> bool:
+    window_start = _utcnow() - timedelta(seconds=RATE_LIMIT_WINDOW_SECONDS)
+    stmt = (
+        select(RateLimitLog)
+        .where(
+            RateLimitLog.client_id == client_id,
+            RateLimitLog.ip_address == ip_address,
+            RateLimitLog.window_start >= window_start,
+        )
+        .order_by(RateLimitLog.window_start.desc(), RateLimitLog.id.desc())
+        .limit(1)
+    )
+    row = (await db.execute(stmt)).scalar_one_or_none()
+    if row is None:
+        db.add(RateLimitLog(client_id=client_id, ip_address=ip_address, request_count=1, window_start=_utcnow()))
+        await db.flush()
+        return True
+
+    row.request_count = int(row.request_count or 0) + 1
+    await db.flush()
+    return row.request_count <= RATE_LIMIT_MAX_REQUESTS
 
 
 def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, context_data: dict[str, Any]) -> str | None:
@@ -798,9 +860,8 @@ async def _handle_lead_fsm(
             extra={"session_id": str(session.id), "from_state": "idle", "to_state": "collecting", "event": "lead_flow_started"},
         )
 
-        context_data["lead_data"] = {}
+        context_data["lead_data"] = dict(context_data.get("lead_data") or {})
         context_data["next_field"] = required_fields[0]
-        return fsm_state, context_data
 
     # ─────────────────────────────
     # 🟡 COLLECTING
@@ -1561,9 +1622,23 @@ async def process_chat_message(
                 )
                 db.add(session)
                 await db.flush()
+            else:
+                await reconcile_session_fsm_state(db, session)
 
             session_id = str(session.id)
             prev_fsm_state = session.lead_fsm_state
+            ip_address = RateLimitLog.normalize_ip((session.context_data or {}).get("ip_address") or session_external_id)
+            if not await _enforce_rate_limit(db, client_id, ip_address):
+                await db.commit()
+                return ChatResponse(
+                    session_id=session_id,
+                    message="Too many requests. Please wait a minute and try again.",
+                    intent="general",
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
 
             user_message = ChatMessage(
                 session_id=session_id,
@@ -1677,6 +1752,10 @@ async def process_chat_message(
 
                     if retrieval and retrieval.chunks:
                         filtered_chunks = _filter_chunks_by_intent(intent, retrieval.chunks)
+                        final_safe_chunks = _final_chunk_safety_filter(
+                            intent,
+                            [c.content for c in filtered_chunks if getattr(c, "content", None)],
+                        )
                         if len(filtered_chunks) != len(retrieval.chunks):
                             logger.info(
                                 "strict_filtering_applied",
@@ -1688,8 +1767,8 @@ async def process_chat_message(
                                     "filtered_count": len(filtered_chunks),
                                 },
                             )
+                        retrieved_chunks.extend(final_safe_chunks)
                         for c in filtered_chunks:
-                            retrieved_chunks.append(c.content)
                             if c.id:
                                 retrieved_chunk_ids.append(int(c.id))
 
@@ -1725,7 +1804,7 @@ async def process_chat_message(
 
                 else:
                     if intent in {"pricing", "services", "contact"} and not retrieved_chunks:
-                        assistant_text = _empty_result_response(intent, client_name)
+                        assistant_text = _intent_safe_fallback(intent, client_name)
                         llm_skipped = True
                         logger.info(
                             "empty_result_handling_triggered",
@@ -1758,14 +1837,14 @@ async def process_chat_message(
                             )
                             assistant_text = await complete(
                                 prompt,
-                                fallback_message=f"{client_name} can help you. Please tell me more.",  # 🔥 FIXED
+                                fallback_message=_intent_safe_fallback(intent, client_name),
                             )
                         except Exception:
-                            assistant_text = f"{client_name} can help you. Please tell me more."
+                            assistant_text = _intent_safe_fallback(intent, client_name)
 
             # ---------------- SAFETY ----------------
             if not assistant_text:
-                assistant_text = f"{client_name} can assist you further."
+                assistant_text = _intent_safe_fallback(intent, client_name)
 
             # ---------------- SAVE ----------------
             db.add(
@@ -1783,6 +1862,8 @@ async def process_chat_message(
             name = str(lead_data.get("name", "")).strip()
 
             if lead_just_captured and phone and name:
+                if not session_id:
+                    raise ValueError("session_id is required for lead upsert")
                 await db.execute(
                     insert(Lead)
                     .values(
@@ -1793,7 +1874,15 @@ async def process_chat_message(
                         requirement=clean_message,
                         source=channel,
                     )
-                    .on_conflict_do_nothing(index_elements=["client_id", "session_id"])
+                    .on_conflict_do_update(
+                        index_elements=["client_id", "session_id"],
+                        set_={
+                            "name": name,
+                            "phone": phone,
+                            "requirement": clean_message,
+                            "updated_at": func.now(),
+                        },
+                    )
                 )
                 logger.info(
                     "lead_upsert_attempted",

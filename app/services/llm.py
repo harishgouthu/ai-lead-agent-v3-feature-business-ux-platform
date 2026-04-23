@@ -25,6 +25,7 @@ Design decisions:
 import asyncio
 import logging
 import time
+from datetime import datetime, timedelta, timezone
 
 from groq import APIConnectionError, APIStatusError, AsyncGroq
 
@@ -67,6 +68,36 @@ _MAX_RESPONSE_TOKENS = 512
 _TEMPERATURE = 0.2
 _BASE_BACKOFF_SECONDS = 1.0
 _LLM_REQUEST_TIMEOUT_SECONDS = 20
+_CIRCUIT_BREAKER_FAILURE_THRESHOLD = 5
+_CIRCUIT_BREAKER_COOLDOWN_SECONDS = 30
+_consecutive_failures = 0
+_circuit_open_until: datetime | None = None
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _circuit_breaker_open() -> bool:
+    return _circuit_open_until is not None and _utcnow() < _circuit_open_until
+
+
+def _record_llm_success() -> None:
+    global _consecutive_failures, _circuit_open_until
+    _consecutive_failures = 0
+    _circuit_open_until = None
+
+
+def _record_llm_failure() -> None:
+    global _consecutive_failures, _circuit_open_until
+    _consecutive_failures += 1
+    if _consecutive_failures >= _CIRCUIT_BREAKER_FAILURE_THRESHOLD:
+        _circuit_open_until = _utcnow() + timedelta(seconds=_CIRCUIT_BREAKER_COOLDOWN_SECONDS)
+        logger.warning(
+            "LLM circuit breaker opened: failures=%d cooldown_seconds=%d",
+            _consecutive_failures,
+            _CIRCUIT_BREAKER_COOLDOWN_SECONDS,
+        )
 
 
 async def generate_response(prompt: str, fallback_message: str) -> str | None:
@@ -83,6 +114,10 @@ async def generate_response(prompt: str, fallback_message: str) -> str | None:
       - All retry attempts exhausted
       - Empty response from model
     """
+    if _circuit_breaker_open():
+        logger.warning("LLM circuit breaker open - skipping model call.")
+        return None
+
     settings = get_settings()
 
     if not settings.groq_api_key:
@@ -129,6 +164,7 @@ async def generate_response(prompt: str, fallback_message: str) -> str | None:
                     "LLM returned empty response: attempt=%d model=%s latency_ms=%d",
                     attempt, settings.groq_model, latency_ms,
                 )
+                _record_llm_failure()
                 return None
 
             logger.info(
@@ -136,6 +172,7 @@ async def generate_response(prompt: str, fallback_message: str) -> str | None:
                 "prompt_tokens=%d latency_ms=%d",
                 attempt, settings.groq_model, prompt_tokens, latency_ms,
             )
+            _record_llm_success()
             return content.strip()
 
         except APIConnectionError as exc:
@@ -153,6 +190,7 @@ async def generate_response(prompt: str, fallback_message: str) -> str | None:
                     "LLM non-retryable API error: status=%d error=%s",
                     exc.status_code, exc,
                 )
+                _record_llm_failure()
                 return None
 
             logger.warning(
@@ -176,6 +214,7 @@ async def generate_response(prompt: str, fallback_message: str) -> str | None:
         "LLM call failed after %d attempts. last_error=%s",
         _MAX_ATTEMPTS, last_error,
     )
+    _record_llm_failure()
     return None
 
 

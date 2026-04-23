@@ -237,3 +237,46 @@ async def transition_fsm(
     )
 
     return request.to_state, event
+
+
+async def reconcile_session_fsm_state(db: AsyncSession, session: ChatSession) -> LeadFSMState:
+    """
+    Ensure ChatSession.lead_fsm_state matches latest LeadFlowEvent.to_state.
+    Event log is authoritative; session column is a cache.
+    """
+    latest_event = (
+        await db.execute(
+            select(LeadFlowEvent)
+            .where(
+                LeadFlowEvent.session_id == session.id,
+                LeadFlowEvent.client_id == session.client_id,
+            )
+            .order_by(LeadFlowEvent.created_at.desc(), LeadFlowEvent.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if latest_event is None:
+        return session.lead_fsm_state
+
+    try:
+        event_state = LeadFSMState(latest_event.to_state)
+    except ValueError:
+        logger.warning(
+            "FSM reconciliation skipped due to unknown event state: session_id=%s event_state=%s",
+            session.id,
+            latest_event.to_state,
+        )
+        return session.lead_fsm_state
+
+    if session.lead_fsm_state != event_state:
+        logger.warning(
+            "FSM cache mismatch detected and reconciled: session_id=%s cached=%s event=%s",
+            session.id,
+            session.lead_fsm_state.value if session.lead_fsm_state else None,
+            event_state.value,
+        )
+        session.lead_fsm_state = event_state
+        await db.flush()
+
+    return session.lead_fsm_state

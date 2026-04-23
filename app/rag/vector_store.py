@@ -390,9 +390,12 @@ class VectorStoreManager:
 
         loop = asyncio.get_running_loop()
 
-        scores, ids = await loop.run_in_executor(
-            None,
-            partial(index.search, prepared, internal_k),
+        scores, ids = await asyncio.wait_for(
+            loop.run_in_executor(
+                None,
+                partial(index.search, prepared, internal_k),
+            ),
+            timeout=4,
         )
 
         meta: dict[int, str] = self._metadata_cache.get(client_id, {})

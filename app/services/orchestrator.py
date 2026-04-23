@@ -184,7 +184,7 @@ def _filter_chunks_by_intent(intent: str, chunks: list[Any]) -> list[Any]:
         if chunk_type in allowed:
             filtered.append(chunk)
     if not filtered:
-        return []
+        return chunks
     return filtered
 
 

@@ -202,7 +202,7 @@ def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, con
 
 
 def _should_use_retrieval_first_answer(intent: str, fsm_state: LeadFSMState, retrieved_chunks: list[str]) -> bool:
-    if intent == "product_inquiry":
+    if intent in {"product_inquiry", "pricing", "contact", "services"}:
         return False
 
     if fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming):
@@ -211,7 +211,7 @@ def _should_use_retrieval_first_answer(intent: str, fsm_state: LeadFSMState, ret
     if len(retrieved_chunks) < 2:
         return False
 
-    return intent in {"general", "pricing", "services", "contact", "documents", "process", "onboarding"}
+    return intent in {"general", "documents", "process", "onboarding"}
 
 
 def _build_retrieval_first_answer(client_name: str, retrieved_chunks: list[str]) -> str:
@@ -627,7 +627,13 @@ YES or NO
 """
 
     try:
-        result = await asyncio.wait_for(complete(prompt), timeout=8)
+        result = await asyncio.wait_for(
+            complete(
+                prompt,
+                fallback_message="NO",
+            ),
+            timeout=8,
+        )
         answer = str(result or "").strip().upper()
         if answer.startswith("YES"):
             logger.info(
@@ -1524,26 +1530,23 @@ async def process_chat_message(
 
             # ---------------- CAPTURE FIX ----------------
             if session.lead_fsm_state == LeadFSMState.captured:
+                name = context_data.get("lead_data", {}).get("name") or "there"
                 if not context_data.get("capture_acknowledged"):
                     context_data["capture_acknowledged"] = True
                     lead_just_captured = True
-
-                    name = context_data.get("lead_data", {}).get("name") or "there"
                     assistant_text = f"Thanks {name}! Our team will contact you shortly."
-
-                    # reset FSM
-                    session.lead_fsm_state = LeadFSMState.idle
-                    session.context_data = context_data
-                    await db.flush()
-
-                    llm_skipped = True
                 else:
-                    assistant_text = ""
+                    assistant_text = f"Your details are already captured, {name}. Our team will contact you shortly."
+
+                session.context_data = context_data
+                await db.flush()
+                llm_skipped = True
 
             # ---------------- RETRIEVAL CONTROL ----------------
             skip_retrieval = session.lead_fsm_state in (
                 LeadFSMState.collecting,
                 LeadFSMState.confirming,
+                LeadFSMState.captured,
             )
 
             # ---------------- FSM RESPONSE ----------------
@@ -1587,7 +1590,7 @@ async def process_chat_message(
             # ---------------- FINAL DECISION ----------------
             if not assistant_text:
 
-                if retrieved_chunks:
+                if _should_use_retrieval_first_answer(intent, session.lead_fsm_state, retrieved_chunks):
                     assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
                     llm_skipped = True
 
@@ -1597,8 +1600,25 @@ async def process_chat_message(
 
                 else:
                     try:
-                        assistant_text = await complete(
+                        history_rows = (
+                            await db.execute(
+                                select(ChatMessage)
+                                .where(ChatMessage.session_id == session_id)
+                                .order_by(ChatMessage.id.desc())
+                                .limit(6)
+                            )
+                        ).scalars().all()
+                        history_rows = list(reversed(history_rows))
+                        prompt = _build_prompt(
+                            client,
                             clean_message,
+                            history_rows,
+                            _sanitize_retrieved_chunks(retrieved_chunks),
+                            intent,
+                            session.lead_fsm_state.value.lower() if session.lead_fsm_state else None,
+                        )
+                        assistant_text = await complete(
+                            prompt,
                             fallback_message=f"{client_name} can help you. Please tell me more.",  # 🔥 FIXED
                         )
                     except Exception:

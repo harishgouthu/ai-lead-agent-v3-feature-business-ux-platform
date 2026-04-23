@@ -44,6 +44,13 @@ import hashlib
 # 🔥 Optional: lightweight in-memory cache (per process)
 _EMBED_CACHE_SIZE = 1024
 _EMBED_MODEL_VERSION = "v1"
+_RETRIEVAL_CACHE_TTL_SECONDS = 45
+_RETRIEVAL_DB_TIMEOUT_SECONDS = 3
+_RETRIEVAL_VECTOR_TIMEOUT_SECONDS = 5
+_FALLBACK_REASON_NO_CANDIDATES = "no_candidates_after_filters"
+_FALLBACK_REASON_EMPTY_RANKING = "empty_ranking"
+_FALLBACK_REASON_SHORT_QUERY = "short_query"
+_FALLBACK_REASON_DOC_FALLBACK = "document_fallback"
 
 
 
@@ -235,12 +242,12 @@ async def _get_candidates(
         # 🔥 PRIMARY FETCH
         # ─────────────────────────────
         stmt = build_query(content_types)
-        rows = (await db.execute(stmt)).all()
+        rows = (await asyncio.wait_for(db.execute(stmt), timeout=_RETRIEVAL_DB_TIMEOUT_SECONDS)).all()
 
         # 🔥 FALLBACK
         if (not rows or len(rows) < MIN_CANDIDATES) and allow_broad_fallback:
             stmt = build_query(None)
-            rows = (await db.execute(stmt)).all()
+            rows = (await asyncio.wait_for(db.execute(stmt), timeout=_RETRIEVAL_DB_TIMEOUT_SECONDS)).all()
 
     except Exception as exc:
         logger.exception("Candidate fetch failed: %s", exc)
@@ -341,6 +348,30 @@ def _hash_query(q: str) -> str:
     """Stable hash key for caching."""
     return hashlib.md5(q.encode()).hexdigest()
 
+
+def _build_retrieval_cache_key(client_id: str, query: str, intent: str) -> str:
+    return f"retrieval:{client_id}:{_hash_query(_normalize_query(query))}:{str(intent or '').strip().lower()}"
+
+
+async def _cache_get(cache_key: str) -> dict[str, Any] | None:
+    try:
+        redis = await get_redis_pool()
+        payload = await redis.get(cache_key)
+        if not payload:
+            return None
+        data = json.loads(payload)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        logger.debug("retrieval_cache_get_failed", exc_info=True)
+        return None
+
+
+async def _cache_set(cache_key: str, payload: dict[str, Any]) -> None:
+    try:
+        redis = await get_redis_pool()
+        await redis.set(cache_key, json.dumps(payload), ex=_RETRIEVAL_CACHE_TTL_SECONDS)
+    except Exception:
+        logger.debug("retrieval_cache_set_failed", exc_info=True)
 
 
 
@@ -555,7 +586,7 @@ async def keyword_search(
         if content_types:
             stmt = stmt.where(DocumentChunk.content_type.in_(content_types))
 
-        rows = (await db.execute(stmt)).scalars().all()
+        rows = (await asyncio.wait_for(db.execute(stmt), timeout=_RETRIEVAL_DB_TIMEOUT_SECONDS)).scalars().all()
 
     except Exception as exc:
         logger.exception("Keyword search failed: %s", exc)
@@ -890,6 +921,42 @@ def _is_contact_query(q: str) -> bool:
     return matches >= 1
 
 
+def _hard_post_retrieval_filter(
+    intent: str,
+    chunks: list[DocumentChunkResponse],
+    scores: list[float],
+) -> tuple[list[DocumentChunkResponse], list[float], list[str]]:
+    normalized_intent = str(intent or "").strip().lower()
+    filtered: list[tuple[DocumentChunkResponse, float]] = []
+    filters_applied: list[str] = []
+
+    blocked_services_terms = ("aadhaar", "pan", "kyc", "bank", "document", "documents")
+    blocked_contact_terms = ("phone", "email", "contact", "call", "reach")
+    blocked_pricing_terms = ("price", "pricing", "fee", "cost", "₹", "$", "%")
+
+    for chunk, score in zip(chunks, scores):
+        content = str(chunk.content or "").lower()
+        ctype = str(chunk.content_type or "").lower()
+        keep = True
+
+        if normalized_intent == "services":
+            if ctype == ContentTypeEnum.documents.value or any(t in content for t in blocked_services_terms):
+                keep = False
+        elif normalized_intent == "pricing":
+            if ctype == ContentTypeEnum.contact.value or any(t in content for t in blocked_contact_terms):
+                keep = False
+        elif normalized_intent == "contact":
+            if ctype == ContentTypeEnum.pricing.value or any(t in content for t in blocked_pricing_terms):
+                keep = False
+
+        if keep:
+            filtered.append((chunk, score))
+
+    if len(filtered) != len(chunks):
+        filters_applied.append(f"hard_post_filter:{normalized_intent}")
+    return [c for c, _ in filtered], [s for _, s in filtered], filters_applied
+
+
 async def retrieve_with_trace(
     db: AsyncSession,
     request: RetrievalRequest,
@@ -900,7 +967,12 @@ async def retrieve_with_trace(
     query = _normalize_query(request.query)
     normalized_intent = str(request.intent or "").strip().lower()
     fallback_used = False
+    fallback_reason: str | None = None
     filters_for_trace: list[str] = []
+    candidate_count_before = 0
+    candidate_count_after = 0
+
+    cache_key = _build_retrieval_cache_key(request.client_id, query or request.query or "", normalized_intent)
 
     async def _persist_trace(chunks: list[DocumentChunkResponse], scores: list[float]) -> int:
         retrieval_ms = int((perf_counter() - started) * 1000)
@@ -914,6 +986,10 @@ async def retrieve_with_trace(
             filters_applied={
                 "content_types": filters_for_trace,
                 "fallback_used": fallback_used,
+                "fallback_reason": fallback_reason,
+                "candidate_count_before": candidate_count_before,
+                "candidate_count_after": candidate_count_after,
+                "filters_applied": filters_for_trace,
             },
             chunk_ids=[int(c.id) for c in chunks if getattr(c, "id", None) is not None],
             scores=[float(s) for s in scores],
@@ -928,8 +1004,9 @@ async def retrieve_with_trace(
     # 🔴 SHORT QUERY FALLBACK
     # ─────────────────────────────────────
     if not query or len(query) < 3:
+        fallback_reason = _FALLBACK_REASON_SHORT_QUERY
         fallback_rows = (
-            await db.execute(
+            await asyncio.wait_for(db.execute(
                 select(DocumentChunk)
                 .join(Document, and_(
                     Document.id == DocumentChunk.document_id,
@@ -945,7 +1022,7 @@ async def retrieve_with_trace(
                 )
                 .order_by(DocumentChunk.id.desc())
                 .limit(1)
-            )
+            ), timeout=_RETRIEVAL_DB_TIMEOUT_SECONDS)
         ).scalars().all()
 
         if fallback_rows:
@@ -962,6 +1039,41 @@ async def retrieve_with_trace(
 
         trace_id = await _persist_trace([], [])
         return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
+
+    # ─────────────────────────────────────
+    cached = await _cache_get(cache_key)
+    cached_query_vec: np.ndarray | None = None
+    if cached and isinstance(cached.get("chunk_ids"), list):
+        cached_ids = [int(cid) for cid in cached.get("chunk_ids", []) if isinstance(cid, int)]
+        cached_scores = [float(s) for s in cached.get("scores", [])]
+        if cached_ids:
+            rows = (
+                await asyncio.wait_for(db.execute(
+                    select(DocumentChunk)
+                    .join(Document, and_(
+                        Document.id == DocumentChunk.document_id,
+                        Document.client_id == DocumentChunk.client_id,
+                    ))
+                    .where(
+                        DocumentChunk.client_id == request.client_id,
+                        DocumentChunk.id.in_(cached_ids),
+                        DocumentChunk.deleted_at.is_(None),
+                        Document.deleted_at.is_(None),
+                        DocumentChunk.document_version == Document.version,
+                        DocumentChunk.embedding_status == "indexed",
+                    )
+                ), timeout=_RETRIEVAL_DB_TIMEOUT_SECONDS)
+            ).scalars().all()
+            by_id = {int(r.id): DocumentChunkResponse.model_validate(r) for r in rows}
+            chunks = [by_id[cid] for cid in cached_ids if cid in by_id][:request.top_k]
+            scores = cached_scores[:len(chunks)] if cached_scores else [0.8] * len(chunks)
+            chunks, scores, hard_filters = _hard_post_retrieval_filter(normalized_intent, chunks, scores)
+            if hard_filters:
+                filters_for_trace.extend(hard_filters)
+            trace_id = await _persist_trace(chunks, scores)
+            return RetrievalResult(chunks, scores, trace_id, int((perf_counter() - started) * 1000))
+        if isinstance(cached.get("embedding"), list):
+            cached_query_vec = np.asarray(cached["embedding"], dtype=np.float32)
 
     # ─────────────────────────────────────
     # 🔥 INTENT FILTER (FINAL FIXED)
@@ -1014,10 +1126,12 @@ async def retrieve_with_trace(
         top_k=request.top_k,
         content_types=intent_filters or None,
     )
+    candidate_count_before = len(candidates)
 
     fallback_content_types = SAFE_FALLBACK_INTENT_TYPES.get(normalized_intent, [])
     if not candidates and fallback_content_types:
         fallback_used = True
+        fallback_reason = _FALLBACK_REASON_NO_CANDIDATES
         logger.warning(
             "retrieval_controlled_fallback_triggered",
             extra={
@@ -1045,6 +1159,7 @@ async def retrieve_with_trace(
             deduped.append((eid, cid))
 
     candidate_ids = [str(eid) for eid, _ in deduped][:100]
+    candidate_count_after = len(candidate_ids)
 
     if not candidate_ids and normalized_intent in CRITICAL_INTENTS_NO_FALLBACK:
         logger.info("No candidates for critical intent; returning empty retrieval")
@@ -1062,7 +1177,7 @@ async def retrieve_with_trace(
         )
 
         fallback_rows = (
-            await db.execute(
+            await asyncio.wait_for(db.execute(
                 select(DocumentChunk)
                 .join(Document, and_(
                     Document.id == DocumentChunk.document_id,
@@ -1077,11 +1192,12 @@ async def retrieve_with_trace(
                     DocumentChunk.embedding_status == "indexed",
                 )
                 .limit(request.top_k)
-            )
+            ), timeout=_RETRIEVAL_DB_TIMEOUT_SECONDS)
         ).scalars().all()
 
         if fallback_rows:
             fallback_used = True
+            fallback_reason = _FALLBACK_REASON_DOC_FALLBACK
             filters_for_trace = [ContentTypeEnum.documents.value]
             chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
             scores = [0.9] * len(fallback_rows)
@@ -1099,7 +1215,7 @@ async def retrieve_with_trace(
     # ─────────────────────────────────────
     # 🔥 VECTOR + KEYWORD HYBRID
     # ─────────────────────────────────────
-    query_vec = await _embed_query(query)
+    query_vec = cached_query_vec if cached_query_vec is not None else await _embed_query(query)
 
     vector_results = []
     if query_vec is not None and vector_store:
@@ -1111,7 +1227,7 @@ async def retrieve_with_trace(
                     top_k=request.top_k * 2,
                     allowed_ids=candidate_ids,
                 ),
-                timeout=5,
+                timeout=_RETRIEVAL_VECTOR_TIMEOUT_SECONDS,
             )
             candidate_set = set(candidate_ids)
             vector_results = [
@@ -1150,6 +1266,7 @@ async def retrieve_with_trace(
 
     if not ranked:
         logger.warning("Ranking empty → fallback to candidates")
+        fallback_reason = _FALLBACK_REASON_EMPTY_RANKING
         ranked = [(eid, 0.1) for eid in candidate_ids]
 
     embedding_ids = [eid for eid, _ in ranked][:100]
@@ -1212,9 +1329,10 @@ async def retrieve_with_trace(
     # ─────────────────────────────────────
     if not chunks and normalized_intent not in CRITICAL_INTENTS_NO_FALLBACK:
         logger.warning("FINAL DOCUMENT FALLBACK TRIGGERED")
+        fallback_reason = _FALLBACK_REASON_DOC_FALLBACK
 
         fallback_rows = (
-            await db.execute(
+            await asyncio.wait_for(db.execute(
                 select(DocumentChunk)
                 .join(Document, and_(
                     Document.id == DocumentChunk.document_id,
@@ -1230,7 +1348,7 @@ async def retrieve_with_trace(
                 )
                 .order_by(DocumentChunk.id.desc())
                 .limit(request.top_k)
-            )
+            ), timeout=_RETRIEVAL_DB_TIMEOUT_SECONDS)
         ).scalars().all()
 
         if fallback_rows:
@@ -1238,6 +1356,10 @@ async def retrieve_with_trace(
             filters_for_trace = [ContentTypeEnum.documents.value]
             chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
             scores = [1.0] * len(chunks)
+
+    chunks, scores, hard_filters = _hard_post_retrieval_filter(normalized_intent, chunks, scores)
+    if hard_filters:
+        filters_for_trace.extend(hard_filters)
 
     logger.info(
         "retrieval_result",
@@ -1250,6 +1372,14 @@ async def retrieve_with_trace(
     )
 
     trace_id = await _persist_trace(chunks, scores)
+    await _cache_set(
+        cache_key,
+        {
+            "embedding": query_vec.tolist() if isinstance(query_vec, np.ndarray) else None,
+            "chunk_ids": [int(c.id) for c in chunks if getattr(c, "id", None) is not None],
+            "scores": [float(s) for s in scores],
+        },
+    )
     return RetrievalResult(
         chunks=chunks,
         scores=scores,

@@ -262,6 +262,49 @@ class VectorStoreManager:
                         extra={"client_id": client_id, "error": str(e2)},
                     )
                     # meta missing is recoverable — continue with empty meta
+
+        loop = asyncio.get_running_loop()
+        index = await loop.run_in_executor(
+            None,
+            partial(self._load_index_sync, paths),
+        )
+
+        meta: dict[int, str] = {}
+        try:
+            if paths["meta"].exists():
+                raw = json.loads(paths["meta"].read_text(encoding="utf-8") or "{}")
+                raw_map = raw.get("map", raw) if isinstance(raw, dict) else {}
+
+                if isinstance(raw_map, dict):
+                    for k, v in raw_map.items():
+                        try:
+                            idx = int(k)
+                        except (TypeError, ValueError):
+                            continue
+
+                        if isinstance(v, dict):
+                            value = v.get("id") or v.get("embedding_id")
+                        else:
+                            value = v
+
+                        if value is None:
+                            continue
+
+                        eid = str(value).strip()
+                        if eid:
+                            meta[idx] = eid
+        except Exception:
+            logger.exception(
+                "faiss_meta_load_failed_using_empty",
+                extra={"client_id": client_id, "path": str(paths["meta"])},
+            )
+            meta = {}
+
+        self._cache[client_id] = index
+        self._metadata_cache[client_id] = meta
+        self._cache.move_to_end(client_id)
+        self._metadata_cache.move_to_end(client_id)
+        return index, paths
     # ------------------------------------------------------------------
     # Add Vector
     # ------------------------------------------------------------------
@@ -352,7 +395,11 @@ class VectorStoreManager:
         prepared = self._to_float32(query_vector)
         faiss.normalize_L2(prepared)
 
-        index, _ = await self._get_index(client_id)
+        index_result = await self._get_index(client_id)
+        if index_result is None:
+            logger.error("faiss_index_unavailable", extra={"client_id": client_id})
+            return []
+        index, _ = index_result
 
         if index.ntotal == 0:
             return []
@@ -376,6 +423,12 @@ class VectorStoreManager:
         )
 
         meta: dict[int, str] = self._metadata_cache.get(client_id, {})
+        if not meta:
+            reloaded = await self._get_index(client_id)
+            if reloaded is None:
+                logger.error("faiss_meta_reload_failed", extra={"client_id": client_id})
+                return []
+            meta = self._metadata_cache.get(client_id, {})
 
         results = []
         seen = set()

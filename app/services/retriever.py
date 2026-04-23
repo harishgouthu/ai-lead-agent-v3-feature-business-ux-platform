@@ -1259,6 +1259,9 @@ async def retrieve_with_trace(
         chunks = [c for c, _ in paired]
         scores = [s for _, s in paired]
 
+    pre_intent_chunks = list(chunks)
+    pre_intent_scores = list(scores)
+
     if normalized_intent == "pricing":
         chunks_scores = [(c, s) for c, s in zip(chunks, scores) if c.content_type == ContentTypeEnum.pricing]
         chunks = [c for c, _ in chunks_scores]
@@ -1275,6 +1278,19 @@ async def retrieve_with_trace(
         chunks_scores = [(c, s) for c, s in zip(chunks, scores) if c.content_type == ContentTypeEnum.contact]
         chunks = [c for c, _ in chunks_scores]
         scores = [s for _, s in chunks_scores]
+
+    if not chunks and pre_intent_chunks:
+        logger.info(
+            "intent_chunk_filter_fallback",
+            extra={
+                "client_id": request.client_id,
+                "session_id": request.session_id,
+                "intent": normalized_intent,
+                "original_count": len(pre_intent_chunks),
+            },
+        )
+        chunks = pre_intent_chunks
+        scores = pre_intent_scores
 
     # ─────────────────────────────────────
     # 🔥 FINAL HARD FALLBACK (NO HALLUCINATION GUARANTEE)

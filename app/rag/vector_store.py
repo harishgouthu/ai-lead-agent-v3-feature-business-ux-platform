@@ -149,7 +149,7 @@ class VectorStoreManager:
                 from app.utils.supabase_storage import upload_file
                 import os
 
-                client_id = paths["index"].parent.name
+                namespace = paths["index"].parent.name
 
                 index_path = str(paths["index"])
                 meta_path = str(paths["meta"])
@@ -165,18 +165,18 @@ class VectorStoreManager:
                 with open(index_path, "rb") as f:
                     upload_file(
                         f,
-                        f"vector_store/client_{client_id}/index.faiss"
+                        f"vector_store/{namespace}/index.faiss"
                     )
 
                 with open(meta_path, "rb") as f:
                     upload_file(
                         f,
-                        f"vector_store/client_{client_id}/meta.json"
+                        f"vector_store/{namespace}/meta.json"
                     )
 
                 logger.info(
                     "faiss_upload_success",
-                    extra={"client_id": client_id}
+                    extra={"client_id": namespace}
                 )
 
             except Exception as e:
@@ -205,8 +205,9 @@ class VectorStoreManager:
         # 🔥 NEW: Ensure FAISS exists locally (download from Supabase if needed)
 
 
-        remote_index = f"vector_store/client_{client_id}/index.faiss"
-        remote_meta = f"vector_store/client_{client_id}/meta.json"
+        namespace = self._namespace(client_id)
+        remote_index = f"vector_store/{namespace}/index.faiss"
+        remote_meta = f"vector_store/{namespace}/meta.json"
 
         # Download index if missing
         if not paths["index"].exists():
@@ -360,6 +361,7 @@ class VectorStoreManager:
     ):
         logger.debug("FAISS search called", extra={"client_id": client_id})
 
+        namespace = self._namespace(client_id)
         prepared = self._to_float32(query_vector)
         faiss.normalize_L2(prepared)
 
@@ -370,6 +372,8 @@ class VectorStoreManager:
 
         # ✅ normalize allowed_ids once
         allowed_set = set(map(str, allowed_ids)) if allowed_ids else None
+        if allowed_ids is not None and not allowed_set:
+            return []
 
         # 🔥 balanced internal_k
         if allowed_set:
@@ -415,6 +419,18 @@ class VectorStoreManager:
             if len(results) >= top_k:
                 break
 
+        if allowed_set:
+            results = [item for item in results if item[0] in allowed_set]
+
+        logger.debug(
+            "faiss_search_result",
+            extra={
+                "client_id": client_id,
+                "namespace": namespace,
+                "allowed_ids_count": len(allowed_set) if allowed_set else 0,
+                "result_count": len(results),
+            },
+        )
         return results
     # ------------------------------------------------------------------
     # Reset Client Store

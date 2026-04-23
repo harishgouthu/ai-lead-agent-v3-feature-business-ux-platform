@@ -53,6 +53,11 @@ INTENT_PROMPT_HINTS = {
     "contact": "Provide contact details clearly.",
     "services": "Explain services clearly.",
 }
+INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
+    "pricing": {"pricing"},
+    "contact": {"contact"},
+    "services": {"product_detail", "use_cases"},
+}
 
 
 def intent_based_fallback(intent: str) -> list[str]:
@@ -169,6 +174,30 @@ def _generate_suggestions_from_chunks(chunks: list[str]) -> list[str]:
         candidates.append(f"Can you explain this in detail: {short}?")
 
     return _normalize_suggestions(candidates)
+
+
+def _filter_chunks_by_intent(intent: str, chunks: list[Any]) -> list[Any]:
+    allowed = INTENT_ALLOWED_CHUNK_TYPES.get(str(intent or "").strip().lower())
+    if not allowed:
+        return chunks
+
+    filtered: list[Any] = []
+    for chunk in chunks:
+        chunk_type = str(getattr(chunk, "content_type", "") or "").strip().lower()
+        if chunk_type in allowed:
+            filtered.append(chunk)
+    return filtered
+
+
+def _empty_result_response(intent: str, client_name: str) -> str:
+    normalized_intent = str(intent or "").strip().lower()
+    if normalized_intent == "pricing":
+        return f"I don’t have exact pricing in context yet. Please share your requirement and {client_name} can provide accurate pricing details."
+    if normalized_intent == "services":
+        return f"I don’t have enough service details in context. I can arrange a quick consultation with {client_name} to recommend the right service."
+    if normalized_intent == "contact":
+        return f"I don’t have contact details in context right now. Share your name and phone, and {client_name} can call you back."
+    return f"{client_name} can help you. Please tell me a bit more about what you need."
 
 
 def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, context_data: dict[str, Any]) -> str | None:
@@ -406,6 +435,7 @@ You MUST extract ALL PRICING details.
 - Extract percentages, brokerage, rent, fees
 - DO NOT skip numbers
 - Present clearly in bullet points
+- DO NOT include contact information unless user explicitly asks for contact
 """
 
     elif intent == "contact":
@@ -414,6 +444,14 @@ You MUST extract CONTACT details.
 
 - Include phone, email, working hours
 - Present clearly
+- DO NOT include pricing details unless user explicitly asks pricing
+"""
+    elif intent == "services":
+        intent_focus = """
+You MUST explain services only.
+
+- Focus only on service offerings and relevant use-cases
+- DO NOT mix pricing or contact details unless user explicitly asks
 """
 
     elif intent == "documents":
@@ -481,6 +519,7 @@ You MUST extract ALL required documents clearly.
 1. CONTEXT is the primary source.
 2. NEVER hallucinate.
 3. Extract exact values (numbers, %, pricing, contacts).
+4. For intent-specific answers, do not mix unrelated context.
 
 🔥 BEHAVIOR:
 - Answer the user clearly first
@@ -1529,7 +1568,8 @@ async def process_chat_message(
             lead_just_captured = False
 
             # ---------------- CAPTURE FIX ----------------
-            if session.lead_fsm_state == LeadFSMState.captured:
+            allow_post_capture_flow = intent in {"general", "services"}
+            if session.lead_fsm_state == LeadFSMState.captured and not allow_post_capture_flow:
                 name = context_data.get("lead_data", {}).get("name") or "there"
                 if not context_data.get("capture_acknowledged"):
                     context_data["capture_acknowledged"] = True
@@ -1541,12 +1581,21 @@ async def process_chat_message(
                 session.context_data = context_data
                 await db.flush()
                 llm_skipped = True
+            elif session.lead_fsm_state == LeadFSMState.captured and allow_post_capture_flow:
+                logger.info(
+                    "fsm_override_triggered",
+                    extra={
+                        "client_id": client_id,
+                        "session_id": session_id,
+                        "intent": intent,
+                        "fsm_state": session.lead_fsm_state.value,
+                    },
+                )
 
             # ---------------- RETRIEVAL CONTROL ----------------
             skip_retrieval = session.lead_fsm_state in (
                 LeadFSMState.collecting,
                 LeadFSMState.confirming,
-                LeadFSMState.captured,
             )
 
             # ---------------- FSM RESPONSE ----------------
@@ -1566,26 +1615,57 @@ async def process_chat_message(
 
             if not skip_retrieval:
                 try:
-                    retrieval = await retrieve_with_trace(
-                        db,
-                        RetrievalRequest(
-                            query=clean_message,
-                            client_id=client_id,
-                            session_id=session_id,
-                            message_id=session_id,  # 🔥 FIXED
-                            intent=intent,
-                            fsm_state=session.lead_fsm_state.value,
+                    retrieval = await asyncio.wait_for(
+                        retrieve_with_trace(
+                            db,
+                            RetrievalRequest(
+                                query=clean_message,
+                                client_id=client_id,
+                                session_id=session_id,
+                                message_id=session_id,  # 🔥 FIXED
+                                intent=intent,
+                                fsm_state=session.lead_fsm_state.value,
+                            ),
                         ),
+                        timeout=5,
                     )
 
                     if retrieval and retrieval.chunks:
-                        for c in retrieval.chunks:
+                        filtered_chunks = _filter_chunks_by_intent(intent, retrieval.chunks)
+                        if len(filtered_chunks) != len(retrieval.chunks):
+                            logger.info(
+                                "strict_filtering_applied",
+                                extra={
+                                    "client_id": client_id,
+                                    "session_id": session_id,
+                                    "intent": intent,
+                                    "original_count": len(retrieval.chunks),
+                                    "filtered_count": len(filtered_chunks),
+                                },
+                            )
+                        for c in filtered_chunks:
                             retrieved_chunks.append(c.content)
                             if c.id:
                                 retrieved_chunk_ids.append(int(c.id))
 
+                except asyncio.TimeoutError:
+                    logger.exception(
+                        "retrieval_timeout",
+                        extra={
+                            "client_id": client_id,
+                            "session_id": session_id,
+                            "intent": intent,
+                        },
+                    )
                 except Exception:
-                    logger.exception("retrieval_failed")
+                    logger.exception(
+                        "retrieval_failed",
+                        extra={
+                            "client_id": client_id,
+                            "session_id": session_id,
+                            "intent": intent,
+                        },
+                    )
 
             # ---------------- FINAL DECISION ----------------
             if not assistant_text:
@@ -1599,30 +1679,44 @@ async def process_chat_message(
                     llm_skipped = True
 
                 else:
-                    try:
-                        history_rows = (
-                            await db.execute(
-                                select(ChatMessage)
-                                .where(ChatMessage.session_id == session_id)
-                                .order_by(ChatMessage.id.desc())
-                                .limit(6)
+                    if intent in {"pricing", "services", "contact"} and not retrieved_chunks:
+                        assistant_text = _empty_result_response(intent, client_name)
+                        llm_skipped = True
+                        logger.info(
+                            "empty_result_handling_triggered",
+                            extra={
+                                "client_id": client_id,
+                                "session_id": session_id,
+                                "intent": intent,
+                            },
+                        )
+                        session.context_data = context_data
+                        await db.flush()
+                    else:
+                        try:
+                            history_rows = (
+                                await db.execute(
+                                    select(ChatMessage)
+                                    .where(ChatMessage.session_id == session_id)
+                                    .order_by(ChatMessage.id.desc())
+                                    .limit(6)
+                                )
+                            ).scalars().all()
+                            history_rows = list(reversed(history_rows))
+                            prompt = _build_prompt(
+                                client,
+                                clean_message,
+                                history_rows,
+                                _sanitize_retrieved_chunks(retrieved_chunks),
+                                intent,
+                                session.lead_fsm_state.value.lower() if session.lead_fsm_state else None,
                             )
-                        ).scalars().all()
-                        history_rows = list(reversed(history_rows))
-                        prompt = _build_prompt(
-                            client,
-                            clean_message,
-                            history_rows,
-                            _sanitize_retrieved_chunks(retrieved_chunks),
-                            intent,
-                            session.lead_fsm_state.value.lower() if session.lead_fsm_state else None,
-                        )
-                        assistant_text = await complete(
-                            prompt,
-                            fallback_message=f"{client_name} can help you. Please tell me more.",  # 🔥 FIXED
-                        )
-                    except Exception:
-                        assistant_text = f"{client_name} can help you. Please tell me more."
+                            assistant_text = await complete(
+                                prompt,
+                                fallback_message=f"{client_name} can help you. Please tell me more.",  # 🔥 FIXED
+                            )
+                        except Exception:
+                            assistant_text = f"{client_name} can help you. Please tell me more."
 
             # ---------------- SAFETY ----------------
             if not assistant_text:

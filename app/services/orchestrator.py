@@ -367,7 +367,53 @@ def _normalize_intent(raw_intent: str) -> str:
     # 🔄 Fallback to predefined mapping
     return _INTENT_MAP.get(raw_intent.upper(), "general")
 
-def _build_prompt(client, message, history, retrieved_chunks, intent, fsm_state=None):
+def _looks_like_requirement_or_buying_signal(message: str) -> bool:
+    """
+    Generic, multi-tenant heuristic layer to recover misclassified
+    requirement-style user messages.
+    """
+    text = str(message or "").strip().lower()
+    if not text:
+        return False
+
+    compact = re.sub(r"\s+", " ", text)
+    words = compact.split()
+
+    requirement_terms = {
+        "need", "needs", "looking", "searching", "find", "want", "require",
+        "required", "budget", "within", "under", "between", "range", "for",
+        "plan", "option", "options", "quote", "pricing", "price", "cost",
+        "book", "buy", "purchase", "interested", "availability",
+    }
+    if any(token in requirement_terms for token in words):
+        return True
+
+    numeric_signal = bool(re.search(r"\b\d+(?:[.,]\d+)?\b", compact))
+    structured_signal = bool(re.search(r"\b\d+\s*[a-zA-Z]{1,8}\b", compact))
+    constraint_signal = bool(re.search(r"(<=?|>=?|between|under|within)\s*\d", compact))
+    list_like_signal = any(sep in compact for sep in ["/", "-", " in "])
+
+    return numeric_signal and (structured_signal or constraint_signal or list_like_signal)
+
+
+def _apply_intent_correction(intent: str, message: str) -> str:
+    normalized = str(intent or "").strip().lower()
+    if normalized != "general":
+        return normalized
+    if _looks_like_requirement_or_buying_signal(message):
+        return "product_inquiry"
+    return normalized
+
+
+def _build_prompt(
+    client,
+    message,
+    history,
+    retrieved_chunks,
+    intent,
+    fsm_state=None,
+    requirement_context: str | None = None,
+):
     """
     ELITE+++ FINAL PRODUCTION PROMPT ENGINE (FIXED)
 
@@ -474,6 +520,7 @@ You MUST extract ALL required documents clearly.
             history_lines.append(f"{role}: {content[:300]}")
 
     history_text = "\n".join(history_lines) if history_lines else "No prior conversation."
+    requirement_context = str(requirement_context or "").strip()
 
     # ─────────────────────────────
     # 🔴 Context chunks (IMPROVED PRIORITY)
@@ -549,6 +596,11 @@ You MUST extract ALL required documents clearly.
         "🕘 HISTORY\n"
         "========================\n"
         f"{history_text}\n\n"
+
+        "========================\n"
+        "🧩 REQUIREMENT CONTEXT\n"
+        "========================\n"
+        f"{requirement_context or 'No captured requirement context.'}\n\n"
 
         "========================\n"
         "📌 RULES\n"
@@ -1588,6 +1640,7 @@ async def process_chat_message(
             # ---------------- INTENT ----------------
             raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
             intent = _normalize_intent(raw_intent)
+            intent = _apply_intent_correction(intent, clean_message)
 
             lead_keywords = getattr(client, "lead_keywords", None)
             if lead_keywords:
@@ -1621,16 +1674,14 @@ async def process_chat_message(
             retrieval_trace_id: int | None = None
 
             # ---------------- CAPTURE FIX ----------------
-            allow_post_capture_flow = (
-                    intent in {"general", "services", "product_inquiry", "pricing", "contact"}
-                    and not lead_just_captured
-            )
-            if session.lead_fsm_state == LeadFSMState.captured and not allow_post_capture_flow:
+            allow_post_capture_flow = True
+            if (
+                session.lead_fsm_state == LeadFSMState.captured
+                and lead_just_captured
+                and intent in {"lead_capture", "contact"}
+            ):
                 name = context_data.get("lead_data", {}).get("name") or "there"
-                if lead_just_captured:
-                    assistant_text = f"Thanks {name}! Our team will contact you shortly."
-                else:
-                    assistant_text = f"Your details are already captured, {name}. Our team will contact you shortly."
+                assistant_text = f"Thanks {name}! Our team will contact you shortly."
 
                 session.context_data = context_data
                 await db.flush()
@@ -1768,6 +1819,7 @@ async def process_chat_message(
                                 _sanitize_retrieved_chunks(retrieved_chunks),
                                 intent,
                                 session.lead_fsm_state.value.lower() if session.lead_fsm_state else None,
+                                str((context_data.get("lead_data") or {}).get("requirement") or ""),
                             )
                             assistant_text = await complete(
                                 prompt,

@@ -98,7 +98,7 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
     "general": [
     ContentTypeEnum.about,
     ContentTypeEnum.product_detail,
-    ContentTypeEnum.faq,
+    ContentTypeEnum.use_cases,
     ContentTypeEnum.general,
     ContentTypeEnum.documents,
 ],
@@ -126,6 +126,11 @@ INTENT_KEYWORD_BOOSTS: dict[str, dict[ContentTypeEnum, float]] = {
         ContentTypeEnum.use_cases: 1.12,
     },
     "documents": {ContentTypeEnum.documents: 1.1},
+    "general": {
+        ContentTypeEnum.product_detail: 1.12,
+        ContentTypeEnum.use_cases: 1.1,
+        ContentTypeEnum.faq: 0.88,
+    },
 }
 
 # Candidate pool multiplier — fetch top_k * _CANDIDATE_MULTIPLIER from DB
@@ -896,6 +901,24 @@ def _is_contact_query(q: str) -> bool:
     return matches >= 1
 
 
+def _apply_content_type_score_bias(
+    *,
+    intent: str,
+    content_type: ContentTypeEnum | None,
+    score: float,
+) -> float:
+    normalized_intent = str(intent or "").strip().lower()
+    boosted = float(score)
+
+    if normalized_intent == "general":
+        if content_type in {ContentTypeEnum.product_detail, ContentTypeEnum.use_cases}:
+            boosted *= 1.12
+        elif content_type == ContentTypeEnum.faq:
+            boosted *= 0.8
+
+    return boosted
+
+
 async def retrieve_with_trace(
     db: AsyncSession,
     request: RetrievalRequest,
@@ -1190,11 +1213,25 @@ async def retrieve_with_trace(
         if not row:
             continue
 
+        adjusted_score = _apply_content_type_score_bias(
+            intent=normalized_intent,
+            content_type=row.content_type,
+            score=score,
+        )
         chunks.append(DocumentChunkResponse.model_validate(row))
-        scores.append(score)
+        scores.append(adjusted_score)
 
         if len(chunks) >= request.top_k:
             break
+
+    if chunks and scores:
+        paired = sorted(
+            zip(chunks, scores),
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        chunks = [c for c, _ in paired]
+        scores = [s for _, s in paired]
 
     if normalized_intent == "pricing":
         chunks_scores = [(c, s) for c, s in zip(chunks, scores) if c.content_type == ContentTypeEnum.pricing]

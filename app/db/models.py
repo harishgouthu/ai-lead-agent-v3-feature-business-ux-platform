@@ -1218,8 +1218,3 @@ class RateLimitLog(Base):
     __table_args__ = (
         Index("ix_rate_limit_lookup", "client_id", "ip_address", "window_start"),
     )
-
-    @staticmethod
-    def normalize_ip(ip_address: str | None) -> str:
-        value = str(ip_address or "").strip()
-        return value or "unknown"

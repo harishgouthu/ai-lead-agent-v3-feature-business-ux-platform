@@ -1618,7 +1618,9 @@ async def process_chat_message(
             retrieval_trace_id: int | None = None
 
             # ---------------- CAPTURE FIX ----------------
-            allow_post_capture_flow = intent in {"general", "services"}
+            allow_post_capture_flow = (
+                    intent in {"general", "services"} and not lead_just_captured
+            )
             if session.lead_fsm_state == LeadFSMState.captured and not allow_post_capture_flow:
                 name = context_data.get("lead_data", {}).get("name") or "there"
                 if lead_just_captured:

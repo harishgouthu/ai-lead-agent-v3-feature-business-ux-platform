@@ -1567,6 +1567,9 @@ async def process_chat_message(
                 await db.flush()
 
             session_id = str(session.id)
+            # ensure initial_query always exists
+            if isinstance(session.context_data, dict):
+                session.context_data.setdefault("initial_query", clean_message)
             prev_fsm_state = session.lead_fsm_state
 
             user_message = ChatMessage(

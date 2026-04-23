@@ -68,6 +68,10 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
         ContentTypeEnum.product_detail,
         ContentTypeEnum.use_cases
     ],
+    "services": [
+        ContentTypeEnum.product_detail,
+        ContentTypeEnum.use_cases,
+    ],
 
     # 🛠 Support / issues
     "support": [
@@ -96,6 +100,16 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
     # 🔥 GENERAL (MOST IMPORTANT)
     "general": [],
 }
+
+INTENT_PRIORITY_MAP: dict[str, list[ContentTypeEnum]] = {
+    "pricing": [ContentTypeEnum.pricing],
+    "contact": [ContentTypeEnum.contact],
+    "services": [ContentTypeEnum.product_detail, ContentTypeEnum.use_cases],
+    "product_inquiry": [ContentTypeEnum.product_detail, ContentTypeEnum.use_cases],
+    "documents": [ContentTypeEnum.documents],
+}
+
+CRITICAL_INTENTS_NO_FALLBACK: set[str] = {"pricing", "contact", "services"}
 
 # Candidate pool multiplier — fetch top_k * _CANDIDATE_MULTIPLIER from DB
 # to give FAISS enough candidates to rank before applying top_k cutoff.
@@ -126,6 +140,7 @@ async def _get_candidates(
     db: AsyncSession,
     *,
     client_id: str,
+    intent: str,
     top_k: int,
     content_types: list[ContentTypeEnum] | None,
 ) -> list[tuple[str, int]]:
@@ -143,12 +158,10 @@ async def _get_candidates(
     MAX_CANDIDATES = 300
     MIN_CANDIDATES = max(top_k, 5)
 
-    # 🔥 PRIORITY TYPES (CRITICAL FIX)
-    PRIORITY_TYPES = {
-        ContentTypeEnum.pricing,
-        ContentTypeEnum.contact,
-        ContentTypeEnum.documents,
-    }
+    normalized_intent = str(intent or "").strip().lower()
+    priority_types = set(INTENT_PRIORITY_MAP.get(normalized_intent, []))
+    allowed_content_types = set(content_types or [])
+    allow_broad_fallback = bool(content_types) and normalized_intent not in CRITICAL_INTENTS_NO_FALLBACK
 
     # ─────────────────────────────
     # 🔥 LIMIT CONTROL
@@ -214,7 +227,7 @@ async def _get_candidates(
         rows = (await db.execute(stmt)).all()
 
         # 🔥 FALLBACK
-        if (not rows or len(rows) < MIN_CANDIDATES) and content_types:
+        if (not rows or len(rows) < MIN_CANDIDATES) and allow_broad_fallback:
             stmt = build_query(None)
             rows = (await db.execute(stmt)).all()
 
@@ -246,7 +259,10 @@ async def _get_candidates(
         seen.add(eid)
 
         # 🔥 PRIORITY BUCKET
-        if content_type in PRIORITY_TYPES:
+        if allowed_content_types and content_type not in allowed_content_types:
+            continue
+
+        if content_type in priority_types:
             priority_bucket.append((eid, cid))
             continue
 
@@ -452,6 +468,7 @@ async def keyword_search(
     db: AsyncSession,
     client_id: str,
     query: str,
+    content_types: list[ContentTypeEnum] | None = None,
     limit: int = 20,
 ) -> list[tuple[str, float]]:
     """
@@ -520,6 +537,8 @@ async def keyword_search(
             )
             .limit(min(limit * 2, 30))
         )
+        if content_types:
+            stmt = stmt.where(DocumentChunk.content_type.in_(content_types))
 
         rows = (await db.execute(stmt)).scalars().all()
 
@@ -907,10 +926,11 @@ async def retrieve_with_trace(
     # ─────────────────────────────────────
     # 🔥 INTENT FILTER (FINAL FIXED)
     # ─────────────────────────────────────
-    intent_filters = INTENT_FILTER_MAP.get(request.intent, [])
+    normalized_intent = str(request.intent or "").strip().lower()
+    intent_filters = INTENT_FILTER_MAP.get(normalized_intent, [])
     is_about_query = _is_about_query(query)
 
-    if is_about_query and request.intent == "general":
+    if is_about_query and normalized_intent == "general":
         intent_filters = [
             ContentTypeEnum.about,
             ContentTypeEnum.product_detail,
@@ -928,7 +948,7 @@ async def retrieve_with_trace(
         elif any(w in query for w in ["documents", "kyc", "pan", "aadhaar"]):
             intent_filters = [ContentTypeEnum.documents]
 
-    if request.intent == "general" and not intent_filters:
+    if normalized_intent == "general" and not intent_filters:
         intent_filters = [
             ContentTypeEnum.about,
             ContentTypeEnum.product_detail,
@@ -945,15 +965,17 @@ async def retrieve_with_trace(
     candidates = await _get_candidates(
         db,
         client_id=request.client_id,
+        intent=normalized_intent,
         top_k=request.top_k,
         content_types=intent_filters or None,
     )
 
-    if not candidates:
+    if not candidates and normalized_intent not in CRITICAL_INTENTS_NO_FALLBACK:
         logger.warning("No candidates → fallback to ALL")
         candidates = await _get_candidates(
             db,
             client_id=request.client_id,
+            intent=normalized_intent,
             top_k=request.top_k,
             content_types=None,
         )
@@ -967,6 +989,10 @@ async def retrieve_with_trace(
             deduped.append((eid, cid))
 
     candidate_ids = [str(eid) for eid, _ in deduped][:100]
+
+    if not candidate_ids and normalized_intent in CRITICAL_INTENTS_NO_FALLBACK:
+        logger.info("No candidates for critical intent; returning empty retrieval")
+        return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
 
     if not candidate_ids:
         logger.error("NO candidate IDs → forcing documents fallback")
@@ -983,6 +1009,8 @@ async def retrieve_with_trace(
                     DocumentChunk.content_type == ContentTypeEnum.documents,
                     DocumentChunk.deleted_at.is_(None),
                     Document.deleted_at.is_(None),
+                    DocumentChunk.document_version == Document.version,
+                    DocumentChunk.embedding_status == "indexed",
                 )
                 .limit(request.top_k)
             )
@@ -1006,13 +1034,11 @@ async def retrieve_with_trace(
     vector_results = []
     if query_vec is not None and vector_store:
         try:
-            namespace = f"client_{request.client_id}"
-
             raw = await vector_store.search(
-                client_id=namespace,  # ✅ FIX
+                client_id=request.client_id,
                 query_vector=query_vec,
                 top_k=request.top_k * 2,
-                allowed_ids=None,
+                allowed_ids=candidate_ids,
             )
             vector_results = [(str(eid), score) for eid, score in raw]
         except Exception:
@@ -1022,6 +1048,7 @@ async def retrieve_with_trace(
         db,
         request.client_id,
         query,
+        content_types=intent_filters or None,
         limit=request.top_k * 2,
     )
 
@@ -1060,6 +1087,7 @@ async def retrieve_with_trace(
                 DocumentChunk.deleted_at.is_(None),
                 Document.deleted_at.is_(None),
                 DocumentChunk.document_version == Document.version,
+                DocumentChunk.embedding_status == "indexed",
             )
         )
     ).scalars().all()
@@ -1082,7 +1110,7 @@ async def retrieve_with_trace(
     # ─────────────────────────────────────
     # 🔥 FINAL HARD FALLBACK (NO HALLUCINATION GUARANTEE)
     # ─────────────────────────────────────
-    if not chunks:
+    if not chunks and normalized_intent not in CRITICAL_INTENTS_NO_FALLBACK:
         logger.warning("FINAL DOCUMENT FALLBACK TRIGGERED")
 
         fallback_rows = (
@@ -1097,6 +1125,8 @@ async def retrieve_with_trace(
                     DocumentChunk.content_type == ContentTypeEnum.documents,
                     DocumentChunk.deleted_at.is_(None),
                     Document.deleted_at.is_(None),
+                    DocumentChunk.document_version == Document.version,
+                    DocumentChunk.embedding_status == "indexed",
                 )
                 .order_by(DocumentChunk.id.desc())
                 .limit(request.top_k)

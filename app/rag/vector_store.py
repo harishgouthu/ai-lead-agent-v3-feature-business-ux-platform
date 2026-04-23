@@ -48,8 +48,10 @@ class VectorStoreManager:
         return self._locks[client_id]
 
     def _paths(self, client_id: str):
+        namespace = self._namespace(client_id)
+
         # 🔥 Use /tmp for Render (ephemeral but safe during runtime)
-        root = Path("/tmp/vector_store") / client_id
+        root = Path("/tmp/vector_store") / namespace
         root.mkdir(parents=True, exist_ok=True)
 
         return {
@@ -58,6 +60,14 @@ class VectorStoreManager:
             "meta": root / "meta.json",
             "lock": root / "index.lock",
         }
+
+    @staticmethod
+    def _namespace(client_id: str) -> str:
+        raw = str(client_id or "").strip()
+        safe = "".join(ch for ch in raw if ch.isalnum() or ch in {"-", "_"})
+        if not safe:
+            raise ValueError("Invalid client_id namespace")
+        return safe if safe.startswith("client_") else f"client_{safe}"
 
     # ------------------------------------------------------------------
     # Vector Conversion
@@ -351,6 +361,7 @@ class VectorStoreManager:
         logger.debug("FAISS search called", extra={"client_id": client_id})
 
         prepared = self._to_float32(query_vector)
+        faiss.normalize_L2(prepared)
 
         index, _ = await self._get_index(client_id)
 
@@ -396,7 +407,8 @@ class VectorStoreManager:
             if embedding_id in seen:
                 continue
 
-            results.append((embedding_id, float(score)))
+            normalized_score = float(np.clip((float(score) + 1.0) / 2.0, 0.0, 1.0))
+            results.append((embedding_id, normalized_score))
             seen.add(embedding_id)
 
             # 🔥 early stop for performance

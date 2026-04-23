@@ -405,6 +405,16 @@ def _apply_intent_correction(intent: str, message: str) -> str:
     return normalized
 
 
+def _build_retrieval_query(message: str, requirement: str | None) -> str:
+    clean_message = str(message or "").strip()
+    requirement_text = str(requirement or "").strip()
+    if not requirement_text:
+        return clean_message
+    if requirement_text.lower() in clean_message.lower():
+        return clean_message
+    return f"{requirement_text} {clean_message}".strip()
+
+
 def _build_prompt(
     client,
     message,
@@ -521,6 +531,8 @@ You MUST extract ALL required documents clearly.
 
     history_text = "\n".join(history_lines) if history_lines else "No prior conversation."
     requirement_context = str(requirement_context or "").strip()
+    if len(requirement_context) > 200:
+        requirement_context = requirement_context[:200].rstrip() + "…"
 
     # ─────────────────────────────
     # 🔴 Context chunks (IMPROVED PRIORITY)
@@ -910,8 +922,13 @@ async def _handle_lead_fsm(
                     lead_data["name"] = words[0].title()
 
         # requirement
-        # smarter requirement capture
-        if intent in {"product_inquiry", "lead_capture", "pricing"} and len(raw_value.strip()) > 5:
+        if (
+            len(raw_value.strip()) > 5
+            and (
+                intent in {"product_inquiry", "lead_capture", "pricing"}
+                or _looks_like_requirement_or_buying_signal(raw_value)
+            )
+        ):
             lead_data["requirement"] = raw_value
 
         context_data["lead_data"] = lead_data
@@ -1639,14 +1656,17 @@ async def process_chat_message(
 
             # ---------------- INTENT ----------------
             raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
-            intent = _normalize_intent(raw_intent)
-            intent = _apply_intent_correction(intent, clean_message)
+            normalized_intent = _normalize_intent(raw_intent)
+            corrected_intent = _apply_intent_correction(normalized_intent, clean_message)
+            final_intent = corrected_intent
 
             lead_keywords = getattr(client, "lead_keywords", None)
             if lead_keywords:
                 lead_keywords = [k.lower() for k in lead_keywords]
                 if any(k in clean_message_lower for k in lead_keywords):
-                    intent = "product_inquiry"
+                    final_intent = "product_inquiry"
+
+            final_intent = _apply_intent_correction(final_intent, clean_message)
 
             is_noise_guard = len(clean_message.split()) <= 1
 
@@ -1655,7 +1675,7 @@ async def process_chat_message(
                 db=db,
                 session=session,
                 message=clean_message,
-                intent=intent,
+                intent=final_intent,
                 client=client,
                 is_low_intent=False,
                 skip_llm_trigger=is_noise_guard,
@@ -1678,7 +1698,7 @@ async def process_chat_message(
             if (
                 session.lead_fsm_state == LeadFSMState.captured
                 and lead_just_captured
-                and intent in {"lead_capture", "contact"}
+                and final_intent in {"lead_capture", "contact"}
             ):
                 name = context_data.get("lead_data", {}).get("name") or "there"
                 assistant_text = f"Thanks {name}! Our team will contact you shortly."
@@ -1692,7 +1712,7 @@ async def process_chat_message(
                     extra={
                         "client_id": client_id,
                         "session_id": session_id,
-                        "intent": intent,
+                        "intent": final_intent,
                         "fsm_state": session.lead_fsm_state.value,
                     },
                 )
@@ -1720,6 +1740,9 @@ async def process_chat_message(
             # ---------------- RETRIEVAL ----------------
             retrieved_chunks = []
             retrieved_chunk_ids = []
+            lead_data = context_data.get("lead_data") or {}
+            requirement_context = str(lead_data.get("requirement") or "").strip()
+            retrieval_query = _build_retrieval_query(clean_message, requirement_context)
 
             if not skip_retrieval:
                 try:
@@ -1727,11 +1750,11 @@ async def process_chat_message(
                         retrieve_with_trace(
                             db,
                             RetrievalRequest(
-                                query=clean_message,
+                                query=retrieval_query,
                                 client_id=client_id,
                                 session_id=session_id,
                                 message_id=int(user_message.id),
-                                intent=intent,
+                                intent=final_intent,
                                 fsm_state=session.lead_fsm_state.value,
                             ),
                         ),
@@ -1740,14 +1763,14 @@ async def process_chat_message(
                     retrieval_trace_id = retrieval.trace_id if retrieval else None
 
                     if retrieval and retrieval.chunks:
-                        filtered_chunks = _filter_chunks_by_intent(intent, retrieval.chunks)
+                        filtered_chunks = _filter_chunks_by_intent(final_intent, retrieval.chunks)
                         if len(filtered_chunks) != len(retrieval.chunks):
                             logger.info(
                                 "strict_filtering_applied",
                                 extra={
                                     "client_id": client_id,
                                     "session_id": session_id,
-                                    "intent": intent,
+                                    "intent": final_intent,
                                     "original_count": len(retrieval.chunks),
                                     "filtered_count": len(filtered_chunks),
                                 },
@@ -1763,7 +1786,7 @@ async def process_chat_message(
                         extra={
                             "client_id": client_id,
                             "session_id": session_id,
-                            "intent": intent,
+                            "intent": final_intent,
                         },
                     )
                 except Exception:
@@ -1772,14 +1795,14 @@ async def process_chat_message(
                         extra={
                             "client_id": client_id,
                             "session_id": session_id,
-                            "intent": intent,
+                            "intent": final_intent,
                         },
                     )
 
             # ---------------- FINAL DECISION ----------------
             if not assistant_text:
 
-                if _should_use_retrieval_first_answer(intent, session.lead_fsm_state, retrieved_chunks):
+                if _should_use_retrieval_first_answer(final_intent, session.lead_fsm_state, retrieved_chunks):
                     assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
                     llm_skipped = True
 
@@ -1788,15 +1811,15 @@ async def process_chat_message(
                     llm_skipped = True
 
                 else:
-                    if intent in {"pricing", "services", "contact"} and not retrieved_chunks:
-                        assistant_text = _empty_result_response(intent, client_name)
+                    if final_intent in {"pricing", "services", "contact"} and not retrieved_chunks:
+                        assistant_text = _empty_result_response(final_intent, client_name)
                         llm_skipped = True
                         logger.info(
                             "empty_result_handling_triggered",
                             extra={
                                 "client_id": client_id,
                                 "session_id": session_id,
-                                "intent": intent,
+                                "intent": final_intent,
                             },
                         )
                         session.context_data = context_data
@@ -1817,9 +1840,9 @@ async def process_chat_message(
                                 clean_message,
                                 history_rows,
                                 _sanitize_retrieved_chunks(retrieved_chunks),
-                                intent,
+                                final_intent,
                                 session.lead_fsm_state.value.lower() if session.lead_fsm_state else None,
-                                str((context_data.get("lead_data") or {}).get("requirement") or ""),
+                                requirement_context,
                             )
                             assistant_text = await complete(
                                 prompt,
@@ -1878,7 +1901,7 @@ async def process_chat_message(
             return ChatResponse(
                 session_id=session_id,
                 message=assistant_text,
-                intent=intent,
+                intent=final_intent,
                 lead_fsm_state=session.lead_fsm_state,
                 retrieved_chunk_ids=retrieved_chunk_ids,
                 retrieval_trace_id=retrieval_trace_id,

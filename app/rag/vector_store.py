@@ -137,8 +137,10 @@ class VectorStoreManager:
             # UTF-8 metadata atomic write
             tmp = paths["meta"].with_suffix(".tmp")
 
+            serializable_meta = {str(k): v for k, v in meta.items()}
+            next_id = int(max(meta.keys(), default=-1) + 1)
             tmp.write_text(
-                json.dumps(meta, ensure_ascii=False),
+                json.dumps({"_next_id": next_id, "map": serializable_meta}, ensure_ascii=False),
                 encoding="utf-8",
             )
 
@@ -245,7 +247,12 @@ class VectorStoreManager:
         if paths["meta"].exists():
             try:
                 raw = paths["meta"].read_text(encoding="utf-8")
-                meta = {int(k): v for k, v in json.loads(raw).items()}
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict) and "map" in parsed:
+                    meta = {int(k): v for k, v in dict(parsed.get("map") or {}).items()}
+                else:
+                    # backward compatibility with older metadata layout
+                    meta = {int(k): v for k, v in dict(parsed or {}).items()}
             except Exception:
                 logger.warning(
                     "metadata_corrupted",
@@ -327,7 +334,7 @@ class VectorStoreManager:
             # ✅ normalize for cosine similarity
             faiss.normalize_L2(prepared)
 
-            start_id = index.ntotal
+            start_id = int(max(meta.keys(), default=-1) + 1)
 
             ids = np.arange(
                 start_id,

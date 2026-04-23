@@ -228,7 +228,8 @@ async def transition_fsm(
     await db.flush()
 
     logger.info(
-        "FSM transition: session_id=%s %s → %s event_type=%s",
+        "FSM transition: client_id=%s session_id=%s %s → %s event_type=%s",
+        request.session.client_id,
         request.session.id,
         current_state.value,
         request.to_state.value,

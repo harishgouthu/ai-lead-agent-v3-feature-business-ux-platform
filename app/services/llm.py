@@ -66,6 +66,7 @@ _MAX_PROMPT_TOKENS = 6000
 _MAX_RESPONSE_TOKENS = 512
 _TEMPERATURE = 0.2
 _BASE_BACKOFF_SECONDS = 1.0
+_LLM_REQUEST_TIMEOUT_SECONDS = 20
 
 
 async def generate_response(prompt: str, fallback_message: str) -> str | None:
@@ -102,15 +103,18 @@ async def generate_response(prompt: str, fallback_message: str) -> str | None:
     for attempt in range(1, _MAX_ATTEMPTS + 1):
         started = time.perf_counter()
         try:
-            completion = await client.chat.completions.create(
-                model=settings.groq_model,
-                temperature=_TEMPERATURE,
-                max_tokens=_MAX_RESPONSE_TOKENS,
-                messages=[
-                    # Prompt already contains system config + history + RAG chunks
-                    # built by orchestrator._build_prompt — no extra system message needed
-                    {"role": "user", "content": prompt},
-                ],
+            completion = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=settings.groq_model,
+                    temperature=_TEMPERATURE,
+                    max_tokens=_MAX_RESPONSE_TOKENS,
+                    messages=[
+                        # Prompt already contains system config + history + RAG chunks
+                        # built by orchestrator._build_prompt — no extra system message needed
+                        {"role": "user", "content": prompt},
+                    ],
+                ),
+                timeout=_LLM_REQUEST_TIMEOUT_SECONDS,
             )
 
             latency_ms = int((time.perf_counter() - started) * 1000)
@@ -155,6 +159,12 @@ async def generate_response(prompt: str, fallback_message: str) -> str | None:
                 "LLM API error (retrying): attempt=%d/%d status=%s error=%s",
                 attempt, _MAX_ATTEMPTS,
                 getattr(exc, "status_code", "unknown"), exc,
+            )
+        except asyncio.TimeoutError as exc:
+            last_error = exc
+            logger.warning(
+                "LLM timeout (retrying): attempt=%d/%d timeout=%ss",
+                attempt, _MAX_ATTEMPTS, _LLM_REQUEST_TIMEOUT_SECONDS,
             )
 
         if attempt < _MAX_ATTEMPTS:

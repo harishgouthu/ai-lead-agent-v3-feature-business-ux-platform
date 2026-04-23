@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import re
 import time
@@ -27,8 +26,6 @@ from app.db.models import (
 from app.db.session import AsyncSessionLocal
 from app.schemas.chat import ChatResponse
 from app.services.chat_helpers import (
-    acquire_distributed_lock,
-    release_distributed_lock,
     sanitize_text,
 )
 from app.services.fsm import FSMTransitionRequest, transition_fsm
@@ -56,7 +53,8 @@ INTENT_PROMPT_HINTS = {
 INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
     "pricing": {"pricing"},
     "contact": {"contact"},
-    "services": {"product_detail", "use_cases"},
+    "services": {"product_detail"},
+    "general": {"about", "general"},
 }
 
 
@@ -813,7 +811,18 @@ async def _handle_lead_fsm(
         QUESTION_INTENTS = {"general", "faq", "about", "pricing", "services", "contact"}
 
         if intent in QUESTION_INTENTS and not lead_data and not should_start_flow:
-            return LeadFSMState.idle, {
+            if fsm_state != LeadFSMState.idle:
+                fsm_state, _ = await transition_fsm(
+                    db,
+                    FSMTransitionRequest(
+                        session=session,
+                        from_state=LeadFSMState.collecting,
+                        to_state=LeadFSMState.idle,
+                        event_type="lead_flow_reset_non_lead_intent",
+                        payload={"intent": intent},
+                    ),
+                )
+            return fsm_state, {
                 "lead_data": {},
                 "next_field": None,
             }
@@ -905,7 +914,17 @@ async def _handle_lead_fsm(
                     context_data["retry_count"] = 0
                     context_data["next_field"] = required_fields[0]
                     context_data["lead_data"] = {}
-                    return LeadFSMState.idle, context_data
+                    fsm_state, _ = await transition_fsm(
+                        db,
+                        FSMTransitionRequest(
+                            session=session,
+                            from_state=LeadFSMState.collecting,
+                            to_state=LeadFSMState.idle,
+                            event_type="lead_flow_reset_retry_limit",
+                            payload={"field": "phone"},
+                        ),
+                    )
+                    return fsm_state, context_data
                 return fsm_state, context_data
 
         elif next_field == "name":
@@ -919,7 +938,17 @@ async def _handle_lead_fsm(
                     context_data["retry_count"] = 0
                     context_data["next_field"] = required_fields[0]
                     context_data["lead_data"] = {}
-                    return LeadFSMState.idle, context_data
+                    fsm_state, _ = await transition_fsm(
+                        db,
+                        FSMTransitionRequest(
+                            session=session,
+                            from_state=LeadFSMState.collecting,
+                            to_state=LeadFSMState.idle,
+                            event_type="lead_flow_reset_retry_limit",
+                            payload={"field": "name"},
+                        ),
+                    )
+                    return fsm_state, context_data
                 return fsm_state, context_data
 
         context_data.pop("validation_error", None)
@@ -1010,7 +1039,16 @@ async def _handle_lead_fsm(
             context_data["lead_data"] = {}
             context_data["next_field"] = required_fields[0]
             context_data["retry_count"] = 0
-            return LeadFSMState.collecting, context_data
+            fsm_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=session,
+                    from_state=LeadFSMState.confirming,
+                    to_state=LeadFSMState.collecting,
+                    event_type="lead_confirm_retry_reset",
+                ),
+            )
+            return fsm_state, context_data
         return fsm_state, context_data
 
     # ─────────────────────────────
@@ -1484,15 +1522,8 @@ async def process_chat_message(
 ) -> ChatResponse:
 
     client_name = str(getattr(client, "name", "") or "Our team")
-    pipeline_lock_key = f"chat_pipeline:{client_id}:{session_external_id}"
-    lock_acquired = False
 
     try:
-        try:
-            lock_acquired = await acquire_distributed_lock(pipeline_lock_key, ttl=120)
-        except Exception:
-            logger.exception("pipeline_lock_failed")
-
         async with asyncio.timeout(60):
 
             clean_message, clean_message_lower = _normalize_user_message(message or "")
@@ -1532,6 +1563,20 @@ async def process_chat_message(
                 await db.flush()
 
             session_id = str(session.id)
+            prev_fsm_state = session.lead_fsm_state
+
+            user_message = ChatMessage(
+                session_id=session_id,
+                role=MessageRole.user,
+                content=clean_message,
+                tokens_used=token_count(clean_message),
+            )
+            db.add(user_message)
+            await db.flush()
+            logger.info(
+                "chat_user_message_persisted",
+                extra={"client_id": client_id, "session_id": session_id, "message_id": int(user_message.id)},
+            )
 
             # ---------------- INTENT ----------------
             raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
@@ -1565,15 +1610,14 @@ async def process_chat_message(
             # ---------------- RESPONSE INIT ----------------
             assistant_text = ""
             llm_skipped = False
-            lead_just_captured = False
+            lead_just_captured = prev_fsm_state != LeadFSMState.captured and session.lead_fsm_state == LeadFSMState.captured
+            retrieval_trace_id: int | None = None
 
             # ---------------- CAPTURE FIX ----------------
             allow_post_capture_flow = intent in {"general", "services"}
             if session.lead_fsm_state == LeadFSMState.captured and not allow_post_capture_flow:
                 name = context_data.get("lead_data", {}).get("name") or "there"
-                if not context_data.get("capture_acknowledged"):
-                    context_data["capture_acknowledged"] = True
-                    lead_just_captured = True
+                if lead_just_captured:
                     assistant_text = f"Thanks {name}! Our team will contact you shortly."
                 else:
                     assistant_text = f"Your details are already captured, {name}. Our team will contact you shortly."
@@ -1622,13 +1666,14 @@ async def process_chat_message(
                                 query=clean_message,
                                 client_id=client_id,
                                 session_id=session_id,
-                                message_id=session_id,  # 🔥 FIXED
+                                message_id=int(user_message.id),
                                 intent=intent,
                                 fsm_state=session.lead_fsm_state.value,
                             ),
                         ),
                         timeout=5,
                     )
+                    retrieval_trace_id = retrieval.trace_id if retrieval else None
 
                     if retrieval and retrieval.chunks:
                         filtered_chunks = _filter_chunks_by_intent(intent, retrieval.chunks)
@@ -1737,9 +1782,10 @@ async def process_chat_message(
             phone = _normalize_phone(lead_data.get("phone", ""))
             name = str(lead_data.get("name", "")).strip()
 
-            if (lead_just_captured or session.lead_fsm_state == LeadFSMState.captured) and phone and name:
-                db.add(
-                    Lead(
+            if lead_just_captured and phone and name:
+                await db.execute(
+                    insert(Lead)
+                    .values(
                         client_id=client_id,
                         session_id=session_id,
                         name=name,
@@ -1747,6 +1793,15 @@ async def process_chat_message(
                         requirement=clean_message,
                         source=channel,
                     )
+                    .on_conflict_do_nothing(index_elements=["client_id", "session_id"])
+                )
+                logger.info(
+                    "lead_upsert_attempted",
+                    extra={
+                        "client_id": client_id,
+                        "session_id": session_id,
+                        "lead_just_captured": lead_just_captured,
+                    },
                 )
 
             await db.commit()
@@ -1757,7 +1812,7 @@ async def process_chat_message(
                 intent=intent,
                 lead_fsm_state=session.lead_fsm_state,
                 retrieved_chunk_ids=retrieved_chunk_ids,
-                retrieval_trace_id=None,
+                retrieval_trace_id=retrieval_trace_id,
                 suggestions=[],
             )
 
@@ -1774,10 +1829,3 @@ async def process_chat_message(
             retrieval_trace_id=None,
             suggestions=[],
         )
-
-    finally:
-        if lock_acquired:
-            try:
-                await release_distributed_lock(pipeline_lock_key)
-            except Exception:
-                logger.exception("lock_release_failed")

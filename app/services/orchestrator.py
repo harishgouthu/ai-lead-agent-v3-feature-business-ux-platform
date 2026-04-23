@@ -858,7 +858,8 @@ async def _handle_lead_fsm(
                     lead_data["name"] = words[0].title()
 
         # requirement
-        if "requirement" not in lead_data and len(raw_value.strip()) > 5:
+        # smarter requirement capture
+        if intent in {"product_inquiry", "lead_capture"} and len(raw_value.strip()) > 5:
             lead_data["requirement"] = raw_value
 
         context_data["lead_data"] = lead_data
@@ -1560,7 +1561,7 @@ async def process_chat_message(
                     external_id=session_external_id,
                     channel=channel,
                     lead_fsm_state=LeadFSMState.idle,
-                    context_data={},
+                    context_data={"initial_query": clean_message},  # ✅ ADD THIS
                 )
                 db.add(session)
                 await db.flush()
@@ -1796,7 +1797,11 @@ async def process_chat_message(
                         session_id=session_id,
                         name=name,
                         phone=phone,
-                        requirement=clean_message,
+                        requirement=(
+                                lead_data.get("requirement")
+                                or context_data.get("initial_query")
+                                or clean_message
+                        ),
                         source=channel,
                     )
                     .on_conflict_do_nothing(index_elements=["client_id", "session_id"])

@@ -20,6 +20,7 @@ cross-tenant isolation audits.
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field
 from functools import partial
 from time import perf_counter
@@ -848,8 +849,6 @@ def _is_about_query(q: str) -> bool:
         "about your company",
     ])
 
-import re
-
 def _is_contact_query(q: str) -> bool:
     if not q:
         return False
@@ -919,6 +918,30 @@ def _apply_content_type_score_bias(
     return boosted
 
 
+def _has_numeric_query_signal(query: str) -> bool:
+    text = str(query or "").strip().lower()
+    if not text:
+        return False
+    return bool(
+        re.search(r"\d", text)
+        and (
+            re.search(r"\b\d+\s*[a-zA-Z]{1,8}\b", text)
+            or re.search(r"(<=?|>=?|under|within|between)\s*\d", text)
+            or any(sep in text for sep in ["/", "-", " in "])
+        )
+    )
+
+
+def _content_type_soft_priority(content_type: ContentTypeEnum | None) -> int:
+    if content_type in {ContentTypeEnum.product_detail, ContentTypeEnum.use_cases}:
+        return 3
+    if content_type in {ContentTypeEnum.pricing, ContentTypeEnum.contact}:
+        return 2
+    if content_type in {ContentTypeEnum.faq, ContentTypeEnum.general}:
+        return 0
+    return 1
+
+
 async def retrieve_with_trace(
     db: AsyncSession,
     request: RetrievalRequest,
@@ -956,7 +979,7 @@ async def retrieve_with_trace(
     # ─────────────────────────────────────
     # 🔴 SHORT QUERY FALLBACK
     # ─────────────────────────────────────
-    if not query or len(query) < 3:
+    if not query or (len(query) < 3 and not _has_numeric_query_signal(query)):
         fallback_rows = (
             await db.execute(
                 select(DocumentChunk)
@@ -1227,7 +1250,10 @@ async def retrieve_with_trace(
     if chunks and scores:
         paired = sorted(
             zip(chunks, scores),
-            key=lambda x: x[1],
+            key=lambda x: (
+                x[1],
+                _content_type_soft_priority(getattr(x[0], "content_type", None)),
+            ),
             reverse=True,
         )
         chunks = [c for c, _ in paired]

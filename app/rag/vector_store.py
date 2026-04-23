@@ -224,22 +224,32 @@ class VectorStoreManager:
             try:
                 download_file(remote_index, str(paths["index"]))
                 logger.info("faiss_index_downloaded", extra={"client_id": client_id})
-            except Exception:
-                logger.warning(
-                    "faiss_index_not_found_remote",
-                    extra={"client_id": client_id}
+            except Exception as e:
+                logger.error(
+                    "faiss_index_download_failed",
+                    extra={
+                        "client_id": client_id,
+                        "path": remote_index,
+                        "error": str(e)
+                    }
                 )
+                raise
 
         # Download metadata if missing
         if not paths["meta"].exists():
             try:
                 download_file(remote_meta, str(paths["meta"]))
                 logger.info("faiss_meta_downloaded", extra={"client_id": client_id})
-            except Exception:
-                logger.warning(
-                    "faiss_meta_not_found_remote",
-                    extra={"client_id": client_id}
+            except Exception as e:
+                logger.error(
+                    "faiss_meta_download_failed",
+                    extra={
+                        "client_id": client_id,
+                        "path": remote_meta,
+                        "error": str(e)
+                    }
                 )
+                raise
 
         # 🔥 Load index (existing logic)
         loop = asyncio.get_running_loop()

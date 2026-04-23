@@ -110,6 +110,20 @@ INTENT_PRIORITY_MAP: dict[str, list[ContentTypeEnum]] = {
 }
 
 CRITICAL_INTENTS_NO_FALLBACK: set[str] = {"pricing", "contact", "services"}
+SAFE_FALLBACK_INTENT_TYPES: dict[str, list[ContentTypeEnum]] = {
+    "pricing": [ContentTypeEnum.general, ContentTypeEnum.documents],
+    "services": [ContentTypeEnum.general, ContentTypeEnum.documents],
+    "contact": [ContentTypeEnum.contact, ContentTypeEnum.general],
+}
+INTENT_KEYWORD_BOOSTS: dict[str, dict[ContentTypeEnum, float]] = {
+    "pricing": {ContentTypeEnum.pricing: 1.15},
+    "contact": {ContentTypeEnum.contact: 1.15},
+    "services": {
+        ContentTypeEnum.product_detail: 1.12,
+        ContentTypeEnum.use_cases: 1.12,
+    },
+    "documents": {ContentTypeEnum.documents: 1.1},
+}
 
 # Candidate pool multiplier — fetch top_k * _CANDIDATE_MULTIPLIER from DB
 # to give FAISS enough candidates to rank before applying top_k cutoff.
@@ -468,6 +482,7 @@ async def keyword_search(
     db: AsyncSession,
     client_id: str,
     query: str,
+    intent: str,
     content_types: list[ContentTypeEnum] | None = None,
     limit: int = 20,
 ) -> list[tuple[str, float]]:
@@ -502,6 +517,9 @@ async def keyword_search(
     # limit query size
     if len(words) > 8:
         words = words[:8]
+
+    normalized_intent = str(intent or "").strip().lower()
+    intent_boost_map = INTENT_KEYWORD_BOOSTS.get(normalized_intent, {})
 
     try:
         # ─────────────────────────────
@@ -591,16 +609,9 @@ async def keyword_search(
         # ─────────────────────────────
         # 🔥 TYPE BOOST
         # ─────────────────────────────
-        if row.content_type == ContentTypeEnum.contact:
-            score *= 1.4
-        elif row.content_type == ContentTypeEnum.pricing:
-            score *= 1.3
-        elif row.content_type == ContentTypeEnum.documents:
-            score *= 1.35
-        elif row.content_type == ContentTypeEnum.about:
-            score *= 1.15
-        elif row.content_type == ContentTypeEnum.faq:
-            score *= 1.1
+        boost = intent_boost_map.get(row.content_type)
+        if boost:
+            score *= boost
 
         results.append((str(row.embedding_id), float(score)))
 
@@ -928,6 +939,7 @@ async def retrieve_with_trace(
     # ─────────────────────────────────────
     normalized_intent = str(request.intent or "").strip().lower()
     intent_filters = INTENT_FILTER_MAP.get(normalized_intent, [])
+    strict_intent_applied = bool(intent_filters)
     is_about_query = _is_about_query(query)
 
     if is_about_query and normalized_intent == "general":
@@ -957,7 +969,16 @@ async def retrieve_with_trace(
             ContentTypeEnum.documents,
         ]
 
-    logger.info(f"[RETRIEVAL] intent={request.intent} filters={intent_filters}")
+    logger.info(
+        "retrieval_filters_applied",
+        extra={
+            "client_id": request.client_id,
+            "session_id": request.session_id,
+            "intent": normalized_intent,
+            "filters": [ct.value for ct in intent_filters],
+            "strict_filtering": strict_intent_applied,
+        },
+    )
 
     # ─────────────────────────────────────
     # 🔥 CANDIDATE FETCH (ROBUST)
@@ -970,14 +991,23 @@ async def retrieve_with_trace(
         content_types=intent_filters or None,
     )
 
-    if not candidates and normalized_intent not in CRITICAL_INTENTS_NO_FALLBACK:
-        logger.warning("No candidates → fallback to ALL")
+    fallback_content_types = SAFE_FALLBACK_INTENT_TYPES.get(normalized_intent, [])
+    if not candidates and fallback_content_types:
+        logger.warning(
+            "retrieval_controlled_fallback_triggered",
+            extra={
+                "client_id": request.client_id,
+                "session_id": request.session_id,
+                "intent": normalized_intent,
+                "fallback_types": [ct.value for ct in fallback_content_types],
+            },
+        )
         candidates = await _get_candidates(
             db,
             client_id=request.client_id,
             intent=normalized_intent,
             top_k=request.top_k,
-            content_types=None,
+            content_types=fallback_content_types,
         )
 
     # dedupe
@@ -995,7 +1025,14 @@ async def retrieve_with_trace(
         return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
 
     if not candidate_ids:
-        logger.error("NO candidate IDs → forcing documents fallback")
+        logger.error(
+            "retrieval_candidate_ids_empty",
+            extra={
+                "client_id": request.client_id,
+                "session_id": request.session_id,
+                "intent": normalized_intent,
+            },
+        )
 
         fallback_rows = (
             await db.execute(
@@ -1040,30 +1077,40 @@ async def retrieve_with_trace(
                 top_k=request.top_k * 2,
                 allowed_ids=candidate_ids,
             )
-            vector_results = [(str(eid), score) for eid, score in raw]
+            candidate_set = set(candidate_ids)
+            vector_results = [
+                (str(eid), score) for eid, score in raw if str(eid) in candidate_set
+            ]
         except Exception:
-            logger.exception("Vector search failed")
+            logger.exception(
+                "retrieval_vector_search_failed",
+                extra={
+                    "client_id": request.client_id,
+                    "session_id": request.session_id,
+                    "intent": normalized_intent,
+                },
+            )
 
     keyword_rows = await keyword_search(
         db,
         request.client_id,
         query,
+        normalized_intent,
         content_types=intent_filters or None,
         limit=request.top_k * 2,
     )
+    vector_score_map = {eid: float(score) for eid, score in vector_results}
+    keyword_score_map = {eid: float(score) for eid, score in keyword_rows}
+    candidate_set = set(candidate_ids)
 
-    def rrf(rank, k=60):
-        return 1 / (k + rank)
+    combined_ids = sorted(candidate_set.intersection(set(vector_score_map) | set(keyword_score_map)))
+    score_map: dict[str, float] = {}
+    for eid in combined_ids:
+        v_score = float(vector_score_map.get(eid, 0.0))
+        k_score = float(keyword_score_map.get(eid, 0.0))
+        score_map[eid] = (0.65 * v_score) + (0.35 * k_score)
 
-    score_map = {}
-
-    for rank, (eid, _) in enumerate(vector_results, start=1):
-        score_map[eid] = score_map.get(eid, 0) + (0.7 * rrf(rank))
-
-    for rank, (eid, _) in enumerate(keyword_rows, start=1):
-        score_map[eid] = score_map.get(eid, 0) + (0.3 * rrf(rank))
-
-    ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
+    ranked = sorted(score_map.items(), key=lambda x: (-x[1], x[0]))
 
     if not ranked:
         logger.warning("Ranking empty → fallback to candidates")
@@ -1137,7 +1184,15 @@ async def retrieve_with_trace(
             chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
             scores = [1.0] * len(chunks)
 
-    logger.info(f"[RETRIEVAL RESULT] chunks={len(chunks)}")
+    logger.info(
+        "retrieval_result",
+        extra={
+            "client_id": request.client_id,
+            "session_id": request.session_id,
+            "intent": normalized_intent,
+            "chunks": len(chunks),
+        },
+    )
 
     return RetrievalResult(
         chunks=chunks,

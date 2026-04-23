@@ -54,7 +54,6 @@ INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
     "pricing": {"pricing"},
     "contact": {"contact"},
     "services": {"product_detail"},
-    "general": {"about", "general"},
 }
 
 

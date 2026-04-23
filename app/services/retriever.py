@@ -95,7 +95,13 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
     "lead_capture": [],
 
     # 🔥 GENERAL (MOST IMPORTANT)
-    "general": [ContentTypeEnum.about, ContentTypeEnum.general],
+    "general": [
+    ContentTypeEnum.about,
+    ContentTypeEnum.product_detail,
+    ContentTypeEnum.faq,
+    ContentTypeEnum.general,
+    ContentTypeEnum.documents,
+],
 }
 
 INTENT_PRIORITY_MAP: dict[str, list[ContentTypeEnum]] = {

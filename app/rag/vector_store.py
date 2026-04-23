@@ -65,17 +65,16 @@ class VectorStoreManager:
     def _namespace(client_id: str) -> str:
         raw = str(client_id or "").strip()
 
-        # 🔥 FIX: prevent duplicate prefix
-        while raw.startswith("client_client_"):
-            raw = raw.replace("client_client_", "client_", 1)
+        # 🔥 FIX: strip ALL client_ prefixes before adding exactly one
+        while raw.startswith("client_"):
+            raw = raw[len("client_"):]
 
         safe = "".join(ch for ch in raw if ch.isalnum() or ch in {"-", "_"})
 
         if not safe:
             raise ValueError("Invalid client_id namespace")
 
-        # ensure single prefix
-        return safe if safe.startswith("client_") else f"client_{safe}"
+        return f"client_{safe}"
 
     # ------------------------------------------------------------------
     # Vector Conversion
@@ -206,100 +205,63 @@ class VectorStoreManager:
 
         paths = self._paths(client_id)
 
-        # ✅ If already cached → mark as recently used
         if client_id in self._cache:
             self._cache.move_to_end(client_id)
             self._metadata_cache.move_to_end(client_id)
             return self._cache[client_id], paths
 
-        # 🔥 NEW: Ensure FAISS exists locally (download from Supabase if needed)
-
-
         namespace = self._namespace(client_id)
+        legacy_namespace = f"client_{namespace}"  # handles double-prefix legacy uploads
+
         remote_index = f"vector_store/{namespace}/index.faiss"
         remote_meta = f"vector_store/{namespace}/meta.json"
+        legacy_remote_index = f"vector_store/{legacy_namespace}/index.faiss"
+        legacy_remote_meta = f"vector_store/{legacy_namespace}/meta.json"
 
         # Download index if missing
         if not paths["index"].exists():
             try:
                 download_file(remote_index, str(paths["index"]))
                 logger.info("faiss_index_downloaded", extra={"client_id": client_id})
-            except Exception as e:
-                logger.error(
-                    "faiss_index_download_failed",
-                    extra={
-                        "client_id": client_id,
-                        "path": remote_index,
-                        "error": str(e)
-                    }
-                )
-                raise
+            except Exception as e1:
+                # 🔥 FIX: try legacy double-prefix path (client_client_...)
+                try:
+                    download_file(legacy_remote_index, str(paths["index"]))
+                    logger.info(
+                        "faiss_index_downloaded_legacy_path",
+                        extra={"client_id": client_id, "path": legacy_remote_index},
+                    )
+                except Exception as e2:
+                    logger.error(
+                        "faiss_index_download_failed",
+                        extra={
+                            "client_id": client_id,
+                            "tried_primary": remote_index,
+                            "tried_legacy": legacy_remote_index,
+                            "error": str(e2),
+                        }
+                    )
+                    raise
 
         # Download metadata if missing
         if not paths["meta"].exists():
             try:
                 download_file(remote_meta, str(paths["meta"]))
                 logger.info("faiss_meta_downloaded", extra={"client_id": client_id})
-            except Exception as e:
-                logger.error(
-                    "faiss_meta_download_failed",
-                    extra={
-                        "client_id": client_id,
-                        "path": remote_meta,
-                        "error": str(e)
-                    }
-                )
-                raise
-
-        # 🔥 Load index (existing logic)
-        loop = asyncio.get_running_loop()
-
-        index = await loop.run_in_executor(
-            None,
-            partial(self._load_index_sync, paths),
-        )
-
-        # 🔥 Load metadata
-        meta: dict[int, str] = {}
-
-        if paths["meta"].exists():
-            try:
-                raw = paths["meta"].read_text(encoding="utf-8")
-                parsed = json.loads(raw)
-                if isinstance(parsed, dict) and "map" in parsed:
-                    meta = {int(k): v for k, v in dict(parsed.get("map") or {}).items()}
-                else:
-                    # backward compatibility with older metadata layout
-                    meta = {int(k): v for k, v in dict(parsed or {}).items()}
-            except Exception:
-                logger.warning(
-                    "metadata_corrupted",
-                    extra={"client_id": client_id}
-                )
-                meta = {}
-
-        # ✅ Consistency check
-        if index.ntotal != len(meta):
-            logger.warning(
-                "faiss_meta_mismatch",
-                extra={
-                    "client_id": client_id,
-                    "index_count": index.ntotal,
-                    "meta_count": len(meta),
-                },
-            )
-
-        # ✅ LRU eviction
-        MAX_CLIENTS = 100
-        if len(self._cache) >= MAX_CLIENTS:
-            old_client, _ = self._cache.popitem(last=False)
-            self._metadata_cache.pop(old_client, None)
-
-        # ✅ Cache
-        self._cache[client_id] = index
-        self._metadata_cache[client_id] = meta
-
-        return index, paths
+            except Exception as e1:
+                # 🔥 FIX: try legacy double-prefix path
+                try:
+                    download_file(legacy_remote_meta, str(paths["meta"]))
+                    logger.info(
+                        "faiss_meta_downloaded_legacy_path",
+                        extra={"client_id": client_id, "path": legacy_remote_meta},
+                    )
+                except Exception as e2:
+                    logger.warning(
+                        "faiss_meta_download_failed_using_empty",
+                        extra={"client_id": client_id, "error": str(e2)},
+                    )
+                    # meta missing is recoverable — continue with empty meta
     # ------------------------------------------------------------------
     # Add Vector
     # ------------------------------------------------------------------

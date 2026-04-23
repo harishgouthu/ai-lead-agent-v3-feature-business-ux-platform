@@ -951,6 +951,7 @@ async def retrieve_with_trace(
     started = perf_counter()
     query = _normalize_query(request.query)
     normalized_intent = str(request.intent or "").strip().lower()
+    strict_no_fallback_intents = {"pricing", "contact"}
     fallback_used = False
     filters_for_trace: list[str] = []
 
@@ -980,6 +981,9 @@ async def retrieve_with_trace(
     # 🔴 SHORT QUERY FALLBACK
     # ─────────────────────────────────────
     if not query or (len(query) < 3 and not _has_numeric_query_signal(query)):
+        if normalized_intent in strict_no_fallback_intents:
+            trace_id = await _persist_trace([], [])
+            return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
         fallback_rows = (
             await db.execute(
                 select(DocumentChunk)
@@ -1068,6 +1072,9 @@ async def retrieve_with_trace(
     )
 
     fallback_content_types = SAFE_FALLBACK_INTENT_TYPES.get(normalized_intent, [])
+    if normalized_intent in strict_no_fallback_intents and not candidates:
+        trace_id = await _persist_trace([], [])
+        return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
     if not candidates and fallback_content_types:
         fallback_used = True
         logger.warning(
@@ -1279,7 +1286,7 @@ async def retrieve_with_trace(
         chunks = [c for c, _ in chunks_scores]
         scores = [s for _, s in chunks_scores]
 
-    if not chunks and pre_intent_chunks:
+    if not chunks and pre_intent_chunks and normalized_intent not in strict_no_fallback_intents:
         logger.info(
             "intent_chunk_filter_fallback",
             extra={
@@ -1291,6 +1298,9 @@ async def retrieve_with_trace(
         )
         chunks = pre_intent_chunks
         scores = pre_intent_scores
+    elif not chunks and normalized_intent in strict_no_fallback_intents:
+        trace_id = await _persist_trace([], [])
+        return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
 
     # ─────────────────────────────────────
     # 🔥 FINAL HARD FALLBACK (NO HALLUCINATION GUARANTEE)

@@ -184,7 +184,7 @@ def _filter_chunks_by_intent(intent: str, chunks: list[Any]) -> list[Any]:
         if chunk_type in allowed:
             filtered.append(chunk)
     if not filtered:
-        return chunks
+        return []
     return filtered
 
 
@@ -399,6 +399,34 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
 
 
 def _apply_intent_correction(intent: str, message: str) -> str:
+    normalized_message = str(message or "").strip().lower()
+    contact_keywords = {
+        "contact",
+        "phone",
+        "phone number",
+        "call",
+        "email",
+        "reach",
+        "reach out",
+        "whatsapp",
+    }
+    pricing_keywords = {
+        "pricing",
+        "price",
+        "cost",
+        "fees",
+        "charges",
+        "quote",
+        "quotation",
+        "plan cost",
+        "plans",
+    }
+
+    if any(keyword in normalized_message for keyword in contact_keywords):
+        return "contact"
+    if any(keyword in normalized_message for keyword in pricing_keywords):
+        return "pricing"
+
     normalized = str(intent or "").strip().lower()
     if normalized != "general":
         return normalized
@@ -578,6 +606,9 @@ You MUST extract ALL required documents clearly.
 2. NEVER hallucinate.
 3. Extract exact values (numbers, %, pricing, contacts).
 4. For intent-specific answers, do not mix unrelated context.
+5. Answer ONLY using provided context.
+6. If information is missing, say you don’t have it.
+7. DO NOT guess or fabricate.
 
 🔥 BEHAVIOR:
 - Answer the user clearly first
@@ -1742,7 +1773,8 @@ async def process_chat_message(
             # ---------------- RETRIEVAL ----------------
             retrieved_chunks = []
             retrieved_chunk_ids = []
-            lead_data = context_data.get("lead_data") or {}
+            canonical_lead_data = (session.context_data or {}).get("lead_data") or {}
+            lead_data = dict(canonical_lead_data)
             requirement_context = str(lead_data.get("requirement") or "").strip()
             retrieval_query = _build_retrieval_query(clean_message, requirement_context)
 
@@ -1812,46 +1844,45 @@ async def process_chat_message(
                     assistant_text = f"I can help with {client_name}. Please share more details."
                     llm_skipped = True
 
+                elif not retrieved_chunks:
+                    assistant_text = _empty_result_response(final_intent, client_name)
+                    llm_skipped = True
+                    logger.info(
+                        "empty_result_handling_triggered",
+                        extra={
+                            "client_id": client_id,
+                            "session_id": session_id,
+                            "intent": final_intent,
+                            "mode": "strict_pre_llm",
+                        },
+                    )
+
                 else:
-                    if final_intent in {"pricing", "services", "contact"} and not retrieved_chunks:
-                        assistant_text = _empty_result_response(final_intent, client_name)
-                        llm_skipped = True
-                        logger.info(
-                            "empty_result_handling_triggered",
-                            extra={
-                                "client_id": client_id,
-                                "session_id": session_id,
-                                "intent": final_intent,
-                            },
+                    try:
+                        history_rows = (
+                            await db.execute(
+                                select(ChatMessage)
+                                .where(ChatMessage.session_id == session_id)
+                                .order_by(ChatMessage.id.desc())
+                                .limit(6)
+                            )
+                        ).scalars().all()
+                        history_rows = list(reversed(history_rows))
+                        prompt = _build_prompt(
+                            client,
+                            clean_message,
+                            history_rows,
+                            _sanitize_retrieved_chunks(retrieved_chunks),
+                            final_intent,
+                            session.lead_fsm_state.value.lower() if session.lead_fsm_state else None,
+                            requirement_context,
                         )
-                        session.context_data = context_data
-                        await db.flush()
-                    else:
-                        try:
-                            history_rows = (
-                                await db.execute(
-                                    select(ChatMessage)
-                                    .where(ChatMessage.session_id == session_id)
-                                    .order_by(ChatMessage.id.desc())
-                                    .limit(6)
-                                )
-                            ).scalars().all()
-                            history_rows = list(reversed(history_rows))
-                            prompt = _build_prompt(
-                                client,
-                                clean_message,
-                                history_rows,
-                                _sanitize_retrieved_chunks(retrieved_chunks),
-                                final_intent,
-                                session.lead_fsm_state.value.lower() if session.lead_fsm_state else None,
-                                requirement_context,
-                            )
-                            assistant_text = await complete(
-                                prompt,
-                                fallback_message=f"{client_name} can help you. Please tell me more.",  # 🔥 FIXED
-                            )
-                        except Exception:
-                            assistant_text = f"{client_name} can help you. Please tell me more."
+                        assistant_text = await complete(
+                            prompt,
+                            fallback_message=f"{client_name} can help you. Please tell me more.",  # 🔥 FIXED
+                        )
+                    except Exception:
+                        assistant_text = f"{client_name} can help you. Please tell me more."
 
             # ---------------- SAFETY ----------------
             if not assistant_text:

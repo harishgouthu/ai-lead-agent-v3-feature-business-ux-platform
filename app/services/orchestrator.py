@@ -438,12 +438,14 @@ def _apply_intent_correction(intent: str, message: str) -> str:
 def _build_retrieval_query(message: str, requirement: str | None) -> str:
     clean_message = str(message or "").strip()
     requirement_text = str(requirement or "").strip()
-    if not requirement_text:
-        return clean_message
-    if requirement_text.lower() in clean_message.lower():
-        return clean_message
-    return f"{requirement_text} {clean_message}".strip()
 
+    base = f"{requirement_text} {clean_message}".strip() if requirement_text else clean_message
+
+    # 🔥 FIX: boost short queries
+    if len(base.split()) <= 2:
+        base = f"{base} details information options"
+
+    return base
 
 def _build_prompt(
     client,
@@ -1771,11 +1773,16 @@ async def process_chat_message(
                 llm_skipped = True
 
             # ---------------- RETRIEVAL ----------------
+
             retrieved_chunks = []
             retrieved_chunk_ids = []
+
+            # Extract requirement context (single source of truth)
             canonical_lead_data = (session.context_data or {}).get("lead_data") or {}
             lead_data = dict(canonical_lead_data)
             requirement_context = str(lead_data.get("requirement") or "").strip()
+
+            # Build retrieval query (context-aware)
             retrieval_query = _build_retrieval_query(clean_message, requirement_context)
 
             if not skip_retrieval:
@@ -1794,25 +1801,25 @@ async def process_chat_message(
                         ),
                         timeout=5,
                     )
+
                     retrieval_trace_id = retrieval.trace_id if retrieval else None
 
+                    # ✅ FINAL FIX: use retriever output directly (NO double filtering)
                     if retrieval and retrieval.chunks:
-                        filtered_chunks = _filter_chunks_by_intent(final_intent, retrieval.chunks)
-                        if len(filtered_chunks) != len(retrieval.chunks):
-                            logger.info(
-                                "strict_filtering_applied",
-                                extra={
-                                    "client_id": client_id,
-                                    "session_id": session_id,
-                                    "intent": final_intent,
-                                    "original_count": len(retrieval.chunks),
-                                    "filtered_count": len(filtered_chunks),
-                                },
-                            )
-                        for c in filtered_chunks:
-                            retrieved_chunks.append(c.content)
-                            if c.id:
+                        for c in retrieval.chunks:
+                            if getattr(c, "content", None):
+                                retrieved_chunks.append(c.content)
+                            if getattr(c, "id", None):
                                 retrieved_chunk_ids.append(int(c.id))
+                    else:
+                        logger.info(
+                            "retrieval_empty",
+                            extra={
+                                "client_id": client_id,
+                                "session_id": session_id,
+                                "intent": final_intent,
+                            },
+                        )
 
                 except asyncio.TimeoutError:
                     logger.exception(
@@ -1832,7 +1839,6 @@ async def process_chat_message(
                             "intent": final_intent,
                         },
                     )
-
             # ---------------- FINAL DECISION ----------------
             if not assistant_text:
 
@@ -1844,8 +1850,20 @@ async def process_chat_message(
                     assistant_text = f"I can help with {client_name}. Please share more details."
                     llm_skipped = True
 
+
                 elif not retrieved_chunks:
-                    assistant_text = _empty_result_response(final_intent, client_name)
+
+                    if final_intent == "product_inquiry":
+
+                        assistant_text = (
+
+                            f"I understand your requirement. Could you share your budget or preferred location so {client_name} can suggest suitable options?"
+
+                        )
+
+                    else:
+
+                        assistant_text = _empty_result_response(final_intent, client_name)
                     llm_skipped = True
                     logger.info(
                         "empty_result_handling_triggered",

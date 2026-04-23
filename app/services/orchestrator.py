@@ -698,7 +698,6 @@ YES or NO
         )
         return False
 # ── FSM handler ────────────────────────────────────────────────────────────────
-
 async def _handle_lead_fsm(
     db: AsyncSession,
     session: ChatSession,
@@ -807,25 +806,30 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     if fsm_state == LeadFSMState.collecting:
 
-        # 🔥 ONLY reset if no data collected
+        # 🔥 ONLY reset if no data collected AND bot is not actively waiting for a field
         QUESTION_INTENTS = {"general", "faq", "about", "pricing", "services", "contact"}
 
         if intent in QUESTION_INTENTS and not lead_data and not should_start_flow:
-            if fsm_state != LeadFSMState.idle:
-                fsm_state, _ = await transition_fsm(
-                    db,
-                    FSMTransitionRequest(
-                        session=session,
-                        from_state=LeadFSMState.collecting,
-                        to_state=LeadFSMState.idle,
-                        event_type="lead_flow_reset_non_lead_intent",
-                        payload={"intent": intent},
-                    ),
-                )
-            return fsm_state, {
-                "lead_data": {},
-                "next_field": None,
-            }
+            if context_data.get("next_field"):
+                # Bot asked a question and is waiting for user input (name/phone)
+                # Do NOT reset — fall through to extraction below
+                pass
+            else:
+                if fsm_state != LeadFSMState.idle:
+                    fsm_state, _ = await transition_fsm(
+                        db,
+                        FSMTransitionRequest(
+                            session=session,
+                            from_state=LeadFSMState.collecting,
+                            to_state=LeadFSMState.idle,
+                            event_type="lead_flow_reset_non_lead_intent",
+                            payload={"intent": intent},
+                        ),
+                    )
+                return fsm_state, {
+                    "lead_data": {},
+                    "next_field": None,
+                }
 
         # ─────────────────────────
         # 🔥 MULTI-FIELD EXTRACTION
@@ -1640,7 +1644,10 @@ async def process_chat_message(
             skip_retrieval = session.lead_fsm_state in (
                 LeadFSMState.collecting,
                 LeadFSMState.confirming,
-            )
+            ) or prev_fsm_state in (
+                                 LeadFSMState.collecting,
+                                 LeadFSMState.confirming,
+                             )
 
             # ---------------- FSM RESPONSE ----------------
             fsm_response = _build_fsm_assistant_response(

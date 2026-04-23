@@ -891,6 +891,7 @@ class Lead(Base):
     notification_deliveries: Mapped[list["NotificationDelivery"]]  = relationship(back_populates="lead")
 
     __table_args__ = (
+        # Required for idempotent lead UPSERT by (client_id, session_id).
         UniqueConstraint("client_id", "session_id", name="uq_leads_client_session"),
     )
 

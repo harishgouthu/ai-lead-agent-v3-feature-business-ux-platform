@@ -36,7 +36,6 @@ from app.services.chat_helpers import (
     is_lead_captured,
     record_metrics,
 )
-from app.services.retriever import retrieve_with_trace
 from app.core.redis_pool import get_redis_pool
 
 logger = logging.getLogger(__name__)
@@ -277,6 +276,7 @@ async def chat(
                 "request_id": request_id,
                 "client_id": client_id,
                 "session_id": session_id,
+                "intent": result.intent,
                 "latency_ms": latency_ms,
             }
         )

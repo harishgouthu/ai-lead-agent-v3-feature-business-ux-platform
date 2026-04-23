@@ -68,10 +68,7 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
         ContentTypeEnum.product_detail,
         ContentTypeEnum.use_cases
     ],
-    "services": [
-        ContentTypeEnum.product_detail,
-        ContentTypeEnum.use_cases,
-    ],
+    "services": [ContentTypeEnum.product_detail],
 
     # 🛠 Support / issues
     "support": [
@@ -98,7 +95,7 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
     "lead_capture": [],
 
     # 🔥 GENERAL (MOST IMPORTANT)
-    "general": [],
+    "general": [ContentTypeEnum.about, ContentTypeEnum.general],
 }
 
 INTENT_PRIORITY_MAP: dict[str, list[ContentTypeEnum]] = {
@@ -111,8 +108,8 @@ INTENT_PRIORITY_MAP: dict[str, list[ContentTypeEnum]] = {
 
 CRITICAL_INTENTS_NO_FALLBACK: set[str] = {"pricing", "contact", "services"}
 SAFE_FALLBACK_INTENT_TYPES: dict[str, list[ContentTypeEnum]] = {
-    "pricing": [ContentTypeEnum.general, ContentTypeEnum.documents],
-    "services": [ContentTypeEnum.general, ContentTypeEnum.documents],
+    "pricing": [ContentTypeEnum.general],
+    "services": [ContentTypeEnum.product_detail, ContentTypeEnum.general],
     "contact": [ContentTypeEnum.contact, ContentTypeEnum.general],
 }
 INTENT_KEYWORD_BOOSTS: dict[str, dict[ContentTypeEnum, float]] = {
@@ -901,6 +898,31 @@ async def retrieve_with_trace(
 
     started = perf_counter()
     query = _normalize_query(request.query)
+    normalized_intent = str(request.intent or "").strip().lower()
+    fallback_used = False
+    filters_for_trace: list[str] = []
+
+    async def _persist_trace(chunks: list[DocumentChunkResponse], scores: list[float]) -> int:
+        retrieval_ms = int((perf_counter() - started) * 1000)
+        trace = RetrievalTrace(
+            session_id=request.session_id,
+            message_id=request.message_id,
+            client_id=request.client_id,
+            query_text=query or request.query or "",
+            intent=normalized_intent,
+            fsm_state=request.fsm_state,
+            filters_applied={
+                "content_types": filters_for_trace,
+                "fallback_used": fallback_used,
+            },
+            chunk_ids=[int(c.id) for c in chunks if getattr(c, "id", None) is not None],
+            scores=[float(s) for s in scores],
+            top_k=request.top_k,
+            retrieval_ms=retrieval_ms,
+        )
+        db.add(trace)
+        await db.flush()
+        return int(trace.id)
 
     # ─────────────────────────────────────
     # 🔴 SHORT QUERY FALLBACK
@@ -918,6 +940,8 @@ async def retrieve_with_trace(
                     DocumentChunk.deleted_at.is_(None),
                     Document.deleted_at.is_(None),
                     DocumentChunk.document_version == Document.version,
+                    DocumentChunk.embedding_status == "indexed",
+                    DocumentChunk.embedding_id.is_not(None),
                 )
                 .order_by(DocumentChunk.id.desc())
                 .limit(1)
@@ -925,19 +949,23 @@ async def retrieve_with_trace(
         ).scalars().all()
 
         if fallback_rows:
+            trace_id = await _persist_trace(
+                [DocumentChunkResponse.model_validate(fallback_rows[0])],
+                [0.5],
+            )
             return RetrievalResult(
                 chunks=[DocumentChunkResponse.model_validate(fallback_rows[0])],
                 scores=[0.5],
-                trace_id=0,
+                trace_id=trace_id,
                 retrieval_ms=int((perf_counter() - started) * 1000),
             )
 
-        return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
+        trace_id = await _persist_trace([], [])
+        return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
 
     # ─────────────────────────────────────
     # 🔥 INTENT FILTER (FINAL FIXED)
     # ─────────────────────────────────────
-    normalized_intent = str(request.intent or "").strip().lower()
     intent_filters = INTENT_FILTER_MAP.get(normalized_intent, [])
     strict_intent_applied = bool(intent_filters)
     is_about_query = _is_about_query(query)
@@ -961,13 +989,9 @@ async def retrieve_with_trace(
             intent_filters = [ContentTypeEnum.documents]
 
     if normalized_intent == "general" and not intent_filters:
-        intent_filters = [
-            ContentTypeEnum.about,
-            ContentTypeEnum.product_detail,
-            ContentTypeEnum.faq,
-            ContentTypeEnum.general,
-            ContentTypeEnum.documents,
-        ]
+        intent_filters = [ContentTypeEnum.about, ContentTypeEnum.general]
+
+    filters_for_trace = [ct.value for ct in intent_filters]
 
     logger.info(
         "retrieval_filters_applied",
@@ -993,6 +1017,7 @@ async def retrieve_with_trace(
 
     fallback_content_types = SAFE_FALLBACK_INTENT_TYPES.get(normalized_intent, [])
     if not candidates and fallback_content_types:
+        fallback_used = True
         logger.warning(
             "retrieval_controlled_fallback_triggered",
             extra={
@@ -1009,6 +1034,7 @@ async def retrieve_with_trace(
             top_k=request.top_k,
             content_types=fallback_content_types,
         )
+        filters_for_trace = [ct.value for ct in fallback_content_types]
 
     # dedupe
     seen = set()
@@ -1022,7 +1048,8 @@ async def retrieve_with_trace(
 
     if not candidate_ids and normalized_intent in CRITICAL_INTENTS_NO_FALLBACK:
         logger.info("No candidates for critical intent; returning empty retrieval")
-        return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
+        trace_id = await _persist_trace([], [])
+        return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
 
     if not candidate_ids:
         logger.error(
@@ -1054,14 +1081,20 @@ async def retrieve_with_trace(
         ).scalars().all()
 
         if fallback_rows:
+            fallback_used = True
+            filters_for_trace = [ContentTypeEnum.documents.value]
+            chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
+            scores = [0.9] * len(fallback_rows)
+            trace_id = await _persist_trace(chunks, scores)
             return RetrievalResult(
-                chunks=[DocumentChunkResponse.model_validate(r) for r in fallback_rows],
-                scores=[0.9] * len(fallback_rows),
-                trace_id=0,
+                chunks=chunks,
+                scores=scores,
+                trace_id=trace_id,
                 retrieval_ms=int((perf_counter() - started) * 1000),
             )
 
-        return RetrievalResult([], [], 0, int((perf_counter() - started) * 1000))
+        trace_id = await _persist_trace([], [])
+        return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
 
     # ─────────────────────────────────────
     # 🔥 VECTOR + KEYWORD HYBRID
@@ -1071,11 +1104,14 @@ async def retrieve_with_trace(
     vector_results = []
     if query_vec is not None and vector_store:
         try:
-            raw = await vector_store.search(
-                client_id=request.client_id,
-                query_vector=query_vec,
-                top_k=request.top_k * 2,
-                allowed_ids=candidate_ids,
+            raw = await asyncio.wait_for(
+                vector_store.search(
+                    client_id=request.client_id,
+                    query_vector=query_vec,
+                    top_k=request.top_k * 2,
+                    allowed_ids=candidate_ids,
+                ),
+                timeout=5,
             )
             candidate_set = set(candidate_ids)
             vector_results = [
@@ -1154,6 +1190,23 @@ async def retrieve_with_trace(
         if len(chunks) >= request.top_k:
             break
 
+    if normalized_intent == "pricing":
+        chunks_scores = [(c, s) for c, s in zip(chunks, scores) if c.content_type == ContentTypeEnum.pricing]
+        chunks = [c for c, _ in chunks_scores]
+        scores = [s for _, s in chunks_scores]
+    elif normalized_intent == "services":
+        chunks_scores = [
+            (c, s)
+            for c, s in zip(chunks, scores)
+            if c.content_type == ContentTypeEnum.product_detail and "kyc" not in (c.content or "").lower() and "document" not in (c.content or "").lower()
+        ]
+        chunks = [c for c, _ in chunks_scores]
+        scores = [s for _, s in chunks_scores]
+    elif normalized_intent == "contact":
+        chunks_scores = [(c, s) for c, s in zip(chunks, scores) if c.content_type == ContentTypeEnum.contact]
+        chunks = [c for c, _ in chunks_scores]
+        scores = [s for _, s in chunks_scores]
+
     # ─────────────────────────────────────
     # 🔥 FINAL HARD FALLBACK (NO HALLUCINATION GUARANTEE)
     # ─────────────────────────────────────
@@ -1181,6 +1234,8 @@ async def retrieve_with_trace(
         ).scalars().all()
 
         if fallback_rows:
+            fallback_used = True
+            filters_for_trace = [ContentTypeEnum.documents.value]
             chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
             scores = [1.0] * len(chunks)
 
@@ -1194,9 +1249,10 @@ async def retrieve_with_trace(
         },
     )
 
+    trace_id = await _persist_trace(chunks, scores)
     return RetrievalResult(
         chunks=chunks,
         scores=scores,
-        trace_id=0,
+        trace_id=trace_id,
         retrieval_ms=int((perf_counter() - started) * 1000),
     )

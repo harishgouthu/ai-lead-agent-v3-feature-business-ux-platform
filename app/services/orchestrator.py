@@ -859,7 +859,7 @@ async def _handle_lead_fsm(
 
         # requirement
         # smarter requirement capture
-        if intent in {"product_inquiry", "lead_capture"} and len(raw_value.strip()) > 5:
+        if intent in {"product_inquiry", "lead_capture", "pricing"} and len(raw_value.strip()) > 5:
             lead_data["requirement"] = raw_value
 
         context_data["lead_data"] = lead_data
@@ -1622,7 +1622,8 @@ async def process_chat_message(
 
             # ---------------- CAPTURE FIX ----------------
             allow_post_capture_flow = (
-                    intent in {"general", "services"} and not lead_just_captured
+                    intent in {"general", "services", "product_inquiry", "pricing", "contact"}
+                    and not lead_just_captured
             )
             if session.lead_fsm_state == LeadFSMState.captured and not allow_post_capture_flow:
                 name = context_data.get("lead_data", {}).get("name") or "there"

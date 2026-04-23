@@ -173,6 +173,15 @@ def _generate_suggestions_from_chunks(chunks: list[str]) -> list[str]:
     return _normalize_suggestions(candidates)
 
 
+def _is_weak_retrieval(chunks: list[str]) -> bool:
+    if not chunks:
+        return True
+    if len(chunks) < 2:
+        return True
+    avg_len = sum(len(c or "") for c in chunks) / len(chunks)
+    return avg_len < 40
+
+
 def _filter_chunks_by_intent(intent: str, chunks: list[Any]) -> list[Any]:
     allowed = INTENT_ALLOWED_CHUNK_TYPES.get(str(intent or "").strip().lower())
     if not allowed:
@@ -438,8 +447,7 @@ def _apply_intent_correction(intent: str, message: str) -> str:
 def _build_retrieval_query(message: str, requirement: str | None) -> str:
     clean_message = str(message or "").strip()
     requirement_text = str(requirement or "").strip()
-
-    base = f"{requirement_text} {clean_message}".strip() if requirement_text else clean_message
+    base = f"{requirement_text} {clean_message}".strip()
 
     # 🔥 FIX: boost short queries
     if len(base.split()) <= 2:
@@ -531,6 +539,16 @@ You MUST extract CONTACT details.
 - Present clearly
 - DO NOT include pricing details unless user explicitly asks pricing
 """
+    elif intent == "product_inquiry":
+        intent_focus = """
+You MUST handle product/service discovery conversationally.
+
+- DO NOT provide pricing directly
+- Ask clarifying questions first
+- Guide user step-by-step to narrow options
+- Avoid generic FAQ-style answers
+- DO NOT include contact details unless user asks
+"""
     elif intent == "services":
         intent_focus = """
 You MUST explain services only.
@@ -608,6 +626,8 @@ You MUST extract ALL required documents clearly.
 2. NEVER hallucinate.
 3. Extract exact values (numbers, %, pricing, contacts).
 4. For intent-specific answers, do not mix unrelated context.
+   - For pricing intent, exclude contact details unless explicitly requested.
+   - For contact intent, exclude pricing details unless explicitly requested.
 5. Answer ONLY using provided context.
 6. If information is missing, say you don’t have it.
 7. DO NOT guess or fabricate.
@@ -1692,16 +1712,34 @@ async def process_chat_message(
             # ---------------- INTENT ----------------
             raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
             normalized_intent = _normalize_intent(raw_intent)
-            corrected_intent = _apply_intent_correction(normalized_intent, clean_message)
-            final_intent = corrected_intent
+            final_intent = _apply_intent_correction(normalized_intent, clean_message)
+            if final_intent != normalized_intent:
+                logger.info(
+                    "intent_override_applied",
+                    extra={
+                        "client_id": client_id,
+                        "session_id": session_id,
+                        "original_intent": normalized_intent,
+                        "final_intent": final_intent,
+                    },
+                )
 
             lead_keywords = getattr(client, "lead_keywords", None)
             if lead_keywords:
                 lead_keywords = [k.lower() for k in lead_keywords]
                 if any(k in clean_message_lower for k in lead_keywords):
+                    if final_intent != "product_inquiry":
+                        logger.info(
+                            "intent_override_applied",
+                            extra={
+                                "client_id": client_id,
+                                "session_id": session_id,
+                                "original_intent": final_intent,
+                                "final_intent": "product_inquiry",
+                                "reason": "lead_keyword_match",
+                            },
+                        )
                     final_intent = "product_inquiry"
-
-            final_intent = _apply_intent_correction(final_intent, clean_message)
 
             is_noise_guard = len(clean_message.split()) <= 1
 
@@ -1797,6 +1835,7 @@ async def process_chat_message(
                                 message_id=int(user_message.id),
                                 intent=final_intent,
                                 fsm_state=session.lead_fsm_state.value,
+                                requirement_context=requirement_context,
                             ),
                         ),
                         timeout=5,
@@ -1841,6 +1880,17 @@ async def process_chat_message(
                     )
             # ---------------- FINAL DECISION ----------------
             if not assistant_text:
+                weak_retrieval = _is_weak_retrieval(retrieved_chunks)
+                if weak_retrieval:
+                    logger.info(
+                        "weak_retrieval_detected",
+                        extra={
+                            "client_id": client_id,
+                            "session_id": session_id,
+                            "intent": final_intent,
+                            "chunk_count": len(retrieved_chunks),
+                        },
+                    )
 
                 if _should_use_retrieval_first_answer(final_intent, session.lead_fsm_state, retrieved_chunks):
                     assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
@@ -1850,28 +1900,21 @@ async def process_chat_message(
                     assistant_text = f"I can help with {client_name}. Please share more details."
                     llm_skipped = True
 
+                elif final_intent == "product_inquiry" and weak_retrieval:
+                    assistant_text = "Got it 👍 Could you share your budget, location, or preferences so I can suggest the best options?"
+                    llm_skipped = True
+
 
                 elif not retrieved_chunks:
-
-                    if final_intent == "product_inquiry":
-
-                        assistant_text = (
-
-                            f"I understand your requirement. Could you share your budget or preferred location so {client_name} can suggest suitable options?"
-
-                        )
-
-                    else:
-
-                        assistant_text = _empty_result_response(final_intent, client_name)
+                    assistant_text = _empty_result_response(final_intent, client_name)
                     llm_skipped = True
                     logger.info(
-                        "empty_result_handling_triggered",
+                        "fallback_triggered",
                         extra={
                             "client_id": client_id,
                             "session_id": session_id,
                             "intent": final_intent,
-                            "mode": "strict_pre_llm",
+                            "mode": "empty_result_response",
                         },
                     )
 

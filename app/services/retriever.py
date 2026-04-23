@@ -149,6 +149,7 @@ class RetrievalRequest:
     message_id: int
     intent:     str
     fsm_state:  str | None
+    requirement_context: str | None = None
     top_k:      int = 5
 
 
@@ -183,7 +184,7 @@ async def _get_candidates(
 
     normalized_intent = str(intent or "").strip().lower()
     priority_types = set(INTENT_PRIORITY_MAP.get(normalized_intent, []))
-    allowed_content_types = set(content_types or [])
+    preferred_content_types = set(content_types or [])
     allow_broad_fallback = bool(content_types) and normalized_intent not in CRITICAL_INTENTS_NO_FALLBACK
 
     # ─────────────────────────────
@@ -246,7 +247,7 @@ async def _get_candidates(
         # ─────────────────────────────
         # 🔥 PRIMARY FETCH
         # ─────────────────────────────
-        stmt = build_query(content_types)
+        stmt = build_query(None)
         rows = (await db.execute(stmt)).all()
 
         # 🔥 FALLBACK
@@ -282,10 +283,7 @@ async def _get_candidates(
         seen.add(eid)
 
         # 🔥 PRIORITY BUCKET
-        if allowed_content_types and content_type not in allowed_content_types:
-            continue
-
-        if content_type in priority_types:
+        if content_type in priority_types or content_type in preferred_content_types:
             priority_bucket.append((eid, cid))
             continue
 
@@ -942,6 +940,80 @@ def _content_type_soft_priority(content_type: ContentTypeEnum | None) -> int:
     return 1
 
 
+def _requirement_terms(text: str | None) -> set[str]:
+    raw = str(text or "").lower()
+    return {
+        token
+        for token in re.findall(r"[a-z0-9]+", raw)
+        if len(token) >= 3
+    }
+
+
+def _apply_soft_score(
+    *,
+    base_score: float,
+    content_type: ContentTypeEnum | None,
+    preferred_types: set[ContentTypeEnum],
+    chunk_content: str,
+    requirement_terms: set[str],
+) -> float:
+    score = float(base_score)
+
+    if content_type in preferred_types:
+        score *= 1.2
+    elif content_type in {ContentTypeEnum.faq, ContentTypeEnum.general}:
+        score *= 0.85
+
+    if content_type in {ContentTypeEnum.product_detail, ContentTypeEnum.use_cases}:
+        score *= 1.1
+
+    if content_type in {ContentTypeEnum.pricing, ContentTypeEnum.contact}:
+        score *= 1.15
+
+    if requirement_terms:
+        chunk_terms = _requirement_terms(chunk_content)
+        if chunk_terms.intersection(requirement_terms):
+            score *= 1.2
+
+    return score
+
+
+def _apply_diversity_control(
+    chunks: list[DocumentChunkResponse],
+    scores: list[float],
+    *,
+    top_k: int,
+) -> tuple[list[DocumentChunkResponse], list[float]]:
+    if not chunks or not scores:
+        return [], []
+
+    paired = list(zip(chunks, scores))
+    selected: list[tuple[DocumentChunkResponse, float]] = []
+    faq_count = 0
+
+    for chunk, score in paired:
+        is_faq = chunk.content_type == ContentTypeEnum.faq
+        if is_faq and faq_count >= 2:
+            continue
+        if is_faq:
+            faq_count += 1
+        selected.append((chunk, score))
+        if len(selected) >= top_k:
+            break
+
+    has_non_faq = any(c.content_type != ContentTypeEnum.faq for c, _ in selected)
+    if not has_non_faq:
+        for chunk, score in paired:
+            if chunk.content_type != ContentTypeEnum.faq:
+                if selected:
+                    selected[-1] = (chunk, score)
+                else:
+                    selected.append((chunk, score))
+                break
+
+    return [c for c, _ in selected[:top_k]], [s for _, s in selected[:top_k]]
+
+
 async def retrieve_with_trace(
     db: AsyncSession,
     request: RetrievalRequest,
@@ -952,6 +1024,7 @@ async def retrieve_with_trace(
     query = _normalize_query(request.query)
     normalized_intent = str(request.intent or "").strip().lower()
     strict_no_fallback_intents = {"pricing", "contact"}
+    min_score_threshold = 0.2
     fallback_used = False
     filters_for_trace: list[str] = []
 
@@ -1023,6 +1096,7 @@ async def retrieve_with_trace(
     # 🔥 INTENT FILTER (FINAL FIXED)
     # ─────────────────────────────────────
     intent_filters = INTENT_FILTER_MAP.get(normalized_intent, [])
+    preferred_types = set(intent_filters)
     strict_intent_applied = bool(intent_filters)
     is_about_query = _is_about_query(query)
 
@@ -1191,7 +1265,7 @@ async def retrieve_with_trace(
         request.client_id,
         query,
         normalized_intent,
-        content_types=intent_filters or None,
+        content_types=None,
         limit=request.top_k * 2,
     )
     vector_score_map = {eid: float(score) for eid, score in vector_results}
@@ -1237,16 +1311,19 @@ async def retrieve_with_trace(
     row_map = {str(r.embedding_id): r for r in rows if r.embedding_id}
 
     chunks, scores = [], []
+    requirement_terms = _requirement_terms(request.requirement_context)
 
     for eid, score in ranked:
         row = row_map.get(eid)
         if not row:
             continue
 
-        adjusted_score = _apply_content_type_score_bias(
-            intent=normalized_intent,
+        adjusted_score = _apply_soft_score(
+            base_score=score,
             content_type=row.content_type,
-            score=score,
+            preferred_types=preferred_types,
+            chunk_content=row.content or "",
+            requirement_terms=requirement_terms,
         )
         chunks.append(DocumentChunkResponse.model_validate(row))
         scores.append(adjusted_score)
@@ -1265,6 +1342,7 @@ async def retrieve_with_trace(
         )
         chunks = [c for c, _ in paired]
         scores = [s for _, s in paired]
+        chunks, scores = _apply_diversity_control(chunks, scores, top_k=request.top_k)
 
     pre_intent_chunks = list(chunks)
     pre_intent_scores = list(scores)
@@ -1301,6 +1379,37 @@ async def retrieve_with_trace(
     elif not chunks and normalized_intent in strict_no_fallback_intents:
         trace_id = await _persist_trace([], [])
         return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
+
+    if chunks:
+        logger.info(
+            "retrieval_scores",
+            extra={
+                "client_id": request.client_id,
+                "session_id": request.session_id,
+                "intent": normalized_intent,
+                "scores": [round(float(s), 4) for s in scores[: request.top_k]],
+            },
+        )
+
+    max_score = max(scores) if scores else 0.0
+    fallback_triggered = (not chunks) or (max_score < min_score_threshold)
+    if fallback_triggered:
+        logger.info(
+            "fallback_triggered",
+            extra={
+                "client_id": request.client_id,
+                "session_id": request.session_id,
+                "intent": normalized_intent,
+                "reason": "no_chunks_or_low_score",
+                "max_score": float(max_score),
+            },
+        )
+        if normalized_intent == "product_inquiry":
+            trace_id = await _persist_trace([], [])
+            return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
+        if pre_intent_chunks:
+            chunks = pre_intent_chunks[: request.top_k]
+            scores = pre_intent_scores[: request.top_k]
 
     # ─────────────────────────────────────
     # 🔥 FINAL HARD FALLBACK (NO HALLUCINATION GUARANTEE)

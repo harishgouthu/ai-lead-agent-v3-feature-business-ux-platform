@@ -64,9 +64,17 @@ class VectorStoreManager:
     @staticmethod
     def _namespace(client_id: str) -> str:
         raw = str(client_id or "").strip()
+
+        # 🔥 FIX: prevent duplicate prefix
+        while raw.startswith("client_client_"):
+            raw = raw.replace("client_client_", "client_", 1)
+
         safe = "".join(ch for ch in raw if ch.isalnum() or ch in {"-", "_"})
+
         if not safe:
             raise ValueError("Invalid client_id namespace")
+
+        # ensure single prefix
         return safe if safe.startswith("client_") else f"client_{safe}"
 
     # ------------------------------------------------------------------

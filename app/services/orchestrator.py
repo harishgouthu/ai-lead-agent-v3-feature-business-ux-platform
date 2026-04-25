@@ -913,11 +913,8 @@ async def _handle_lead_fsm(
             lead_trigger_source = "short_message_guard"
             llm_skipped_reason = "intent"
         elif intent == "product_inquiry":
-            should_start_flow = await should_trigger_lead_flow(
-                raw_value,
-                intent
-            )
-            lead_trigger_source = "llm"
+            should_start_flow = False
+            lead_trigger_source = "product_first_flow"
         elif skip_llm_trigger:
             should_start_flow = False
             lead_trigger_source = "noise_guard"

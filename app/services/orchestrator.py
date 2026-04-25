@@ -1835,9 +1835,8 @@ async def process_chat_message(
             # ---------------- CAPTURE FIX ----------------
             allow_post_capture_flow = True
             if (
-                session.lead_fsm_state == LeadFSMState.captured
-                and lead_just_captured
-                and final_intent in {"lead_capture", "contact"}
+                    session.lead_fsm_state == LeadFSMState.captured
+                    and lead_just_captured
             ):
                 name = context_data.get("lead_data", {}).get("name") or "there"
                 assistant_text = f"Thanks {name}! Our team will contact you shortly."
@@ -1846,16 +1845,22 @@ async def process_chat_message(
                 await db.flush()
                 llm_skipped = True
             elif session.lead_fsm_state == LeadFSMState.captured and allow_post_capture_flow:
+                session.lead_fsm_state = LeadFSMState.idle
+
+                context_data.pop("next_field", None)
+                context_data.pop("validation_error", None)
+                context_data["lead_data"] = {}
+
+                session.context_data = context_data
+                await db.flush()
+
                 logger.info(
-                    "fsm_override_triggered",
+                    "fsm_reset_after_capture",
                     extra={
                         "client_id": client_id,
                         "session_id": session_id,
-                        "intent": final_intent,
-                        "fsm_state": session.lead_fsm_state.value,
                     },
                 )
-
             # ---------------- RETRIEVAL CONTROL ----------------
             skip_retrieval = session.lead_fsm_state in (
                 LeadFSMState.collecting,
@@ -2008,6 +2013,15 @@ async def process_chat_message(
                             prompt,
                             fallback_message=f"{client_name} can help you. Please tell me more.",  # 🔥 FIXED
                         )
+
+                        if (
+                                final_intent == "product_inquiry"
+                                and session.lead_fsm_state == LeadFSMState.idle
+                        ):
+                            assistant_text += (
+                                "\n\nWould you like to schedule a visit "
+                                "or speak with our advisor?"
+                            )
                     except Exception:
                         assistant_text = f"{client_name} can help you. Please tell me more."
 

@@ -406,9 +406,28 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
 
     return numeric_signal and (structured_signal or constraint_signal or list_like_signal)
 
+import re
+
 
 def _apply_intent_correction(intent: str, message: str) -> str:
+    """
+    Final safer intent correction layer
+
+    Fixes:
+    - avoids substring false positives
+      example:
+        'callback later' -> should NOT trigger contact
+        'pricingmodel' -> should NOT trigger pricing
+
+    - preserves valid classifier outputs
+    - recovers missed product inquiry signals
+    """
+
     normalized_message = str(message or "").strip().lower()
+
+    if not normalized_message:
+        return "general"
+
     contact_keywords = {
         "contact",
         "phone",
@@ -419,6 +438,7 @@ def _apply_intent_correction(intent: str, message: str) -> str:
         "reach out",
         "whatsapp",
     }
+
     pricing_keywords = {
         "pricing",
         "price",
@@ -431,18 +451,32 @@ def _apply_intent_correction(intent: str, message: str) -> str:
         "plans",
     }
 
-    if any(keyword in normalized_message for keyword in contact_keywords):
+    def keyword_match(keywords: set[str]) -> bool:
+        for keyword in keywords:
+            pattern = rf"\b{re.escape(keyword.lower())}\b"
+            if re.search(pattern, normalized_message):
+                return True
+        return False
+
+    # Contact override
+    if keyword_match(contact_keywords):
         return "contact"
-    if any(keyword in normalized_message for keyword in pricing_keywords):
+
+    # Pricing override
+    if keyword_match(pricing_keywords):
         return "pricing"
 
     normalized = str(intent or "").strip().lower()
+
+    # Preserve already useful intents
     if normalized != "general":
         return normalized
+
+    # Recover missed product inquiries
     if _looks_like_requirement_or_buying_signal(message):
         return "product_inquiry"
-    return normalized
 
+    return "general"
 
 def _build_retrieval_query(message: str, requirement: str | None) -> str:
     clean_message = str(message or "").strip()
@@ -540,15 +574,29 @@ You MUST extract CONTACT details.
 - DO NOT include pricing details unless user explicitly asks pricing
 """
     elif intent == "product_inquiry":
-        intent_focus = """
-You MUST handle product/service discovery conversationally.
+        has_requirement = bool(requirement_context.strip())
 
-- DO NOT provide pricing directly
-- Ask clarifying questions first
-- Guide user step-by-step to narrow options
-- Avoid generic FAQ-style answers
-- DO NOT include contact details unless user asks
-"""
+        if has_requirement:
+            intent_focus = """
+    You already have user requirement context.
+
+    RULES:
+    - Answer directly using available context
+    - Recommend relevant options
+    - Provide pricing if available
+    - Ask follow-up questions ONLY if critical details are missing
+    - Avoid repeating questions already answered by user
+    """
+        else:
+            intent_focus = """
+    Handle product/service discovery conversationally.
+
+    RULES:
+    - Ask clarifying questions only when critical information is missing
+    - Help narrow options naturally
+    - Avoid repetitive questioning
+    - Provide pricing if available
+    """
     elif intent == "services":
         intent_focus = """
 You MUST explain services only.
@@ -751,7 +799,7 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
     normalized_intent = str(intent or "").strip().lower()
     normalized_message = str(message or "").strip()
 
-    if normalized_intent in {"lead_capture", "contact", "product_inquiry"}:
+    if normalized_intent in {"lead_capture", "contact"}:
         logger.info(
             "lead_trigger_decision",
             extra={"decision": True, "reason": "intent_fast_path", "intent": normalized_intent},
@@ -862,9 +910,11 @@ async def _handle_lead_fsm(
             lead_trigger_source = "short_message_guard"
             llm_skipped_reason = "intent"
         elif intent == "product_inquiry":
-            should_start_flow = True
-            lead_trigger_source = "forced_intent"
-            llm_skipped_reason = "intent"
+            should_start_flow = await should_trigger_lead_flow(
+                raw_value,
+                intent
+            )
+            lead_trigger_source = "llm"
         elif skip_llm_trigger:
             should_start_flow = False
             lead_trigger_source = "noise_guard"
@@ -880,7 +930,7 @@ async def _handle_lead_fsm(
         and fsm_state == LeadFSMState.idle
         and len(raw_value.split()) <= 3
         and raw_value
-        and intent in {"product_inquiry", "lead_capture", "contact"}
+        and intent in {"lead_capture", "contact"}
     ):
         should_start_flow = True
         lead_trigger_source = "fallback"
@@ -1725,9 +1775,22 @@ async def process_chat_message(
                 )
 
             lead_keywords = getattr(client, "lead_keywords", None)
+
             if lead_keywords:
-                lead_keywords = [k.lower() for k in lead_keywords]
-                if any(k in clean_message_lower for k in lead_keywords):
+                lead_keywords = [
+                    str(k).strip().lower()
+                    for k in lead_keywords
+                    if str(k).strip()
+                ]
+
+                def has_lead_keyword_match() -> bool:
+                    for keyword in lead_keywords:
+                        pattern = rf"\b{re.escape(keyword)}\b"
+                        if re.search(pattern, clean_message_lower):
+                            return True
+                    return False
+
+                if has_lead_keyword_match():
                     if final_intent != "product_inquiry":
                         logger.info(
                             "intent_override_applied",
@@ -1739,8 +1802,8 @@ async def process_chat_message(
                                 "reason": "lead_keyword_match",
                             },
                         )
-                    final_intent = "product_inquiry"
 
+                    final_intent = "product_inquiry"
             is_noise_guard = len(clean_message.split()) <= 1
 
             # ---------------- FSM ----------------

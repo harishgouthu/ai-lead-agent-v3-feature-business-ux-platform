@@ -247,7 +247,7 @@ async def _get_candidates(
         # ─────────────────────────────
         # 🔥 PRIMARY FETCH
         # ─────────────────────────────
-        stmt = build_query(None)
+        stmt = build_query(content_types)
         rows = (await db.execute(stmt)).all()
 
         # 🔥 FALLBACK

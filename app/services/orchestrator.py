@@ -53,7 +53,7 @@ INTENT_PROMPT_HINTS = {
 INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
     "pricing": {"pricing"},
     "contact": {"contact"},
-    "services": {"product_detail"},
+    "services": {"product_detail", "use_cases"}
 }
 
 
@@ -481,13 +481,11 @@ def _apply_intent_correction(intent: str, message: str) -> str:
 def _build_retrieval_query(message: str, requirement: str | None) -> str:
     clean_message = str(message or "").strip()
     requirement_text = str(requirement or "").strip()
-    base = f"{requirement_text} {clean_message}".strip()
 
-    # 🔥 FIX: boost short queries
-    if len(base.split()) <= 2:
-        base = f"{base} details information options"
+    if requirement_text:
+        return f"{requirement_text} {clean_message}".strip()
 
-    return base
+    return clean_message
 
 def _build_prompt(
     client,

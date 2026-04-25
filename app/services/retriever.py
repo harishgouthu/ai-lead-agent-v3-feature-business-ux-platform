@@ -1254,8 +1254,13 @@ async def retrieve_with_trace(
     ranked = sorted(score_map.items(), key=lambda x: (-x[1], x[0]))
 
     if not ranked:
-        logger.warning("Ranking empty → fallback to candidates")
-        ranked = [(eid, 0.1) for eid in candidate_ids]
+        trace_id = await _persist_trace([], [])
+        return RetrievalResult(
+            chunks=[],
+            scores=[],
+            trace_id=trace_id,
+            retrieval_ms=int((perf_counter() - started) * 1000),
+        )
 
     embedding_ids = [eid for eid, _ in ranked][:100]
 
@@ -1315,6 +1320,19 @@ async def retrieve_with_trace(
         chunks = [c for c, _ in paired]
         scores = [s for _, s in paired]
         chunks, scores = _apply_diversity_control(chunks, scores, top_k=request.top_k)
+
+        # Strict about-query cleanup
+        if is_about_query:
+            chunks_scores = [
+                (c, s)
+                for c, s in zip(chunks, scores)
+                if c.content_type == ContentTypeEnum.about
+            ]
+
+            if chunks_scores:
+                chunks = [c for c, _ in chunks_scores]
+                scores = [s for _, s in chunks_scores]
+
         if reranker and chunks:
             chunks, rerank_scores = await rerank(query, chunks, reranker)
             if rerank_scores:

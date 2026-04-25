@@ -71,8 +71,7 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
     ],
     "services": [
     ContentTypeEnum.product_detail,
-    ContentTypeEnum.use_cases,
-    ContentTypeEnum.general],
+    ContentTypeEnum.use_cases],
 
     # 🛠 Support / issues
     "support": [
@@ -1252,6 +1251,14 @@ async def retrieve_with_trace(
         score_map[eid] = (0.65 * v_score) + (0.35 * k_score)
 
     ranked = sorted(score_map.items(), key=lambda x: (-x[1], x[0]))
+
+    MIN_SCORE_THRESHOLD = 0.25
+
+    ranked = [
+        (eid, score)
+        for eid, score in ranked
+        if score >= MIN_SCORE_THRESHOLD
+    ]
 
     if not ranked:
         trace_id = await _persist_trace([], [])

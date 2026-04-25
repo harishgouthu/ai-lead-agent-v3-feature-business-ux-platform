@@ -69,7 +69,10 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
         ContentTypeEnum.product_detail,
         ContentTypeEnum.use_cases
     ],
-    "services": [ContentTypeEnum.product_detail],
+    "services": [
+    ContentTypeEnum.product_detail,
+    ContentTypeEnum.use_cases,
+    ContentTypeEnum.general],
 
     # 🛠 Support / issues
     "support": [
@@ -101,7 +104,6 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
     ContentTypeEnum.product_detail,
     ContentTypeEnum.use_cases,
     ContentTypeEnum.general,
-    ContentTypeEnum.documents,
 ],
 }
 
@@ -596,7 +598,11 @@ async def keyword_search(
         if match_count == 0:
             continue
 
-        exact_match = safe_query in text
+        query_terms = set(words)
+        text_terms = set(re.findall(r"[a-z0-9]+", text))
+
+        exact_match = query_terms.issubset(text_terms)
+        partial_overlap = len(query_terms.intersection(text_terms))
         density = match_count / len(words)
 
         length = len(text)
@@ -608,10 +614,10 @@ async def keyword_search(
         # 🔥 BASE SCORE
         # ─────────────────────────────
         score = (
-            0.5 * density +
-            0.3 * (1 if exact_match else 0) +
-            0.1 * (1 - length_penalty) +
-            0.1 * length_bonus
+                0.45 * density +
+                0.3 * (1 if exact_match else 0) +
+                0.15 * (partial_overlap / max(len(query_terms), 1)) +
+                0.1 * (1 - length_penalty)
         )
 
         if len(text) > 1500:
@@ -1097,10 +1103,7 @@ async def retrieve_with_trace(
 
     if is_about_query and normalized_intent == "general":
         intent_filters = [
-            ContentTypeEnum.about,
-            ContentTypeEnum.product_detail,
-            ContentTypeEnum.general,
-            ContentTypeEnum.documents,
+            ContentTypeEnum.about
         ]
 
     elif not intent_filters:
@@ -1234,7 +1237,7 @@ async def retrieve_with_trace(
         request.client_id,
         query,
         normalized_intent,
-        content_types=None,
+        content_types=intent_filters or None,
         limit=request.top_k * 2,
     )
     vector_score_map = {eid: float(score) for eid, score in vector_results}
@@ -1312,6 +1315,10 @@ async def retrieve_with_trace(
         chunks = [c for c, _ in paired]
         scores = [s for _, s in paired]
         chunks, scores = _apply_diversity_control(chunks, scores, top_k=request.top_k)
+        if reranker and chunks:
+            chunks, rerank_scores = await rerank(query, chunks, reranker)
+            if rerank_scores:
+                scores = rerank_scores
 
     pre_intent_chunks = list(chunks)
     pre_intent_scores = list(scores)
@@ -1324,8 +1331,15 @@ async def retrieve_with_trace(
         chunks_scores = [
             (c, s)
             for c, s in zip(chunks, scores)
-            if c.content_type == ContentTypeEnum.product_detail and "kyc" not in (c.content or "").lower() and "document" not in (c.content or "").lower()
+            if c.content_type in {
+                ContentTypeEnum.product_detail,
+                ContentTypeEnum.use_cases,
+                ContentTypeEnum.general
+            }
+               and "kyc" not in (c.content or "").lower()
+               and "document" not in (c.content or "").lower()
         ]
+
         chunks = [c for c, _ in chunks_scores]
         scores = [s for _, s in chunks_scores]
     elif normalized_intent == "contact":
@@ -1380,12 +1394,6 @@ async def retrieve_with_trace(
             chunks = pre_intent_chunks[: request.top_k]
             scores = pre_intent_scores[: request.top_k]
 
-    # ─────────────────────────────────────
-    # 🔥 FINAL HARD FALLBACK (NO HALLUCINATION GUARANTEE)
-    # ─────────────────────────────────────
-    # ─────────────────────────────────────
-    # SAFE FINAL FALLBACK
-    # ─────────────────────────────────────
     if not chunks and normalized_intent not in CRITICAL_INTENTS_NO_FALLBACK:
         logger.warning(
             "retrieval_no_relevant_chunks",

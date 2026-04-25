@@ -118,7 +118,7 @@ INTENT_PRIORITY_MAP: dict[str, list[ContentTypeEnum]] = {
 CRITICAL_INTENTS_NO_FALLBACK = {"pricing", "contact"}
 SAFE_FALLBACK_INTENT_TYPES: dict[str, list[ContentTypeEnum]] = {
     "pricing": [ContentTypeEnum.general],
-    "services": [ContentTypeEnum.product_detail, ContentTypeEnum.general],
+    "services": [ContentTypeEnum.product_detail, ContentTypeEnum.use_cases],
     "contact": [ContentTypeEnum.contact, ContentTypeEnum.general],
 }
 INTENT_KEYWORD_BOOSTS: dict[str, dict[ContentTypeEnum, float]] = {

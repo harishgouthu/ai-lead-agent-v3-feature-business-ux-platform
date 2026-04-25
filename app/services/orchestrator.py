@@ -635,7 +635,12 @@ You MUST extract ALL required documents clearly.
     # ─────────────────────────────
     formatted_chunks = []
 
-    for chunk in retrieved_chunks[:6]:
+    chunk_limit = 6
+
+    if intent == "general":
+        chunk_limit = 1
+
+    for chunk in retrieved_chunks[:chunk_limit]:
         text = str(chunk or "").strip()
         if not text:
             continue

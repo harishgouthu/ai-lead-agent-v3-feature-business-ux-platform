@@ -433,10 +433,7 @@ def classify_content(title: str, content: str) -> ContentTypeEnum:
     # ─────────────────────────────────────────────
     # ❓ 6. FAQ (CONTROLLED — FIXED)
     # ─────────────────────────────────────────────
-    if "q:" in text:
-        return ContentTypeEnum.faq
-
-    if "?" in content and len(content.split()) < 80 and "q" in text:
+    if text.strip().startswith("q:"):
         return ContentTypeEnum.faq
 
     if t.startswith(("q:", "faq", "question")):

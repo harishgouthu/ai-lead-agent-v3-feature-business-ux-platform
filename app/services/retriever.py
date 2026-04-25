@@ -113,7 +113,7 @@ INTENT_PRIORITY_MAP: dict[str, list[ContentTypeEnum]] = {
     "documents": [ContentTypeEnum.documents],
 }
 
-CRITICAL_INTENTS_NO_FALLBACK: set[str] = {"pricing", "contact", "services"}
+CRITICAL_INTENTS_NO_FALLBACK = {"pricing", "contact"}
 SAFE_FALLBACK_INTENT_TYPES: dict[str, list[ContentTypeEnum]] = {
     "pricing": [ContentTypeEnum.general],
     "services": [ContentTypeEnum.product_detail, ContentTypeEnum.general],
@@ -588,7 +588,11 @@ async def keyword_search(
         # ─────────────────────────────
         # 🔥 MATCH LOGIC
         # ─────────────────────────────
-        match_count = sum(1 for w in words if w in text)
+        match_count = sum(
+            1
+            for w in words
+            if re.search(rf"\b{re.escape(w)}\b", text)
+        )
         if match_count == 0:
             continue
 
@@ -1054,44 +1058,35 @@ async def retrieve_with_trace(
     # 🔴 SHORT QUERY FALLBACK
     # ─────────────────────────────────────
     if not query or (len(query) < 3 and not _has_numeric_query_signal(query)):
+        logger.info(
+            "short_query_detected",
+            extra={
+                "client_id": request.client_id,
+                "session_id": request.session_id,
+                "intent": normalized_intent,
+                "query": query,
+            },
+        )
+
+        # For critical intents → return empty safely
         if normalized_intent in strict_no_fallback_intents:
             trace_id = await _persist_trace([], [])
-            return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
-        fallback_rows = (
-            await db.execute(
-                select(DocumentChunk)
-                .join(Document, and_(
-                    Document.id == DocumentChunk.document_id,
-                    Document.client_id == DocumentChunk.client_id,
-                ))
-                .where(
-                    DocumentChunk.client_id == request.client_id,
-                    DocumentChunk.deleted_at.is_(None),
-                    Document.deleted_at.is_(None),
-                    DocumentChunk.document_version == Document.version,
-                    DocumentChunk.embedding_status == "indexed",
-                    DocumentChunk.embedding_id.is_not(None),
-                )
-                .order_by(DocumentChunk.id.desc())
-                .limit(1)
-            )
-        ).scalars().all()
-
-        if fallback_rows:
-            trace_id = await _persist_trace(
-                [DocumentChunkResponse.model_validate(fallback_rows[0])],
-                [0.5],
-            )
             return RetrievalResult(
-                chunks=[DocumentChunkResponse.model_validate(fallback_rows[0])],
-                scores=[0.5],
-                trace_id=trace_id,
-                retrieval_ms=int((perf_counter() - started) * 1000),
+                [],
+                [],
+                trace_id,
+                int((perf_counter() - started) * 1000),
             )
 
+        # Let orchestrator/LLM ask clarification instead of random retrieval
         trace_id = await _persist_trace([], [])
-        return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
 
+        return RetrievalResult(
+            chunks=[],
+            scores=[],
+            trace_id=trace_id,
+            retrieval_ms=int((perf_counter() - started) * 1000),
+        )
     # ─────────────────────────────────────
     # 🔥 INTENT FILTER (FINAL FIXED)
     # ─────────────────────────────────────
@@ -1185,7 +1180,7 @@ async def retrieve_with_trace(
         return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
 
     if not candidate_ids:
-        logger.error(
+        logger.warning(
             "retrieval_candidate_ids_empty",
             extra={
                 "client_id": request.client_id,
@@ -1194,40 +1189,14 @@ async def retrieve_with_trace(
             },
         )
 
-        fallback_rows = (
-            await db.execute(
-                select(DocumentChunk)
-                .join(Document, and_(
-                    Document.id == DocumentChunk.document_id,
-                    Document.client_id == DocumentChunk.client_id,
-                ))
-                .where(
-                    DocumentChunk.client_id == request.client_id,
-                    DocumentChunk.content_type == ContentTypeEnum.documents,
-                    DocumentChunk.deleted_at.is_(None),
-                    Document.deleted_at.is_(None),
-                    DocumentChunk.document_version == Document.version,
-                    DocumentChunk.embedding_status == "indexed",
-                )
-                .limit(request.top_k)
-            )
-        ).scalars().all()
-
-        if fallback_rows:
-            fallback_used = True
-            filters_for_trace = [ContentTypeEnum.documents.value]
-            chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
-            scores = [0.9] * len(fallback_rows)
-            trace_id = await _persist_trace(chunks, scores)
-            return RetrievalResult(
-                chunks=chunks,
-                scores=scores,
-                trace_id=trace_id,
-                retrieval_ms=int((perf_counter() - started) * 1000),
-            )
-
         trace_id = await _persist_trace([], [])
-        return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
+
+        return RetrievalResult(
+            chunks=[],
+            scores=[],
+            trace_id=trace_id,
+            retrieval_ms=int((perf_counter() - started) * 1000),
+        )
 
     # ─────────────────────────────────────
     # 🔥 VECTOR + KEYWORD HYBRID
@@ -1414,44 +1383,18 @@ async def retrieve_with_trace(
     # ─────────────────────────────────────
     # 🔥 FINAL HARD FALLBACK (NO HALLUCINATION GUARANTEE)
     # ─────────────────────────────────────
+    # ─────────────────────────────────────
+    # SAFE FINAL FALLBACK
+    # ─────────────────────────────────────
     if not chunks and normalized_intent not in CRITICAL_INTENTS_NO_FALLBACK:
-        logger.warning("FINAL DOCUMENT FALLBACK TRIGGERED")
-
-        fallback_rows = (
-            await db.execute(
-                select(DocumentChunk)
-                .join(Document, and_(
-                    Document.id == DocumentChunk.document_id,
-                    Document.client_id == DocumentChunk.client_id,
-                ))
-                .where(
-                    DocumentChunk.client_id == request.client_id,
-                    DocumentChunk.content_type == ContentTypeEnum.documents,
-                    DocumentChunk.deleted_at.is_(None),
-                    Document.deleted_at.is_(None),
-                    DocumentChunk.document_version == Document.version,
-                    DocumentChunk.embedding_status == "indexed",
-                )
-                .order_by(DocumentChunk.id.desc())
-                .limit(request.top_k)
-            )
-        ).scalars().all()
-
-        if fallback_rows:
-            fallback_used = True
-            filters_for_trace = [ContentTypeEnum.documents.value]
-            chunks = [DocumentChunkResponse.model_validate(r) for r in fallback_rows]
-            scores = [1.0] * len(chunks)
-
-    logger.info(
-        "retrieval_result",
-        extra={
-            "client_id": request.client_id,
-            "session_id": request.session_id,
-            "intent": normalized_intent,
-            "chunks": len(chunks),
-        },
-    )
+        logger.warning(
+            "retrieval_no_relevant_chunks",
+            extra={
+                "client_id": request.client_id,
+                "session_id": request.session_id,
+                "intent": normalized_intent,
+            },
+        )
 
     trace_id = await _persist_trace(chunks, scores)
     return RetrievalResult(

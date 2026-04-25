@@ -574,7 +574,7 @@ You MUST extract CONTACT details.
 - DO NOT include pricing details unless user explicitly asks pricing
 """
     elif intent == "product_inquiry":
-        has_requirement = bool(requirement_context.strip())
+        has_requirement = bool(str(requirement_context or "").strip())
 
         if has_requirement:
             intent_focus = """

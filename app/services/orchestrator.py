@@ -280,6 +280,8 @@ def _should_use_retrieval_first_answer(
         "general",
         "documents",
         "contact",
+        "pricing",
+        "services",
     }
 
 
@@ -1240,15 +1242,17 @@ async def _handle_lead_fsm(
             else:
                 words = raw_value.split()
 
-                if (
-                        len(words) == 1
-                        and len(words[0]) > 2
-                        and words[0].isalpha()
-                        and is_valid_name(words[0])
-                        and not _normalize_phone(words[0])
-                ):
-                    lead_data["name"] = words[0].title()
+                # Handle: "hareesh 9912897433"
+                if len(words) >= 1:
+                    possible_name = words[0]
 
+                    if (
+                            len(possible_name) > 2
+                            and possible_name.isalpha()
+                            and is_valid_name(possible_name)
+                            and not _normalize_phone(possible_name)
+                    ):
+                        lead_data["name"] = possible_name.title()
         # requirement
         if (
             len(raw_value.strip()) > 5

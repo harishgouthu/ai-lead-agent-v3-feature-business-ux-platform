@@ -500,9 +500,7 @@ def _apply_intent_correction(intent: str, message: str) -> str:
         return "pricing"
 
     normalized = str(intent or "").strip().lower()
-    if keyword_match(pricing_keywords):
-        if normalized not in {"contact", "lead_capture"}:
-            return "pricing"
+
     # Preserve already useful intents
     if normalized != "general":
         return normalized
@@ -891,25 +889,25 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
             }
         )
         return False
-    EXPLICIT_LEAD_PATTERNS = [
-        r"\bcall me\b",
-        r"\bcontact me\b",
-        r"\breach me\b",
-        r"\bcallback\b",
-        r"\bcall back\b",
+    EXPLICIT_LEAD_PHRASES = {
+        "call me",
+        "contact me",
+        "reach me",
+        "callback",
+        "call back",
 
-        r"\bdemo\b",
-        r"\bbook demo\b",
-        r"\bschedule demo\b",
-        r"\bneed demo\b",
-        r"\bwant demo\b",
+        "demo",
+        "need demo",
+        "want demo",
+        "book demo",
 
-        r"\binterested\b",
-        r"\bconsultation\b",
-        r"\btalk to sales\b",
-        r"\bspeak with sales\b",
-    ]
+        "consultation",
+        "talk to sales",
+        "speak with sales",
 
+        "speak with advisor",
+        "talk to advisor",
+    }
     if any(re.search(pattern, normalized_lower) for pattern in EXPLICIT_LEAD_PATTERNS):
         logger.info(
             "lead_trigger_explicit_signal",

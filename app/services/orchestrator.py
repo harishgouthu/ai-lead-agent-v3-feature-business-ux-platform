@@ -904,10 +904,33 @@ async def _handle_lead_fsm(
     lead_trigger_source = "fallback"
     llm_skipped_reason = None
     if not is_low_intent:
-        if intent in {"lead_capture", "contact"}:
+        if intent == "lead_capture":
             should_start_flow = True
             lead_trigger_source = "intent"
             llm_skipped_reason = "intent"
+
+        elif intent == "contact":
+            normalized_msg = raw_value.lower()
+
+            contact_info_patterns = [
+                "phone",
+                "phone number",
+                "contact",
+                "contact details",
+                "give me contact details",
+                "share contact details",
+                "email",
+                "email address",
+                "contact info",
+            ]
+
+            if any(p in normalized_msg for p in contact_info_patterns):
+                should_start_flow = False
+                lead_trigger_source = "contact_info_request"
+            else:
+                should_start_flow = True
+                lead_trigger_source = "contact_lead_flow"
+                llm_skipped_reason = "contact_lead_flow"
         elif len(raw_value.split()) <= 2:
             should_start_flow = False
             lead_trigger_source = "short_message_guard"
@@ -1023,7 +1046,12 @@ async def _handle_lead_fsm(
                     lead_data["name"] = extracted_name.title()
             else:
                 words = raw_value.split()
-                if len(words) == 1 and len(words[0]) > 2:
+
+                if (
+                        len(words) == 1
+                        and len(words[0]) > 2
+                        and not _normalize_phone(words[0])
+                ):
                     lead_data["name"] = words[0].title()
 
         # requirement

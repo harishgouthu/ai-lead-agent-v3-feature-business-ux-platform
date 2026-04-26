@@ -502,6 +502,17 @@ def _apply_intent_correction(intent: str, message: str) -> str:
                 return True
         return False
 
+    EXPLICIT_LEAD_MESSAGES = {
+        "call me",
+        "contact me",
+        "reach me",
+        "callback",
+        "call back",
+    }
+
+    if normalized_message in EXPLICIT_LEAD_MESSAGES:
+        return "lead_capture"
+
     if keyword_match(contact_keywords):
         # Don't override if user is actually describing a requirement
         if not _looks_like_requirement_or_buying_signal(message):
@@ -1115,7 +1126,7 @@ async def _handle_lead_fsm(
     # 🟢 START FLOW
     # ─────────────────────────────
     # Final safety guard: never start lead flow for informational intents
-    if intent in {"general", "services", "pricing", "contact", "documents"}:
+    if intent in {"general", "services", "pricing", "documents"}:
         should_start_flow = False
     if fsm_state == LeadFSMState.idle and should_start_flow:
         fsm_state, _ = await transition_fsm(
@@ -2154,10 +2165,7 @@ async def process_chat_message(
 
                     # ✅ FINAL FIX: use retriever output directly (NO double filtering)
                     if retrieval and retrieval.chunks:
-                        filtered_chunks = _filter_chunks_by_intent(
-                            final_intent,
-                            retrieval.chunks
-                        )
+                        filtered_chunks = retrieval.chunks
 
                         for c in filtered_chunks:
                             if getattr(c, "content", None):

@@ -262,12 +262,8 @@ def _should_use_retrieval_first_answer(
     # These intents should answer directly from retrieval
     return intent in {
         "general",
-        "pricing",
-        "services",
-        "contact",
         "documents",
-        "process",
-        "onboarding",
+        "contact",
     }
 
 
@@ -908,7 +904,7 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
         "speak with advisor",
         "talk to advisor",
     }
-    if any(re.search(pattern, normalized_lower) for pattern in EXPLICIT_LEAD_PATTERNS):
+    if any(phrase in normalized_lower for phrase in EXPLICIT_LEAD_PHRASES):
         logger.info(
             "lead_trigger_explicit_signal",
             extra={"message": normalized_message}

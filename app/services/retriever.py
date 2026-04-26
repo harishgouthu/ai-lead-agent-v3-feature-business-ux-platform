@@ -1033,7 +1033,7 @@ async def retrieve_with_trace(
     query = _normalize_query(request.query)
     normalized_intent = str(request.intent or "").strip().lower()
     strict_no_fallback_intents = {"pricing", "contact"}
-    min_score_threshold = 0.2
+    min_score_threshold = 0.25
     fallback_used = False
     filters_for_trace: list[str] = []
 

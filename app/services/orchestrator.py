@@ -897,7 +897,7 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
         logger.info(
             "lead_trigger_blocked_information_query",
             extra={
-                "message": normalized_message,
+                "user_message": normalized_message,
                 "intent": normalized_intent
             }
         )
@@ -924,7 +924,7 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
     if any(phrase in normalized_lower for phrase in EXPLICIT_LEAD_PHRASES):
         logger.info(
             "lead_trigger_explicit_signal",
-            extra={"message": normalized_message}
+            extra={"user_message": normalized_message}
         )
         return True
 

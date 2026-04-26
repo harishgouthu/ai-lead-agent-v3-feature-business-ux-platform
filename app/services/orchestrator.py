@@ -205,7 +205,10 @@ def _empty_result_response(intent: str, client_name: str) -> str:
         return f"I don’t have enough service details in context. I can arrange a quick consultation with {client_name} to recommend the right service."
     if normalized_intent == "contact":
         return f"I don’t have contact details in context right now. Share your name and phone, and {client_name} can call you back."
-    return f"{client_name} can help you. Please tell me a bit more about what you need."
+    return (
+        f"I couldn’t find exact company information in my current knowledge base. "
+        f"You can ask about services, pricing, documents, or contact details."
+    )
 
 
 def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, context_data: dict[str, Any]) -> str | None:
@@ -857,11 +860,12 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
         r"^what does\s+",
 
         # pricing info queries
-        r"^pricing$",
-        r"^pricing details$",
-        r"^price$",
-        r"^cost$",
-        r"^plans$",
+        # pricing info queries
+        r"^pricing.*",
+        r"^price.*",
+        r"^cost.*",
+        r"^plans?.*",
+        r".*pricing.*",
 
         # services/info queries
         r"^services$",
@@ -1061,6 +1065,16 @@ async def _handle_lead_fsm(
         "reach me",
         "callback",
         "call back",
+
+        "demo",
+        "need demo",
+        "want demo",
+        "book demo",
+
+        "consultation",
+        "talk to sales",
+        "speak with sales",
+
         "speak with advisor",
         "talk to advisor",
     }
@@ -1087,6 +1101,9 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     # 🟢 START FLOW
     # ─────────────────────────────
+    # Final safety guard: never start lead flow for informational intents
+    if intent in {"general", "services", "pricing", "contact", "documents"}:
+        should_start_flow = False
     if fsm_state == LeadFSMState.idle and should_start_flow:
         fsm_state, _ = await transition_fsm(
             db,

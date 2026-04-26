@@ -238,17 +238,37 @@ def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, con
     return None
 
 
-def _should_use_retrieval_first_answer(intent: str, fsm_state: LeadFSMState, retrieved_chunks: list[str]) -> bool:
-    if intent in {"product_inquiry", "pricing", "contact", "services","general"}:
+def _should_use_retrieval_first_answer(
+    intent: str,
+    fsm_state: LeadFSMState,
+    retrieved_chunks: list[str]
+) -> bool:
+    """
+    Decide when retrieval response should be returned directly
+    without unnecessary LLM generation.
+    """
+
+    # Never bypass FSM flow
+    if fsm_state in (
+        LeadFSMState.collecting,
+        LeadFSMState.confirming,
+    ):
         return False
 
-    if fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming):
+    # No usable retrieval data
+    if not retrieved_chunks:
         return False
 
-    if len(retrieved_chunks) < 2:
-        return False
-
-    return intent in {"general", "documents", "process", "onboarding"}
+    # These intents should answer directly from retrieval
+    return intent in {
+        "general",
+        "pricing",
+        "services",
+        "contact",
+        "documents",
+        "process",
+        "onboarding",
+    }
 
 
 def _build_retrieval_first_answer(client_name: str, retrieved_chunks: list[str]) -> str:
@@ -427,16 +447,28 @@ def _apply_intent_correction(intent: str, message: str) -> str:
 
     if not normalized_message:
         return "general"
+    informational_patterns = [
+        r"^what is\s+",
+        r"^who is\s+",
+        r"^tell me about\s+",
+        r"^about\s+",
+        r"^explain\s+",
+    ]
+
+    if any(re.search(pattern, normalized_message) for pattern in informational_patterns):
+        return "general"
 
     contact_keywords = {
         "contact",
-        "phone",
+        "contact me",
         "phone number",
-        "call",
+        "call me",
         "email",
-        "reach",
+        "reach me",
         "reach out",
         "whatsapp",
+        "callback",
+        "call back",
     }
 
     pricing_keywords = {
@@ -458,16 +490,19 @@ def _apply_intent_correction(intent: str, message: str) -> str:
                 return True
         return False
 
-    # Contact override
     if keyword_match(contact_keywords):
-        return "contact"
+        # Don't override if user is actually describing a requirement
+        if not _looks_like_requirement_or_buying_signal(message):
+            return "contact"
 
     # Pricing override
     if keyword_match(pricing_keywords):
         return "pricing"
 
     normalized = str(intent or "").strip().lower()
-
+    if keyword_match(pricing_keywords):
+        if normalized not in {"contact", "lead_capture"}:
+            return "pricing"
     # Preserve already useful intents
     if normalized != "general":
         return normalized
@@ -814,6 +849,73 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
     """
     normalized_intent = str(intent or "").strip().lower()
     normalized_message = str(message or "").strip()
+    normalized_lower = normalized_message.lower()
+
+    # Prevent informational/company-definition queries
+    INFORMATIONAL_PATTERNS = [
+        # company/info queries
+        r"^what is\s+",
+        r"^who is\s+",
+        r"^tell me about\s+",
+        r"^about\s+",
+        r"^explain\s+",
+        r"^define\s+",
+        r"^what does\s+",
+
+        # pricing info queries
+        r"^pricing$",
+        r"^pricing details$",
+        r"^price$",
+        r"^cost$",
+        r"^plans$",
+
+        # services/info queries
+        r"^services$",
+        r"^services offered$",
+        r"^features$",
+        r"^products$",
+
+        # documentation queries
+        r"^documents$",
+        r"^documentation$",
+        r"^faq$",
+        r"^support$",
+    ]
+
+    if any(re.search(pattern, normalized_lower) for pattern in INFORMATIONAL_PATTERNS):
+        logger.info(
+            "lead_trigger_blocked_information_query",
+            extra={
+                "message": normalized_message,
+                "intent": normalized_intent
+            }
+        )
+        return False
+    EXPLICIT_LEAD_PATTERNS = [
+        r"\bcall me\b",
+        r"\bcontact me\b",
+        r"\breach me\b",
+        r"\bcallback\b",
+        r"\bcall back\b",
+
+        r"\bdemo\b",
+        r"\bbook demo\b",
+        r"\bschedule demo\b",
+        r"\bneed demo\b",
+        r"\bwant demo\b",
+
+        r"\binterested\b",
+        r"\bconsultation\b",
+        r"\btalk to sales\b",
+        r"\bspeak with sales\b",
+    ]
+
+    if any(re.search(pattern, normalized_lower) for pattern in EXPLICIT_LEAD_PATTERNS):
+        logger.info(
+            "lead_trigger_explicit_signal",
+            extra={"message": normalized_message}
+        )
+        return True
 
     if normalized_intent == "lead_capture":
         logger.info(
@@ -880,6 +982,7 @@ YES or NO
         )
         return False
 # ── FSM handler ────────────────────────────────────────────────────────────────
+
 async def _handle_lead_fsm(
     db: AsyncSession,
     session: ChatSession,
@@ -1058,36 +1161,55 @@ async def _handle_lead_fsm(
             lead_data["phone"] = phone_match
 
         # name
+        # name
         if "name" not in lead_data:
+
+            INVALID_NAME_PATTERNS = [
+                r"^what is\s+",
+                r"^who is\s+",
+                r"^tell me about\s+",
+                r"^about\s+",
+                r"^explain\s+",
+                r"^price",
+                r"^pricing",
+                r"^services",
+                r"^contact",
+            ]
+
+            def is_valid_name(value: str) -> bool:
+                val = value.lower().strip()
+
+                if any(re.search(p, val) for p in INVALID_NAME_PATTERNS):
+                    return False
+
+                if any(char.isdigit() for char in val):
+                    return False
+
+                if len(val.split()) > 4:
+                    return False
+
+                return True
+
             name_match = re.search(
                 r"\b(?:my name is|i am|this is)\s+([A-Za-z][A-Za-z\-' ]{0,48})\b",
                 raw_value,
                 flags=re.IGNORECASE,
             )
+
             if name_match:
                 extracted_name = name_match.group(1).strip(" .,!?")
-                if extracted_name:
+
+                if extracted_name and is_valid_name(extracted_name):
                     lead_data["name"] = extracted_name.title()
+
             else:
                 words = raw_value.split()
-
-                QUESTION_WORDS = {
-                    "what",
-                    "who",
-                    "where",
-                    "when",
-                    "why",
-                    "how",
-                    "pricing",
-                    "services",
-                    "contact",
-                }
 
                 if (
                         len(words) == 1
                         and len(words[0]) > 2
                         and words[0].isalpha()
-                        and words[0].lower() not in QUESTION_WORDS
+                        and is_valid_name(words[0])
                         and not _normalize_phone(words[0])
                 ):
                     lead_data["name"] = words[0].title()
@@ -1173,15 +1295,43 @@ async def _handle_lead_fsm(
 
         elif next_field == "name":
             value = raw_value.strip().title()
-            if len(value) < 2:
+
+            INVALID_NAME_PATTERNS = [
+                r"^what is\s+",
+                r"^who is\s+",
+                r"^tell me about\s+",
+                r"^about\s+",
+                r"^pricing",
+                r"^services",
+                r"^contact",
+                r"^explain",
+            ]
+
+            if (
+                    len(value) < 2
+                    or any(
+                re.search(pattern, raw_value.lower())
+                for pattern in INVALID_NAME_PATTERNS
+            )
+                    or any(char.isdigit() for char in raw_value)
+            ):
                 context_data["validation_error"] = "invalid_name"
                 retry_count += 1
                 context_data["retry_count"] = retry_count
+
                 if retry_count > 3:
-                    logger.warning("fsm_retry_limit_reached", extra={"session_id": str(session.id), "state": fsm_state.value})
+                    logger.warning(
+                        "fsm_retry_limit_reached",
+                        extra={
+                            "session_id": str(session.id),
+                            "state": fsm_state.value
+                        }
+                    )
+
                     context_data["retry_count"] = 0
                     context_data["next_field"] = required_fields[0]
                     context_data["lead_data"] = {}
+
                     fsm_state, _ = await transition_fsm(
                         db,
                         FSMTransitionRequest(
@@ -1192,9 +1342,10 @@ async def _handle_lead_fsm(
                             payload={"field": "name"},
                         ),
                     )
-                    return fsm_state, context_data
-                return fsm_state, context_data
 
+                    return fsm_state, context_data
+
+                return fsm_state, context_data
         context_data.pop("validation_error", None)
         context_data["retry_count"] = 0
 

@@ -173,11 +173,24 @@ def _generate_suggestions_from_chunks(chunks: list[str]) -> list[str]:
     return _normalize_suggestions(candidates)
 
 
-def _is_weak_retrieval(chunks: list[str]) -> bool:
+def _is_weak_retrieval(
+    chunks: list[str],
+    intent: str = "general"
+) -> bool:
     if not chunks:
         return True
+
+    normalized_intent = str(intent or "").strip().lower()
+
+    # For contact/pricing queries,
+    # even one short chunk is usually enough
+    if normalized_intent in {"contact", "pricing"}:
+        return False
+
+    # General informational queries need stronger context
     if len(chunks) < 2:
         return True
+
     avg_len = sum(len(c or "") for c in chunks) / len(chunks)
     return avg_len < 40
 
@@ -2182,7 +2195,7 @@ async def process_chat_message(
                     )
             # ---------------- FINAL DECISION ----------------
             if not assistant_text:
-                weak_retrieval = _is_weak_retrieval(retrieved_chunks)
+                weak_retrieval = _is_weak_retrieval(retrieved_chunks,final_intent)
                 if weak_retrieval:
                     logger.info(
                         "weak_retrieval_detected",
@@ -2258,7 +2271,23 @@ async def process_chat_message(
 
             # ---------------- SAFETY ----------------
             if not assistant_text:
-                assistant_text = f"{client_name} can assist you further."
+                if final_intent == "general":
+                    assistant_text = (
+                        "I couldn’t find detailed company information right now. "
+                        "You can ask about services, pricing, documents, or contact details."
+                    )
+                elif final_intent == "pricing":
+                    assistant_text = (
+                        "I couldn’t find exact pricing details right now. "
+                        "You can ask about pricing plans or share your requirement."
+                    )
+                elif final_intent == "contact":
+                    assistant_text = (
+                        "I couldn’t find contact details right now. "
+                        "You can ask for phone, email, or office information."
+                    )
+                else:
+                    assistant_text = f"{client_name} can assist you further."
 
             # ---------------- SAVE ----------------
             db.add(

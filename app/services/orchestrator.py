@@ -239,7 +239,7 @@ def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, con
 
 
 def _should_use_retrieval_first_answer(intent: str, fsm_state: LeadFSMState, retrieved_chunks: list[str]) -> bool:
-    if intent in {"product_inquiry", "pricing", "contact", "services"}:
+    if intent in {"product_inquiry", "pricing", "contact", "services","general"}:
         return False
 
     if fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming):
@@ -815,7 +815,7 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
     normalized_intent = str(intent or "").strip().lower()
     normalized_message = str(message or "").strip()
 
-    if normalized_intent in {"lead_capture", "contact"}:
+    if normalized_intent == "lead_capture":
         logger.info(
             "lead_trigger_decision",
             extra={"decision": True, "reason": "intent_fast_path", "intent": normalized_intent},
@@ -958,12 +958,20 @@ async def _handle_lead_fsm(
     else:
         llm_skipped_reason = "intent"
 
+    EXPLICIT_LEAD_PHRASES = {
+        "call me",
+        "contact me",
+        "reach me",
+        "callback",
+        "call back",
+        "speak with advisor",
+        "talk to advisor",
+    }
+
     if (
-        not should_start_flow
-        and fsm_state == LeadFSMState.idle
-        and len(raw_value.split()) <= 3
-        and raw_value
-        and intent in {"lead_capture", "contact"}
+            not should_start_flow
+            and fsm_state == LeadFSMState.idle
+            and raw_value.lower().strip() in EXPLICIT_LEAD_PHRASES
     ):
         should_start_flow = True
         lead_trigger_source = "fallback"
@@ -1008,7 +1016,13 @@ async def _handle_lead_fsm(
     if fsm_state == LeadFSMState.collecting:
 
         # 🔥 ONLY reset if no data collected AND bot is not actively waiting for a field
-        QUESTION_INTENTS = {"general", "faq", "about", "pricing", "services", "contact"}
+        QUESTION_INTENTS = {
+            "general",
+            "pricing",
+            "services",
+            "contact",
+            "product_inquiry",
+        }
 
         if intent in QUESTION_INTENTS and not lead_data and not should_start_flow:
             if context_data.get("next_field"):
@@ -1057,9 +1071,23 @@ async def _handle_lead_fsm(
             else:
                 words = raw_value.split()
 
+                QUESTION_WORDS = {
+                    "what",
+                    "who",
+                    "where",
+                    "when",
+                    "why",
+                    "how",
+                    "pricing",
+                    "services",
+                    "contact",
+                }
+
                 if (
                         len(words) == 1
                         and len(words[0]) > 2
+                        and words[0].isalpha()
+                        and words[0].lower() not in QUESTION_WORDS
                         and not _normalize_phone(words[0])
                 ):
                     lead_data["name"] = words[0].title()

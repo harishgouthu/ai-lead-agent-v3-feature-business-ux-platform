@@ -910,6 +910,7 @@ def _is_contact_query(q: str) -> bool:
 
 def _apply_content_type_score_bias(
     *,
+    query,
     intent: str,
     content_type: ContentTypeEnum | None,
     score: float,
@@ -918,10 +919,25 @@ def _apply_content_type_score_bias(
     boosted = float(score)
 
     if normalized_intent == "general":
-        if content_type in {ContentTypeEnum.product_detail, ContentTypeEnum.use_cases}:
-            boosted *= 1.12
-        elif content_type == ContentTypeEnum.faq:
-            boosted *= 0.8
+        if _is_about_query(query):
+            if content_type == ContentTypeEnum.about:
+                boosted *= 1.3
+            elif content_type in {
+                ContentTypeEnum.product_detail,
+                ContentTypeEnum.use_cases
+            }:
+                boosted *= 0.9
+            elif content_type == ContentTypeEnum.faq:
+                boosted *= 0.75
+
+        else:
+            if content_type in {
+                ContentTypeEnum.product_detail,
+                ContentTypeEnum.use_cases
+            }:
+                boosted *= 1.12
+            elif content_type == ContentTypeEnum.faq:
+                boosted *= 0.8
 
     return boosted
 
@@ -1303,12 +1319,19 @@ async def retrieve_with_trace(
         if not row:
             continue
 
-        adjusted_score = _apply_soft_score(
+        base_adjusted_score = _apply_soft_score(
             base_score=score,
             content_type=row.content_type,
             preferred_types=preferred_types,
             chunk_content=row.content or "",
             requirement_terms=requirement_terms,
+        )
+
+        adjusted_score = _apply_content_type_score_bias(
+            query=query,
+            intent=normalized_intent,
+            content_type=row.content_type,
+            score=base_adjusted_score,
         )
         chunks.append(DocumentChunkResponse.model_validate(row))
         scores.append(adjusted_score)
@@ -1359,8 +1382,7 @@ async def retrieve_with_trace(
             for c, s in zip(chunks, scores)
             if c.content_type in {
                 ContentTypeEnum.product_detail,
-                ContentTypeEnum.use_cases,
-                ContentTypeEnum.general
+                ContentTypeEnum.use_cases
             }
                and "kyc" not in (c.content or "").lower()
                and "document" not in (c.content or "").lower()

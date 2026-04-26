@@ -193,7 +193,7 @@ def _filter_chunks_by_intent(intent: str, chunks: list[Any]) -> list[Any]:
         if chunk_type in allowed:
             filtered.append(chunk)
     if not filtered:
-        return chunks
+        return []
     return filtered
 
 
@@ -926,15 +926,12 @@ async def _handle_lead_fsm(
             normalized_msg = raw_value.lower()
 
             contact_info_patterns = [
-                "phone",
                 "phone number",
-                "contact",
                 "contact details",
+                "contact info",
+                "email address",
                 "give me contact details",
                 "share contact details",
-                "email",
-                "email address",
-                "contact info",
             ]
 
             if any(p in normalized_msg for p in contact_info_patterns):

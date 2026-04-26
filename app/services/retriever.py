@@ -843,6 +843,7 @@ def _is_about_query(q: str) -> bool:
     return any(phrase in q for phrase in [
         "what is",
         "who is",
+        "who are you",
         "about",
         "about us",
         "your company",

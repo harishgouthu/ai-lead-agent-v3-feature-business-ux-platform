@@ -553,7 +553,20 @@ STRICT RULES:
     # ─────────────────────────────
     intent_focus = ""
 
-    if intent == "pricing":
+    if intent == "general":
+        intent_focus = """
+    You MUST answer only company/about related questions.
+
+    RULES:
+    - Focus only on company overview/about information
+    - Do NOT include pricing unless explicitly asked
+    - Do NOT include contact details unless explicitly asked
+    - Do NOT include locations unless explicitly asked
+    - Do NOT include service listings unless explicitly asked
+    - Keep the response concise and direct
+    """
+
+    elif intent == "pricing":
         intent_focus = """
 You MUST extract ALL PRICING details.
 
@@ -1941,9 +1954,15 @@ async def process_chat_message(
 
                     # ✅ FINAL FIX: use retriever output directly (NO double filtering)
                     if retrieval and retrieval.chunks:
-                        for c in retrieval.chunks:
+                        filtered_chunks = _filter_chunks_by_intent(
+                            final_intent,
+                            retrieval.chunks
+                        )
+
+                        for c in filtered_chunks:
                             if getattr(c, "content", None):
                                 retrieved_chunks.append(c.content)
+
                             if getattr(c, "id", None):
                                 retrieved_chunk_ids.append(int(c.id))
                     else:

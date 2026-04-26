@@ -845,7 +845,7 @@ def _is_about_query(q: str) -> bool:
         "who is",
         "about",
         "about us",
-        "company",
+        "your company",
         "company info",
         "company information",
         "overview",

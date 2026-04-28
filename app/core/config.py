@@ -80,6 +80,7 @@ class Settings(BaseSettings):
     supabase_url: str = Field(default="")
     supabase_key: str = Field(default="")
     supabase_bucket: str = Field(default="ai-lead-agent")
+    encryption_key: str
 
     @model_validator(mode='after')
     def validate_production_security(self) -> 'Settings':

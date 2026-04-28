@@ -21,7 +21,7 @@ Security:
 Design:
   - Always returns 200 to Meta immediately (Meta retries on non-200)
   - Errors are logged but don't surface to Meta (prevent retry storms)
-  - Client resolved by phone_number_id stored in notification_config
+  - Client resolved via WhatsAppIntegration model using phone_number_id
   - Shares the same process_chat_message orchestrator as the web chat endpoint
   - db.commit() called per message so partial batch success is preserved
 """
@@ -35,11 +35,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import verify_hmac_signature
-from app.db.models import ChannelEnum, Client
+from app.db.models import ChannelEnum, Client, WhatsAppIntegration
 from app.db.session import get_db
 from app.services.orchestrator import process_chat_message
 from app.services.whatsapp import whatsapp_service
 from app.core.redis_pool import get_redis_pool
+from app.core.encryption import decrypt_token
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -74,22 +75,32 @@ async def verify_webhook(
 
 # ── Client resolution ──────────────────────────────────────────────────────────
 
-async def _resolve_client(db: AsyncSession, value: dict) -> Client | None:
+
+
+
+async def _resolve_client(
+    db: AsyncSession,
+    value: dict
+) -> tuple[Client | None, WhatsAppIntegration | None]:
     """
-    Resolve which tenant owns this inbound WhatsApp message.
+    Resolve tenant from inbound WhatsApp webhook.
 
     Resolution order:
-      1. Explicit client_id in metadata (set by advanced integrations)
-      2. Match phone_number_id from notification_config
-      3. Match display_phone_number from notification_config
+    1. Explicit client_id (optional advanced integrations)
+    2. phone_number_id -> WhatsAppIntegration lookup
+    3. display_phone_number fallback
 
-    Step 2/3 uses direct lookup against JSON fields in clients.notification_config.
-    An expression index is added in Alembic to keep this O(1)-like lookup behavior.
+    Returns:
+        (client, integration)
     """
+
     metadata = value.get("metadata", {})
 
-    # ── 1. Explicit client_id ─────────────────────────────────────────────────
+    # ---------------------------------------------------
+    # 1) Explicit client_id override (optional)
+    # ---------------------------------------------------
     explicit_client_id = metadata.get("client_id") or value.get("client_id")
+
     if explicit_client_id:
         client = (
             await db.execute(
@@ -99,52 +110,56 @@ async def _resolve_client(db: AsyncSession, value: dict) -> Client | None:
                 )
             )
         ).scalar_one_or_none()
+
         if client:
-            return client
+            integration = (
+                await db.execute(
+                    select(WhatsAppIntegration).where(
+                        WhatsAppIntegration.client_id == client.id,
+                        WhatsAppIntegration.is_active.is_(True),
+                    )
+                )
+            ).scalar_one_or_none()
 
-    # ── 2 & 3. Match by phone identifiers via indexed JSON expression lookup ─
+            return client, integration
+
+    # ---------------------------------------------------
+    # 2) Primary lookup → phone_number_id
+    # ---------------------------------------------------
     phone_number_id = metadata.get("phone_number_id")
-    display_phone_number = metadata.get("display_phone_number")
-
-    if not phone_number_id and not display_phone_number:
-        return None
 
     if phone_number_id:
-        client = (
+        integration = (
             await db.execute(
-                select(Client).where(
-                    Client.is_active.is_(True),
-                    Client.notification_config["whatsapp_phone_number_id"].as_string() == phone_number_id,
+                select(WhatsAppIntegration).where(
+                    WhatsAppIntegration.phone_number_id == phone_number_id,
+                    WhatsAppIntegration.is_active.is_(True),
                 )
             )
         ).scalar_one_or_none()
-        if client:
-            return client
+
+        if integration:
+            return integration.client, integration
+
+    # ---------------------------------------------------
+    # 3) Fallback → display phone number
+    # ---------------------------------------------------
+    display_phone_number = metadata.get("display_phone_number")
 
     if display_phone_number:
-        client = (
+        integration = (
             await db.execute(
-                select(Client).where(
-                    Client.is_active.is_(True),
-                    Client.notification_config["display_phone_number"].as_string() == display_phone_number,
+                select(WhatsAppIntegration).where(
+                    WhatsAppIntegration.business_phone_number == display_phone_number,
+                    WhatsAppIntegration.is_active.is_(True),
                 )
             )
         ).scalar_one_or_none()
-        if client:
-            return client
 
-    return None
+        if integration:
+            return integration.client, integration
 
-
-def _is_duplicate_message_id(message_id: str, seen_message_ids: set[str]) -> bool:
-    normalized = message_id.strip()
-    if not normalized:
-        return False
-    if normalized in seen_message_ids:
-        return True
-    seen_message_ids.add(normalized)
-    return False
-
+    return None, None
 
 # ── Inbound message handler ────────────────────────────────────────────────────
 
@@ -185,7 +200,7 @@ async def whatsapp_webhook(
     processed = 0
     skipped = 0
 
-    # ✅ global redis reuse
+    # Global Redis reuse
     redis = await get_redis_pool()
 
     for entry in payload.get("entry", []):
@@ -193,13 +208,20 @@ async def whatsapp_webhook(
 
             value = change.get("value", {})
 
-            # Optional: ignore delivery/read statuses
+            # Ignore delivery/read receipts
             if value.get("statuses"):
                 continue
 
-            client = await _resolve_client(db, value)
+            # ✅ updated multi-tenant resolution
+            client, integration = await _resolve_client(db, value)
 
-            if client is None:
+            if client is None or integration is None:
+                logger.warning(
+                    "whatsapp_client_resolution_failed",
+                    extra={
+                        "metadata": value.get("metadata", {})
+                    }
+                )
                 skipped += 1
                 continue
 
@@ -213,7 +235,7 @@ async def whatsapp_webhook(
                     skipped += 1
                     continue
 
-                # ✅ Redis duplicate prevention
+                # Redis duplicate prevention
                 duplicate_key = f"wa_msg:{message_id}"
 
                 already_processed = await redis.get(duplicate_key)
@@ -242,12 +264,20 @@ async def whatsapp_webhook(
                         channel=ChannelEnum.whatsapp,
                     )
 
+                    # ✅ send reply using tenant-specific credentials
                     if response and response.message:
                         try:
+                            decrypted_token = decrypt_token(
+                                integration.encrypted_access_token
+                            )
+
                             await whatsapp_service.send_text(
                                 to=external_id,
-                                text=response.message
+                                text=response.message,
+                                access_token=decrypted_token,
+                                phone_number_id=integration.phone_number_id,
                             )
+
                         except Exception as wa_exc:
                             logger.exception(
                                 "whatsapp_reply_send_failed: %s",

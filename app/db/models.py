@@ -237,6 +237,11 @@ class Client(Base):
     notification_deliveries: Mapped[list["NotificationDelivery"]] = relationship(
         back_populates="client", cascade="all, delete-orphan", passive_deletes=True
     )
+    whatsapp_integrations: Mapped[list["WhatsAppIntegration"]] = relationship(
+        back_populates="client",
+        cascade="all, delete-orphan",
+        passive_deletes=True
+    )
 
 
 class RefreshToken(Base):
@@ -710,7 +715,11 @@ class ChatSession(Base):
         String(36), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
     )
     channel:     Mapped[ChannelEnum]  = mapped_column(Enum(ChannelEnum), default=ChannelEnum.web, nullable=False)
-    external_id: Mapped[str | None]   = mapped_column(String(255), index=True, nullable=True)
+    external_id: Mapped[str] = mapped_column(
+        String(255),
+        index=True,
+        nullable=False
+    )
 
     lead_fsm_state: Mapped[LeadFSMState]   = mapped_column(
         Enum(LeadFSMState), default=LeadFSMState.idle, nullable=False
@@ -1194,6 +1203,8 @@ class RateLimitLog(Base):
 
     client_id: Mapped[str] = mapped_column(
         String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
         index=True
     )
 
@@ -1217,4 +1228,90 @@ class RateLimitLog(Base):
 
     __table_args__ = (
         Index("ix_rate_limit_lookup", "client_id", "ip_address", "window_start"),
+    )
+
+
+
+class WhatsAppIntegration(Base):
+    __tablename__ = "whatsapp_integrations"
+
+    id = mapped_column(Integer, primary_key=True)
+
+    client_id = mapped_column(
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+
+    phone_number_id = mapped_column(
+        String(255),
+        nullable=False,
+        unique=True
+    )
+
+    whatsapp_business_account_id = mapped_column(
+        String(255),
+        nullable=False
+    )
+
+    business_phone_number = mapped_column(
+        String(30),
+        nullable=False
+    )
+
+    encrypted_access_token = mapped_column(
+        Text,
+        nullable=False
+    )
+
+    token_expires_at = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    webhook_verify_token = mapped_column(
+        String(255),
+        nullable=True
+    )
+
+    webhook_status = mapped_column(
+        String(50),
+        default="pending"
+    )
+
+    business_name = mapped_column(
+        String(255),
+        nullable=True
+    )
+
+    display_name = mapped_column(
+        String(255),
+        nullable=True
+    )
+
+    is_active = mapped_column(
+        Boolean,
+        default=True
+    )
+
+    created_at = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow
+    )
+    updated_at = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow
+    )
+    client: Mapped["Client"] = relationship(
+        back_populates="whatsapp_integrations"
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "client_id",
+            "business_phone_number",
+            name="uq_client_whatsapp_number"
+        ),
     )

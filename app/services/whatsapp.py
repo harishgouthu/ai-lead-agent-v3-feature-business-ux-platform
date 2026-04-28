@@ -30,7 +30,7 @@ import logging
 
 import httpx
 
-from app.core.config import get_settings
+
 
 logger = logging.getLogger(__name__)
 
@@ -72,29 +72,22 @@ class WhatsAppService:
             "Content-Type": "application/json",
         }
 
-    async def send_text(self, to: str, text: str) -> str | None:
+    async def send_text(
+            self,
+            to: str,
+            text: str,
+            access_token: str,
+            phone_number_id: str,
+    ) -> str | None:
         """
-        Send a plain text WhatsApp message.
-
-        Args:
-            to:   Recipient phone number in E.164 format (e.g. "+919876543210")
-            text: Message body (max 4096 chars per Meta spec)
-
-        Returns:
-            str  — Meta message ID on success
-            None — if WhatsApp not configured (silently skipped)
-
-        Raises:
-            WhatsAppServiceError — on API errors (non-2xx response)
+        Send tenant-specific WhatsApp text message.
         """
-        settings = get_settings()
 
-        if not settings.whatsapp_access_token or not settings.whatsapp_phone_number_id:
-            logger.info(
-                "WhatsApp send skipped — WHATSAPP_ACCESS_TOKEN or "
-                "WHATSAPP_PHONE_NUMBER_ID not configured."
-            )
-            return None
+        if not access_token:
+            raise WhatsAppServiceError("Access token is missing.")
+
+        if not phone_number_id:
+            raise WhatsAppServiceError("Phone number ID is missing.")
 
         if not to or not to.strip():
             raise WhatsAppServiceError("Recipient phone number is empty.")
@@ -102,44 +95,71 @@ class WhatsAppService:
         if not text or not text.strip():
             raise WhatsAppServiceError("Message text is empty.")
 
-        # Truncate to Meta's 4096 char limit
         if len(text) > 4096:
             logger.warning(
-                "WhatsApp message truncated to 4096 chars (original=%d chars)", len(text)
+                "WhatsApp message truncated to 4096 chars (original=%d chars)",
+                len(text)
             )
             text = text[:4093] + "..."
 
-        url = self._get_url(settings.whatsapp_phone_number_id)
-        headers = self._get_headers(settings.whatsapp_access_token)
+        url = self._get_url(phone_number_id)
+        headers = self._get_headers(access_token)
+
         payload = {
             "messaging_product": "whatsapp",
             "to": to.strip(),
             "type": "text",
-            "text": {"body": text},
+            "text": {
+                "body": text
+            },
         }
 
         try:
             client = _get_http_client()
-            response = await client.post(url, headers=headers, json=payload)
+
+            response = await client.post(
+                url,
+                headers=headers,
+                json=payload
+            )
+
         except httpx.TimeoutException as exc:
-            logger.error("WhatsApp API timeout: to=%s error=%s", to, exc)
-            raise WhatsAppServiceError(f"WhatsApp API timeout: {exc}") from exc
+            logger.error(
+                "WhatsApp API timeout: to=%s error=%s",
+                to,
+                exc
+            )
+            raise WhatsAppServiceError(
+                f"WhatsApp API timeout: {exc}"
+            ) from exc
+
         except httpx.RequestError as exc:
-            logger.error("WhatsApp API connection error: to=%s error=%s", to, exc)
-            raise WhatsAppServiceError(f"WhatsApp API connection error: {exc}") from exc
+            logger.error(
+                "WhatsApp API connection error: to=%s error=%s",
+                to,
+                exc
+            )
+            raise WhatsAppServiceError(
+                f"WhatsApp API connection error: {exc}"
+            ) from exc
 
         if response.status_code >= 400:
             body = response.text[:300]
+
             logger.error(
                 "WhatsApp API error: to=%s status=%d body=%s",
-                to, response.status_code, body,
+                to,
+                response.status_code,
+                body,
             )
+
             raise WhatsAppServiceError(
                 f"WhatsApp API returned HTTP {response.status_code}: {body}",
                 status_code=response.status_code,
             )
 
         data = response.json()
+
         message_id = (
             data.get("messages", [{}])[0].get("id")
             if data.get("messages")
@@ -148,70 +168,88 @@ class WhatsAppService:
 
         logger.info(
             "WhatsApp message sent: to=%s message_id=%s",
-            to, message_id,
+            to,
+            message_id,
         )
+
         return message_id
 
     async def send_template(
-        self,
-        to: str,
-        template_name: str,
-        language_code: str = "en_US",
-        components: list | None = None,
+            self,
+            to: str,
+            template_name: str,
+            access_token: str,
+            phone_number_id: str,
+            language_code: str = "en_US",
+            components: list | None = None,
     ) -> str | None:
         """
-        Send a WhatsApp template message.
-        Templates must be pre-approved in Meta Business Manager.
-
-        Args:
-            to:            Recipient in E.164 format
-            template_name: Approved template name
-            language_code: Template language (default: en_US)
-            components:    Template variable components (optional)
-
-        Returns:
-            str  — Meta message ID on success
-            None — if WhatsApp not configured
+        Send tenant-specific WhatsApp template message.
         """
-        settings = get_settings()
 
-        if not settings.whatsapp_access_token or not settings.whatsapp_phone_number_id:
-            logger.info("WhatsApp template send skipped — not configured.")
-            return None
+        if not access_token:
+            raise WhatsAppServiceError("Access token is missing.")
 
-        url = self._get_url(settings.whatsapp_phone_number_id)
-        headers = self._get_headers(settings.whatsapp_access_token)
+        if not phone_number_id:
+            raise WhatsAppServiceError("Phone number ID is missing.")
+
+        if not to or not to.strip():
+            raise WhatsAppServiceError("Recipient phone number is empty.")
+
+        url = self._get_url(phone_number_id)
+        headers = self._get_headers(access_token)
+
         payload: dict = {
             "messaging_product": "whatsapp",
             "to": to.strip(),
             "type": "template",
             "template": {
                 "name": template_name,
-                "language": {"code": language_code},
+                "language": {
+                    "code": language_code
+                },
             },
         }
+
         if components:
             payload["template"]["components"] = components
 
         try:
             client = _get_http_client()
-            response = await client.post(url, headers=headers, json=payload)
+
+            response = await client.post(
+                url,
+                headers=headers,
+                json=payload
+            )
+
         except httpx.RequestError as exc:
-            logger.error("WhatsApp template API error: to=%s error=%s", to, exc)
-            raise WhatsAppServiceError(f"WhatsApp API error: {exc}") from exc
+            logger.error(
+                "WhatsApp template API error: to=%s error=%s",
+                to,
+                exc
+            )
+            raise WhatsAppServiceError(
+                f"WhatsApp API error: {exc}"
+            ) from exc
 
         if response.status_code >= 400:
             body = response.text[:300]
+
             logger.error(
                 "WhatsApp template API error: to=%s status=%d body=%s",
-                to, response.status_code, body,
+                to,
+                response.status_code,
+                body,
             )
+
             raise WhatsAppServiceError(
                 f"WhatsApp template API returned HTTP {response.status_code}: {body}",
                 status_code=response.status_code,
             )
 
         data = response.json()
+
         message_id = (
             data.get("messages", [{}])[0].get("id")
             if data.get("messages")
@@ -220,10 +258,12 @@ class WhatsAppService:
 
         logger.info(
             "WhatsApp template sent: to=%s template=%s message_id=%s",
-            to, template_name, message_id,
+            to,
+            template_name,
+            message_id,
         )
-        return message_id
 
+        return message_id
 
 # ── Singleton ──────────────────────────────────────────────────────────────────
 

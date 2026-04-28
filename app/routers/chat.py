@@ -173,7 +173,10 @@ async def chat(
 
     start_time = time.perf_counter()
     request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
-    session_id = payload.session_external_id
+    session_id = (
+            payload.session_external_id
+            or f"web_{uuid.uuid4().hex}"
+    )
     session_key = f"chat_lock:{client_id}:{session_id}"
 
     settings = get_settings()

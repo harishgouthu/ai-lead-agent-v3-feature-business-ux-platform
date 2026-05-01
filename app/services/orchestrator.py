@@ -2312,9 +2312,27 @@ async def process_chat_message(
             )
 
             # ---------------- LEAD SAVE ----------------
+            # ---------------- LEAD SAVE ----------------
             lead_data = context_data.get("lead_data", {})
+
             phone = _normalize_phone(lead_data.get("phone", ""))
             name = str(lead_data.get("name", "")).strip()
+
+            # =====================================================
+            # 🔥 FIX: SUPPORT OLD USERS ("call me" case)
+            # =====================================================
+            if not (phone and name):
+                existing_lead_result = await db.execute(
+                    select(Lead).where(
+                        Lead.client_id == client_id,
+                        Lead.session_id == session_id
+                    )
+                )
+                existing_lead = existing_lead_result.scalar_one_or_none()
+
+                if existing_lead:
+                    phone = existing_lead.phone
+                    name = existing_lead.name
 
             from sqlalchemy import func
 

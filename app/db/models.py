@@ -106,6 +106,7 @@ class ContentTypeEnum(str, enum.Enum):
 class ChannelEnum(str, enum.Enum):
     web      = "web"
     whatsapp = "whatsapp"
+    telegram = "telegram"
 
 
 class MessageRole(str, enum.Enum):
@@ -238,6 +239,11 @@ class Client(Base):
         back_populates="client", cascade="all, delete-orphan", passive_deletes=True
     )
     whatsapp_integrations: Mapped[list["WhatsAppIntegration"]] = relationship(
+        back_populates="client",
+        cascade="all, delete-orphan",
+        passive_deletes=True
+    )
+    telegram_integrations: Mapped[list["TelegramIntegration"]] = relationship(
         back_populates="client",
         cascade="all, delete-orphan",
         passive_deletes=True
@@ -1309,9 +1315,55 @@ class WhatsAppIntegration(Base):
     )
 
     __table_args__ = (
+
+        # ✅ Prevent same business number under same client
         UniqueConstraint(
             "client_id",
             "business_phone_number",
             name="uq_client_whatsapp_number"
         ),
+
+        # ✅ Fast webhook lookup (VERY IMPORTANT)
+        Index(
+            "ix_whatsapp_phone_number_id",
+            "phone_number_id"
+        ),
+
+        # ✅ Optional: enforce one WABA per client (if your business logic requires)
+        UniqueConstraint(
+            "client_id",
+            "whatsapp_business_account_id",
+            name="uq_client_waba"
+        ),
     )
+
+
+
+class TelegramIntegration(Base):
+    __tablename__ = "telegram_integrations"
+
+    id = mapped_column(Integer, primary_key=True)
+
+    client_id = mapped_column(
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+
+    encrypted_bot_token = mapped_column(Text, nullable=False)  # 🔐 secure
+    bot_username = mapped_column(String(255))
+
+    is_active = mapped_column(Boolean, default=True)
+
+    created_at = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    client: Mapped["Client"] = relationship(
+        back_populates="telegram_integrations"
+    )
+
+    __table_args__ = (
+        UniqueConstraint("client_id", "bot_username", name="uq_client_telegram_bot"),
+        Index("ix_telegram_bot_token", "encrypted_bot_token"),
+    )
+

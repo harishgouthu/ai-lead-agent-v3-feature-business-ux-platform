@@ -870,85 +870,191 @@ class ChatMessage(Base):
 # ═════════════════════════════════════════════════════════════════════════════
 # LEAD PIPELINE — Lead, LeadFlowEvent
 # ═════════════════════════════════════════════════════════════════════════════
-
 class Lead(Base):
     """
-    A captured business lead. Persists beyond its originating chat session.
-    session_id is SET NULL on session delete so the lead record is never lost.
+    A captured business lead (CRM-grade).
+    Unique per (client_id, phone).
     """
+
     __tablename__ = "leads"
 
-    id:        Mapped[int] = mapped_column(Integer, primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
     client_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
     )
+
     session_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("chat_sessions.id", ondelete="SET NULL"), nullable=True, index=True
+        String(36),
+        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
     )
 
-    name:        Mapped[str]        = mapped_column(String(255), nullable=False)
-    phone:       Mapped[str]        = mapped_column(String(64), nullable=False)
-    email:       Mapped[str | None] = mapped_column(String(255), nullable=True)
-    requirement: Mapped[str]        = mapped_column(Text, nullable=False)
+    # 🔥 CORE DATA
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
 
-    source: Mapped[ChannelEnum] = mapped_column(Enum(ChannelEnum), default=ChannelEnum.web, nullable=False)
-    status: Mapped[LeadStatus]  = mapped_column(Enum(LeadStatus), default=LeadStatus.new, nullable=False)
-
-    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
-    updated_at:  Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False, index=True
+    phone: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True
     )
+
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    requirement: Mapped[str] = mapped_column(Text, nullable=False)
+
+    # 🔥 SOURCE TRACKING
+    source: Mapped[ChannelEnum] = mapped_column(
+        Enum(ChannelEnum),
+        default=ChannelEnum.web,
+        nullable=False
+    )
+
+    # 🔥 CRM STATUS
+    status: Mapped[LeadStatus] = mapped_column(
+        Enum(LeadStatus),
+        default=LeadStatus.new,
+        nullable=False,
+        index=True
+    )
+
+    # 🔥 NEW: repeat lead flag (optional but useful)
+    is_repeat: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False
+    )
+
+    # 🔥 NEW: last interaction message
+    last_message: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    # 🔥 TIMESTAMPS
+    captured_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
+        index=True
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+        nullable=False,
+        index=True
+    )
+
+    # 🔥 OPTIONAL NOTES
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # ── relationships ─────────────────────────────────────────────────────────
-    client:                  Mapped["Client"]                     = relationship(back_populates="leads", passive_deletes=True)
-    flow_events:             Mapped[list["LeadFlowEvent"]]         = relationship(back_populates="lead")
-    notification_deliveries: Mapped[list["NotificationDelivery"]]  = relationship(back_populates="lead")
+    client: Mapped["Client"] = relationship(
+        back_populates="leads",
+        passive_deletes=True
+    )
+
+    flow_events: Mapped[list["LeadFlowEvent"]] = relationship(
+        back_populates="lead"
+    )
+
+    notification_deliveries: Mapped[list["NotificationDelivery"]] = relationship(
+        back_populates="lead"
+    )
 
     __table_args__ = (
-        # Required for idempotent lead UPSERT by (client_id, session_id).
-        UniqueConstraint("client_id", "session_id", name="uq_leads_client_session"),
+        # 🔥 REAL WORLD UNIQUE CONSTRAINT
+        UniqueConstraint(
+            "client_id",
+            "phone",
+            name="uq_leads_client_phone"
+        ),
+
+        # 🔥 FAST LOOKUPS
+        Index("ix_leads_phone", "phone"),
+        Index("ix_leads_status", "status"),
     )
-
-
 class LeadFlowEvent(Base):
-    """
-    Append-only FSM event log — source of truth for lead-capture state history.
-    Every transition that ChatSession.lead_fsm_state goes through is recorded here.
-    field_value must always be PII-masked before insert (e.g. phone -> "****567").
-    """
     __tablename__ = "lead_flow_events"
 
-    id:         Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+
     session_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("chat_sessions.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    client_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    lead_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("leads.id", ondelete="SET NULL"), nullable=True, index=True
+        String(36),
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
     )
 
+    client_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+
+    lead_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("leads.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
+
+    # 🔥 IMPROVED CLASSIFICATION
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    event_category: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="fsm"
+    )
+
     from_state: Mapped[str] = mapped_column(String(50), nullable=False)
     to_state:   Mapped[str] = mapped_column(String(50), nullable=False)
 
-    field_name:  Mapped[str | None]      = mapped_column(String(64), nullable=True)
-    field_value: Mapped[str | None]      = mapped_column(Text, nullable=True)
-    payload:     Mapped[dict[str, Any]]  = mapped_column(JSON, default=dict, nullable=False)
+    # 🔥 FIELD TRACKING
+    field_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    field_value: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    # 🔥 NEW: repeat tracking
+    is_repeat: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False
+    )
 
-    # ── relationships ─────────────────────────────────────────────────────────
-    session: Mapped["ChatSession"]  = relationship(back_populates="lead_flow_events")
-    lead:    Mapped["Lead | None"]  = relationship(back_populates="flow_events")
+    # 🔥 NEW: raw message snapshot
+    message_snapshot: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False
+    )
+
+    # ── relationships ─────────────────────────────────────────
+    session: Mapped["ChatSession"] = relationship(back_populates="lead_flow_events")
+    lead: Mapped["Lead | None"] = relationship(back_populates="flow_events")
 
     __table_args__ = (
         Index("ix_lfe_client_time", "client_id", "created_at"),
+        Index("ix_lfe_lead_time", "lead_id", "created_at"),
     )
-
-
 # ═════════════════════════════════════════════════════════════════════════════
 # OBSERVABILITY — RetrievalTrace, IntentDecisionLog
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1296,6 +1402,20 @@ class WhatsAppIntegration(Base):
         nullable=True
     )
 
+    # 🔥 NEW FIELD: where to send lead notifications (owner/admin)
+    owner_phone_number = mapped_column(
+        String(30),
+        nullable=True,
+        index=True
+    )
+
+    # 🔥 OPTIONAL (FUTURE): support multiple admins
+    notification_numbers = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+
     is_active = mapped_column(
         Boolean,
         default=True
@@ -1305,11 +1425,13 @@ class WhatsAppIntegration(Base):
         DateTime(timezone=True),
         default=utcnow
     )
+
     updated_at = mapped_column(
         DateTime(timezone=True),
         default=utcnow,
         onupdate=utcnow
     )
+
     client: Mapped["Client"] = relationship(
         back_populates="whatsapp_integrations"
     )
@@ -1323,13 +1445,19 @@ class WhatsAppIntegration(Base):
             name="uq_client_whatsapp_number"
         ),
 
-        # ✅ Fast webhook lookup (VERY IMPORTANT)
+        # ✅ Fast webhook lookup
         Index(
             "ix_whatsapp_phone_number_id",
             "phone_number_id"
         ),
 
-        # ✅ Optional: enforce one WABA per client (if your business logic requires)
+        # 🔥 NEW: fast notification lookup
+        Index(
+            "ix_whatsapp_owner_phone",
+            "owner_phone_number"
+        ),
+
+        # ✅ Optional: enforce one WABA per client
         UniqueConstraint(
             "client_id",
             "whatsapp_business_account_id",
@@ -1354,6 +1482,13 @@ class TelegramIntegration(Base):
     encrypted_bot_token = mapped_column(Text, nullable=False)  # 🔐 secure
     bot_username = mapped_column(String(255))
 
+    # 🔥 NEW FIELD: store bot owner's Telegram chat_id
+    owner_chat_id = mapped_column(
+        String(64),
+        nullable=True,
+        index=True
+    )
+
     is_active = mapped_column(Boolean, default=True)
 
     created_at = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -1364,6 +1499,9 @@ class TelegramIntegration(Base):
 
     __table_args__ = (
         UniqueConstraint("client_id", "bot_username", name="uq_client_telegram_bot"),
-        Index("ix_telegram_bot_token", "encrypted_bot_token"),
-    )
 
+        Index("ix_telegram_bot_token", "encrypted_bot_token"),
+
+        # 🔥 optional but useful for fast lookup
+        Index("ix_telegram_owner_chat_id", "owner_chat_id"),
+    )

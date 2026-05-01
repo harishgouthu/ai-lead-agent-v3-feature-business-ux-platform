@@ -2316,32 +2316,100 @@ async def process_chat_message(
             phone = _normalize_phone(lead_data.get("phone", ""))
             name = str(lead_data.get("name", "")).strip()
 
-            if lead_just_captured and phone and name:
-                await db.execute(
-                    insert(Lead)
-                    .values(
-                        client_id=client_id,
-                        session_id=session_id,
-                        name=name,
-                        phone=phone,
-                        requirement=(
-                                lead_data.get("requirement")
-                                or context_data.get("initial_query")
-                                or clean_message
-                        ),
-                        source=channel,
-                    )
-                    .on_conflict_do_nothing(index_elements=["client_id", "session_id"])
+            from sqlalchemy import func
+
+            # 🔥 Detect meaningful intent (more robust)
+            is_high_intent = final_intent == "product_inquiry" or len(clean_message.split()) >= 3
+
+            # 🔥 Extract requirement safely
+            new_requirement = (
+                    lead_data.get("requirement")
+                    or context_data.get("initial_query")
+                    or clean_message
+            )
+
+            if (lead_just_captured or is_high_intent) and phone and name:
+
+                stmt = insert(Lead).values(
+                    client_id=client_id,
+                    session_id=session_id,
+                    name=name,
+                    phone=phone,
+                    requirement=new_requirement,
+                    source=channel,
+                    is_repeat=False,
+                    last_message=clean_message,
                 )
-                logger.info(
-                    "lead_upsert_attempted",
-                    extra={
-                        "client_id": client_id,
-                        "session_id": session_id,
-                        "lead_just_captured": lead_just_captured,
+
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=["client_id", "phone"],
+                    set_={
+                        "name": name,
+                        "requirement": new_requirement if len(clean_message.split()) >= 3 else Lead.requirement,
+                        "last_message": clean_message,
+                        "is_repeat": True,
+                        "updated_at": func.now(),
                     },
                 )
 
+                await db.execute(stmt)
+
+                logger.info(
+                    "lead_upsert_done",
+                    extra={
+                        "client_id": client_id,
+                        "phone": phone,
+                        "is_repeat": not lead_just_captured,
+                    },
+                )
+
+                # =====================================================
+                # 🔥 TELEGRAM NOTIFICATION (WITH COOLDOWN)
+                # =====================================================
+                try:
+                    from app.db.models import TelegramIntegration
+                    from app.services.telegram import get_telegram_service
+                    from app.core.encryption import decrypt_token
+
+                    now_ts = time.time()
+                    last_notified = context_data.get("last_notified_ts", 0)
+
+                    COOLDOWN = 300  # 5 minutes
+
+                    should_notify = (now_ts - last_notified) >= COOLDOWN
+
+                    if should_notify:
+                        context_data["last_notified_ts"] = now_ts
+                        session.context_data = context_data
+
+                        result = await db.execute(
+                            select(TelegramIntegration).where(
+                                TelegramIntegration.client_id == client_id,
+                                TelegramIntegration.is_active.is_(True),
+                            )
+                        )
+                        integration = result.scalar_one_or_none()
+
+                        if integration and integration.owner_chat_id:
+                            token = decrypt_token(integration.encrypted_bot_token)
+                            telegram = get_telegram_service(token)
+
+                            tag = "♻️ Existing Lead" if not lead_just_captured else "🔥 New Lead"
+
+                            await telegram.send_text(
+                                chat_id=integration.owner_chat_id,
+                                text=(
+                                    f"{tag}\n\n"
+                                    f"👤 Name: {name}\n"
+                                    f"📞 Phone: {phone}\n"
+                                    f"💬 Message: {clean_message}"
+                                ),
+                            )
+
+                except Exception:
+                    logger.exception("telegram_notification_failed")
+
+            # 🔥 COMMIT AFTER ALL OPERATIONS
             await db.commit()
 
             return ChatResponse(
@@ -2352,18 +2420,20 @@ async def process_chat_message(
                 retrieved_chunk_ids=retrieved_chunk_ids,
                 retrieval_trace_id=retrieval_trace_id,
                 suggestions=[],
+                is_lead_captured=lead_just_captured,
+                lead_data=context_data.get("lead_data", {})
             )
 
     except Exception:
-        await db.rollback()
-        logger.exception("chat_failed")
+            await db.rollback()
+            logger.exception("chat_failed")
 
-        return ChatResponse(
-            session_id=str(session_external_id),
-            message=f"{client_name} can assist you further.",
-            intent="general",
-            lead_fsm_state=LeadFSMState.idle,
-            retrieved_chunk_ids=[],
-            retrieval_trace_id=None,
-            suggestions=[],
-        )
+            return ChatResponse(
+                session_id=str(session_external_id),
+                message=f"{client_name} can assist you further.",
+                intent="general",
+                lead_fsm_state=LeadFSMState.idle,
+                retrieved_chunk_ids=[],
+                retrieval_trace_id=None,
+                suggestions=[],
+            )

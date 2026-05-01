@@ -7,6 +7,7 @@ from app.routers.leads import router as leads_router
 from app.routers.notifications import router as notifications_router
 from app.routers.sessions import router as sessions_router
 from app.routers.webhooks import router as webhooks_router
+from app.routers.telegram_webhook import router as telegram_webhook_router
 
 __all__ = [
     "analytics_router",
@@ -18,4 +19,5 @@ __all__ = [
     "notifications_router",
     "sessions_router",
     "webhooks_router",
+    "telegram_webhook_router"
 ]

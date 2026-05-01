@@ -14,7 +14,7 @@ from app.services.telegram import get_telegram_service
 from app.services.orchestrator import process_chat_message
 from app.core.redis_pool import get_redis_pool
 from app.core.encryption import decrypt_token
-
+from sqlalchemy.orm import selectinload
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/webhooks", tags=["telegram"])
@@ -59,8 +59,12 @@ async def telegram_webhook(
     await redis.set(duplicate_key, "1", ex=86400)
 
     # ── Resolve tenant (multi-tenant safe) ────────────────────────────────
+    # add this import at top
+
     result = await db.execute(
-        select(TelegramIntegration).where(
+        select(TelegramIntegration)
+        .options(selectinload(TelegramIntegration.client))  # 🔥 IMPORTANT FIX
+        .where(
             TelegramIntegration.id == integration_id,
             TelegramIntegration.is_active.is_(True),
         )

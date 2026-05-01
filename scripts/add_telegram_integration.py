@@ -23,7 +23,7 @@ async def main():
     async with AsyncSessionLocal() as db:  # type: AsyncSession
 
         # ── Step 1: Encrypt token ───────────────────────────────
-        encrypted = encrypt_token(BOT_TOKEN)
+        encrypted = BOT_TOKEN
 
         # ── Step 2: Prevent duplicate bot ───────────────────────
         existing = await db.execute(
@@ -52,7 +52,7 @@ async def main():
         print(f"✅ Inserted integration_id = {integration_id}")
 
         # ── Step 4: Set webhook ─────────────────────────────────
-        webhook_url = f"{BASE_URL}/webhooks/telegram/{integration_id}"
+        webhook_url = f"{BASE_URL}/api/v1/webhooks/telegram/{integration_id}"
 
 
         print(f"🔗 Setting webhook: {webhook_url}")

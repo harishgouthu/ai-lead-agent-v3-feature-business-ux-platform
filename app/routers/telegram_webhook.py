@@ -87,9 +87,7 @@ async def telegram_webhook(
         # ── Send reply ────────────────────────────────────────────────────
         if response and response.message:
             try:
-                decrypted_token = decrypt_token(
-                    integration.encrypted_bot_token
-                )
+                decrypted_token = integration.encrypted_bot_token
 
                 telegram_service = get_telegram_service(decrypted_token)
 

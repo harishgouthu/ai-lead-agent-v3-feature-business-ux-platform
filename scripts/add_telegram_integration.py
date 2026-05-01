@@ -23,7 +23,8 @@ async def main():
     async with AsyncSessionLocal() as db:  # type: AsyncSession
 
         # ── Step 1: Encrypt token ───────────────────────────────
-        encrypted = BOT_TOKEN
+        # encrypted = BOT_TOKEN
+        encrypted = encrypt_token(BOT_TOKEN)
 
         # ── Step 2: Prevent duplicate bot ───────────────────────
         existing = await db.execute(

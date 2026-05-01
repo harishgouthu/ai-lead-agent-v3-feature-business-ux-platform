@@ -2337,7 +2337,13 @@ async def process_chat_message(
             from sqlalchemy import func
 
             # 🔥 Detect meaningful intent (more robust)
-            is_high_intent = final_intent == "product_inquiry" or len(clean_message.split()) >= 3
+            is_high_intent = (
+                    final_intent == "product_inquiry"
+                    or "call me" in clean_message_lower
+                    or "contact me" in clean_message_lower
+                    or "interested" in clean_message_lower
+                    or len(clean_message.split()) >= 3
+            )
 
             # 🔥 Extract requirement safely
             new_requirement = (

@@ -588,7 +588,7 @@ def _build_weak_retrieval_response(intent: str, client_name: str) -> tuple[str, 
     normalized = str(intent or "").lower()
     if normalized == "pricing":
         return (
-            f"I don’t have exact pricing in context yet. Please share your budget so {client_name} can provide accurate pricing options.",
+            f"I don’t have exact pricing in context yet. Please share your requirement and budget so {client_name} can provide accurate pricing options.",
             None,
         )
     if normalized == "services":
@@ -829,6 +829,10 @@ CONVERSION BEHAVIOR:
 HIGH INTENT BEHAVIOR:
 - If user shows buying intent -> prioritize conversion.
 - Suggest contact naturally.
+
+CLOSING BEHAVIOR:
+- If user shows strong buying intent -> guide toward contact or next step.
+- Keep tone natural, helpful, and confident (not pushy).
 
 FSM MODE:
 - collecting -> ask only required field.
@@ -2136,8 +2140,9 @@ async def process_chat_message(
             intent_history = _update_intent_history(context_data, final_intent)
             lead_score = _compute_lead_score(clean_message, final_intent, intent_history)
             context_data["lead_score"] = lead_score
+            threshold = getattr(client, "lead_score_threshold", 70)
             if (
-                lead_score >= 70
+                lead_score >= threshold
                 and final_intent != "lead_capture"
                 and session.lead_fsm_state == LeadFSMState.idle
             ):
@@ -2166,6 +2171,34 @@ async def process_chat_message(
 
             session.context_data = context_data
             await db.flush()
+
+            # ---------------- FSM PRIORITY GUARD ----------------
+            if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
+                assistant_text = _build_fsm_assistant_response(
+                    client_name,
+                    session.lead_fsm_state,
+                    context_data,
+                ) or "Please share your name and phone number."
+                db.add(
+                    ChatMessage(
+                        session_id=session_id,
+                        role=MessageRole.assistant,
+                        content=assistant_text,
+                        tokens_used=token_count(assistant_text),
+                    )
+                )
+                await db.commit()
+                return ChatResponse(
+                    session_id=session_id,
+                    message=assistant_text,
+                    intent=final_intent,
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                    is_lead_captured=False,
+                    lead_data=context_data.get("lead_data", {}),
+                )
 
             # ---------------- HARD STOP LEAD FLOW ----------------
             if final_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.collecting:
@@ -2357,8 +2390,11 @@ async def process_chat_message(
 
                 elif weak_retrieval:
                     assistant_text, forced_intent = _build_weak_retrieval_response(final_intent, client_name)
+
                     if forced_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.idle:
                         final_intent = "lead_capture"
+                        session.lead_fsm_state = LeadFSMState.collecting
+                        assistant_text = "Sure 👍 Please share your name and phone number so we can contact you."
                     llm_skipped = True
 
 
@@ -2406,11 +2442,9 @@ async def process_chat_message(
                         if (
                                 final_intent == "product_inquiry"
                                 and session.lead_fsm_state == LeadFSMState.idle
+                                and context_data.get("lead_score", 0) >= 60
                         ):
-                            assistant_text += (
-                                "\n\nWould you like to schedule a visit "
-                                "or speak with our advisor?"
-                            )
+                            assistant_text += "\n\nWould you like our team to contact you with the best options?"
                     except Exception:
                         assistant_text = f"{client_name} can help you. Please tell me more."
 

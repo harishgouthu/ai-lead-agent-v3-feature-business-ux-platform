@@ -2182,6 +2182,12 @@ async def process_chat_message(
                 skip_llm_trigger=is_noise_guard,
             )
 
+            # 🔥 CRITICAL FIX — FORCE FSM START FOR LEAD INTENT
+            if final_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.idle:
+                session.lead_fsm_state = LeadFSMState.collecting
+                context_data["lead_data"] = {}
+                context_data["next_field"] = "name"
+
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
 
@@ -2402,7 +2408,9 @@ async def process_chat_message(
                     )
 
             if not assistant_text:
-                weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)
+                weak_retrieval = False
+                if final_intent != "lead_capture":
+                    weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)
                 if weak_retrieval:
                     logger.info(
                         "weak_retrieval_detected",
@@ -2453,7 +2461,7 @@ async def process_chat_message(
                     assistant_text = f"I can help with {client_name}. Please share more details."
                     llm_skipped = True
 
-                elif weak_retrieval:
+                elif weak_retrieval and final_intent != "lead_capture":
                     assistant_text, forced_intent = _build_weak_retrieval_response(final_intent, client_name)
 
                     if forced_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.idle:

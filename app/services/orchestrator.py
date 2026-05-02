@@ -2339,7 +2339,10 @@ async def process_chat_message(
             requirement_context = str(lead_data.get("requirement") or "").strip()
 
             # Build retrieval query (context-aware)
-            if requirement_context and requirement_context not in clean_message:
+            if (
+                requirement_context
+                and requirement_context.lower() not in clean_message_lower
+            ):
                 retrieval_query = f"{requirement_context} {clean_message}".strip()
             else:
                 retrieval_query = clean_message
@@ -2407,9 +2410,7 @@ async def process_chat_message(
                     )
 
             if not assistant_text and session.lead_fsm_state == LeadFSMState.idle:
-                weak_retrieval = False
-                if final_intent != "lead_capture":
-                    weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)
+                weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)
                 if weak_retrieval:
                     logger.info(
                         "weak_retrieval_detected",
@@ -2421,66 +2422,26 @@ async def process_chat_message(
                         },
                     )
 
-                if (
-                    _should_use_retrieval_first_answer(
-                        final_intent,
-                        session.lead_fsm_state,
-                        retrieved_chunks
-                    )
-                    and retrieved_chunks
-                ):
+                if final_intent == "contact" and not retrieved_chunks:
+                    assistant_text = _empty_result_response("contact", client_name)
+                    llm_skipped = True
+
+                elif is_noise_guard:
+                    assistant_text = f"I can help with {client_name}. Please share more details."
+                    llm_skipped = True
+
+                elif retrieved_chunks:
                     assistant_text = _build_retrieval_first_answer(
                         client_name,
                         retrieved_chunks
                     )
                     llm_skipped = True
 
-                    if (
-                        final_intent == "product_inquiry"
-                        and session.lead_fsm_state == LeadFSMState.idle
-                        and context_data.get("lead_score", 0) >= 60
-                    ):
-                        assistant_text += "\n\nWould you like our team to contact you with the best options?"
-
-                    db.add(
-                        ChatMessage(
-                            session_id=session_id,
-                            role=MessageRole.assistant,
-                            content=assistant_text,
-                            tokens_used=token_count(assistant_text),
-                        )
+                else:
+                    assistant_text = _empty_result_response(
+                        final_intent,
+                        client_name
                     )
-
-                    await db.commit()
-
-                    return ChatResponse(
-                        session_id=session_id,
-                        message=assistant_text,
-                        intent=final_intent,
-                        lead_fsm_state=session.lead_fsm_state,
-                        retrieved_chunk_ids=retrieved_chunk_ids,
-                        retrieval_trace_id=retrieval_trace_id,
-                        suggestions=_normalize_suggestions(
-                            _generate_suggestions_from_chunks([c.get("text", "") if isinstance(c, dict) else str(c) for c in retrieved_chunks])
-                        ),
-                        is_lead_captured=False,
-                        lead_data=context_data.get("lead_data", {}),
-                    )
-
-                elif is_noise_guard:
-                    assistant_text = f"I can help with {client_name}. Please share more details."
-                    llm_skipped = True
-
-                elif final_intent == "contact" and not retrieved_chunks:
-                    assistant_text = _empty_result_response("contact", client_name)
-                    llm_skipped = True
-
-                elif weak_retrieval and final_intent != "lead_capture":
-                    assistant_text, _ = _build_weak_retrieval_response(final_intent, client_name)
-                    llm_skipped = True
-
-                elif not retrieved_chunks:
-                    assistant_text = _empty_result_response(final_intent, client_name)
                     llm_skipped = True
                     logger.info(
                         "fallback_triggered",
@@ -2492,7 +2453,7 @@ async def process_chat_message(
                         },
                     )
 
-                else:
+                if not assistant_text:
                     try:
                         history_rows = (
                             await db.execute(

@@ -514,10 +514,10 @@ def _apply_intent_correction(intent: str, message: str) -> str:
                 return True
         return False
 
-    if any(k in normalized_message for k in LEAD_ACTION_KEYWORDS):
+    if keyword_match(LEAD_ACTION_KEYWORDS):
         return "lead_capture"
 
-    if any(k in normalized_message for k in CONTACT_INFO_KEYWORDS):
+    if keyword_match(CONTACT_INFO_KEYWORDS):
         # Don't override if user is actually describing a requirement
         if not _looks_like_requirement_or_buying_signal(message):
             return "contact"
@@ -595,7 +595,7 @@ def _build_weak_retrieval_response(intent: str, client_name: str) -> tuple[str, 
         )
     if normalized == "contact":
         return (
-            "Please share your requirement or ask for contact details clearly.",
+            "I don’t have contact details in context right now.",
             None,
         )
     return (
@@ -2261,6 +2261,7 @@ async def process_chat_message(
                 assistant_text = f"Thanks {name}! Our team will contact you shortly."
 
                 session.lead_fsm_state = LeadFSMState.idle
+                context_data["last_captured_lead"] = captured_lead_data
                 context_data["lead_data"] = {}
                 context_data.pop("next_field", None)
                 context_data.pop("validation_error", None)
@@ -2330,8 +2331,9 @@ async def process_chat_message(
 
             # Extract requirement context (single source of truth)
             canonical_lead_data = (
-                captured_lead_data if lead_just_captured
-                else (session.context_data or {}).get("lead_data") or {}
+                context_data.get("last_captured_lead")
+                or captured_lead_data
+                or (session.context_data or {}).get("lead_data", {})
             )
             lead_data = dict(canonical_lead_data)
             requirement_context = str(lead_data.get("requirement") or "").strip()
@@ -2398,7 +2400,7 @@ async def process_chat_message(
                         },
                     )
 
-            if not assistant_text:
+            if not assistant_text and session.lead_fsm_state == LeadFSMState.idle:
                 weak_retrieval = False
                 if final_intent != "lead_capture":
                     weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)

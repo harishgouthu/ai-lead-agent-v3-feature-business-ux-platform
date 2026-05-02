@@ -187,10 +187,10 @@ def _is_weak_retrieval(
         return False
 
     # General informational queries need stronger context
-    if len(chunks) < 2:
+    if len(chunks) == 0:
         return True
 
-    avg_len = sum(len(c or "") for c in chunks) / len(chunks)
+    avg_len = sum(len((c.get("text", "") if isinstance(c, dict) else str(c)) or "") for c in chunks) / len(chunks)
     return avg_len < 40
 
 
@@ -265,7 +265,7 @@ def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, con
 def _should_use_retrieval_first_answer(
     intent: str,
     fsm_state: LeadFSMState,
-    retrieved_chunks: list[str]
+    retrieved_chunks: list[Any]
 ) -> bool:
     """
     Decide when retrieval response should be returned directly
@@ -289,13 +289,16 @@ def _should_use_retrieval_first_answer(
         "documents",
         "pricing",
         "services",
+        "product_inquiry",
+        "contact",
     }
 
 
-def _build_retrieval_first_answer(client_name: str, retrieved_chunks: list[str]) -> str:
+def _build_retrieval_first_answer(client_name: str, retrieved_chunks: list[Any]) -> str:
     bullets = []
     for chunk in retrieved_chunks[:2]:
-        c = " ".join(str(chunk).split())[:220].rstrip()
+        chunk_text = chunk.get("text", "") if isinstance(chunk, dict) else str(chunk)
+        c = " ".join(str(chunk_text).split())[:220].rstrip()
         if c:
             bullets.append(f"- {c}")
 
@@ -2367,7 +2370,10 @@ async def process_chat_message(
 
                         for c in filtered_chunks:
                             if getattr(c, "content", None):
-                                retrieved_chunks.append(c.content)
+                                retrieved_chunks.append({
+                                    "text": c.content,
+                                    "type": getattr(c, "content_type", None),
+                                })
 
                             if getattr(c, "id", None):
                                 retrieved_chunk_ids.append(int(c.id))
@@ -2421,9 +2427,12 @@ async def process_chat_message(
                         session.lead_fsm_state,
                         retrieved_chunks
                     )
-                    and not _is_weak_retrieval(retrieved_chunks, final_intent)
+                    and retrieved_chunks
                 ):
-                    assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
+                    assistant_text = _build_retrieval_first_answer(
+                        client_name,
+                        retrieved_chunks
+                    )
                     llm_skipped = True
 
                     if (
@@ -2452,7 +2461,7 @@ async def process_chat_message(
                         retrieved_chunk_ids=retrieved_chunk_ids,
                         retrieval_trace_id=retrieval_trace_id,
                         suggestions=_normalize_suggestions(
-                            _generate_suggestions_from_chunks(retrieved_chunks)
+                            _generate_suggestions_from_chunks([c.get("text", "") if isinstance(c, dict) else str(c) for c in retrieved_chunks])
                         ),
                         is_lead_captured=False,
                         lead_data=context_data.get("lead_data", {}),
@@ -2498,7 +2507,7 @@ async def process_chat_message(
                             client,
                             clean_message,
                             history_rows,
-                            _sanitize_retrieved_chunks(retrieved_chunks),
+                            _sanitize_retrieved_chunks([c.get("text", "") if isinstance(c, dict) else str(c) for c in retrieved_chunks]),
                             final_intent,
                             session.lead_fsm_state.value.lower() if session.lead_fsm_state else None,
                             requirement_context,
@@ -2515,7 +2524,7 @@ async def process_chat_message(
                         assistant_text = f"{client_name} can help you. Please tell me more."
 
             # ---------------- SAFETY ----------------
-            if not assistant_text:
+            if not assistant_text and not retrieved_chunks:
                 if final_intent == "general":
                     assistant_text = (
                         "I couldn’t find detailed company information right now. "

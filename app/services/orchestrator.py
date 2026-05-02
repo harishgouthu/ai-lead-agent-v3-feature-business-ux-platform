@@ -2099,6 +2099,22 @@ async def process_chat_message(
                     },
                 )
 
+            EXPLICIT_LEAD_PHRASES = {
+                "call me",
+                "contact me",
+                "reach me",
+                "callback",
+                "call back",
+                "demo",
+                "need demo",
+                "book demo",
+                "consultation",
+                "talk to sales",
+            }
+
+            if any(phrase in clean_message_lower for phrase in EXPLICIT_LEAD_PHRASES):
+                final_intent = "lead_capture"
+
             lead_keywords = getattr(client, "lead_keywords", None)
 
             if lead_keywords:
@@ -2238,34 +2254,43 @@ async def process_chat_message(
 
             # ---------------- CAPTURE FIX (CLEAN + SAFE) ----------------
             if (
-                    session.lead_fsm_state == LeadFSMState.captured
-                    and lead_just_captured
+                session.lead_fsm_state == LeadFSMState.captured
+                and lead_just_captured
             ):
-                # ✅ PRESERVE DATA BEFORE CLEARING
                 captured_lead_data = context_data.get("lead_data", {}).copy()
 
-                name = context_data.get("lead_data", {}).get("name") or "there"
+                name = captured_lead_data.get("name") or "there"
 
                 assistant_text = f"Thanks {name}! Our team will contact you shortly."
 
-                # ✅ Reset FSM
                 session.lead_fsm_state = LeadFSMState.idle
-
+                context_data["lead_data"] = {}
                 context_data.pop("next_field", None)
                 context_data.pop("validation_error", None)
-                context_data["lead_data"] = {}  # ← clearing happens AFTER saving
 
                 session.context_data = context_data
-                await db.flush()
 
-                llm_skipped = True
+                db.add(
+                    ChatMessage(
+                        session_id=session_id,
+                        role=MessageRole.assistant,
+                        content=assistant_text,
+                        tokens_used=token_count(assistant_text),
+                    )
+                )
 
-                logger.info(
-                    "fsm_reset_after_capture",
-                    extra={
-                        "client_id": client_id,
-                        "session_id": session_id,
-                    },
+                await db.commit()
+
+                return ChatResponse(
+                    session_id=session_id,
+                    message=assistant_text,
+                    intent="lead_capture",
+                    lead_fsm_state=LeadFSMState.idle,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                    is_lead_captured=True,
+                    lead_data=captured_lead_data,
                 )
             # ---------------- RETRIEVAL CONTROL ----------------
             skip_retrieval = (
@@ -2280,6 +2305,15 @@ async def process_chat_message(
                         LeadFSMState.confirming,
                     )
             )
+
+            if final_intent == "lead_capture":
+                skip_retrieval = True
+
+            if session.lead_fsm_state in (
+                LeadFSMState.collecting,
+                LeadFSMState.confirming,
+            ):
+                skip_retrieval = True
 
             # ---------------- FSM RESPONSE ----------------
             fsm_response = _build_fsm_assistant_response(
@@ -2425,7 +2459,7 @@ async def process_chat_message(
                     if forced_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.idle:
                         final_intent = "lead_capture"
                         session.lead_fsm_state = LeadFSMState.collecting
-                        assistant_text = "Sure 👍 Please share your name and phone number so we can contact you."
+                        assistant_text = "Please share your name and phone number so we can contact you."
                     llm_skipped = True
 
                 elif not retrieved_chunks:

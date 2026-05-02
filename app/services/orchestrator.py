@@ -511,7 +511,7 @@ def _apply_intent_correction(intent: str, message: str) -> str:
         "call back",
     }
 
-    if normalized_message in EXPLICIT_LEAD_MESSAGES:
+    if any(phrase in normalized_message for phrase in EXPLICIT_LEAD_MESSAGES):
         return "lead_capture"
 
     if keyword_match(contact_keywords):
@@ -1048,25 +1048,15 @@ async def _handle_lead_fsm(
             lead_trigger_source = "intent"
             llm_skipped_reason = "intent"
 
-        elif intent == "contact":
-            normalized_msg = raw_value.lower()
 
-            contact_info_patterns = [
-                "phone number",
-                "contact details",
-                "contact info",
-                "email address",
-                "give me contact details",
-                "share contact details",
-            ]
+        elif intent in {"contact", "lead_capture"}:
 
-            if any(p in normalized_msg for p in contact_info_patterns):
-                should_start_flow = False
-                lead_trigger_source = "contact_info_request"
-            else:
-                should_start_flow = True
-                lead_trigger_source = "contact_lead_flow"
-                llm_skipped_reason = "contact_lead_flow"
+            should_start_flow = True
+
+            lead_trigger_source = "forced_contact_lead"
+
+            llm_skipped_reason = "forced_contact_lead"
+
         elif len(raw_value.split()) <= 2:
             should_start_flow = False
             lead_trigger_source = "short_message_guard"
@@ -1107,7 +1097,7 @@ async def _handle_lead_fsm(
     if (
             not should_start_flow
             and fsm_state == LeadFSMState.idle
-            and raw_value.lower().strip() in EXPLICIT_LEAD_PHRASES
+            and any(phrase in raw_value.lower() for phrase in EXPLICIT_LEAD_PHRASES)
     ):
         should_start_flow = True
         lead_trigger_source = "fallback"

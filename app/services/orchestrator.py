@@ -2183,6 +2183,39 @@ async def process_chat_message(
 
             session.context_data = context_data
             await db.flush()
+            # 🔥 FORCE FSM START FOR LEAD CAPTURE (CRITICAL FIX)
+            if final_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.idle:
+                session.lead_fsm_state = LeadFSMState.collecting
+
+                context_data["lead_data"] = {}
+                context_data["next_field"] = "name"
+
+                assistant_text = "Sure! Please share your name and phone number."
+
+                session.context_data = context_data
+
+                db.add(
+                    ChatMessage(
+                        session_id=session_id,
+                        role=MessageRole.assistant,
+                        content=assistant_text,
+                        tokens_used=token_count(assistant_text),
+                    )
+                )
+
+                await db.commit()
+
+                return ChatResponse(
+                    session_id=session_id,
+                    message=assistant_text,
+                    intent="lead_capture",
+                    lead_fsm_state=LeadFSMState.collecting,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                    is_lead_captured=False,
+                    lead_data={},
+                )
 
             # ---------------- FSM PRIORITY GUARD ----------------
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
@@ -2210,30 +2243,6 @@ async def process_chat_message(
                     suggestions=[],
                     is_lead_captured=False,
                     lead_data=context_data.get("lead_data", {}),
-                )
-
-            # ---------------- HARD STOP LEAD FLOW ----------------
-            if final_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.collecting:
-                assistant_text = _build_fsm_assistant_response(client_name, session.lead_fsm_state, context_data) or "Please share your name and phone number."
-                db.add(
-                    ChatMessage(
-                        session_id=session_id,
-                        role=MessageRole.assistant,
-                        content=assistant_text,
-                        tokens_used=token_count(assistant_text),
-                    )
-                )
-                await db.commit()
-                return ChatResponse(
-                    session_id=session_id,
-                    message=assistant_text,
-                    intent=final_intent,
-                    lead_fsm_state=session.lead_fsm_state,
-                    retrieved_chunk_ids=[],
-                    retrieval_trace_id=None,
-                    suggestions=[],
-                    is_lead_captured=False,
-                    lead_data=context_data.get("lead_data", {})
                 )
 
             # ---------------- RESPONSE INIT ----------------
@@ -2314,17 +2323,6 @@ async def process_chat_message(
                 LeadFSMState.confirming,
             ):
                 skip_retrieval = True
-
-            # ---------------- FSM RESPONSE ----------------
-            fsm_response = _build_fsm_assistant_response(
-                client_name,
-                session.lead_fsm_state,
-                context_data,
-            )
-
-            if session.lead_fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming):
-                assistant_text = fsm_response or "Please share the requested detail so I can continue."
-                llm_skipped = True
 
             # ---------------- RETRIEVAL ----------------
 

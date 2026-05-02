@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
 from datetime import date
 from typing import Any
 from sqlalchemy import Integer, cast, func, select
@@ -2116,6 +2115,7 @@ async def process_chat_message(
 
             if any(phrase in clean_message_lower for phrase in EXPLICIT_LEAD_PHRASES):
                 final_intent = "lead_capture"
+                session.lead_fsm_state = LeadFSMState.collecting
 
             lead_keywords = getattr(client, "lead_keywords", None)
 
@@ -2466,49 +2466,50 @@ async def process_chat_message(
                 )
             )
 
-            # ---------------- LEAD SAVE ----------------
+            # ---------------- LEAD EXTRACTION / UPSERT / NOTIFICATION ----------------
             lead_data = captured_lead_data if lead_just_captured else context_data.get("lead_data", {})
-
             phone = _normalize_phone(lead_data.get("phone", ""))
             name = (lead_data.get("name") or "").strip()
 
-            # =====================================================
-            # 🔥 FIX: SUPPORT OLD USERS ("call me" case)
-            # =====================================================
-            if not (phone and name) and not lead_just_captured:
-                existing_lead_result = await db.execute(
-                    select(Lead).where(
-                        Lead.client_id == client_id,
-                        Lead.session_id == session_id
+            # Lead identity is always (client_id, phone), never session-bound.
+            phone = phone or context_data.get("last_known_phone") or _normalize_phone(session_external_id)
+
+            existing_lead = None
+            if phone:
+                existing_lead = (
+                    await db.execute(
+                        select(Lead).where(
+                            Lead.client_id == client_id,
+                            Lead.phone == phone,
+                        )
                     )
-                )
-                existing_lead = existing_lead_result.scalars().first()
+                ).scalars().first()
 
-                if existing_lead:
-                    phone = existing_lead.phone
-                    name = existing_lead.name
+            if not name and existing_lead:
+                name = str(existing_lead.name or "").strip()
+            if not name:
+                name = context_data.get("last_known_name") or ""
 
-
-
-            # 🔥 Detect meaningful intent (more robust)
-            is_high_intent = (
-                    final_intent == "product_inquiry"
-                    or any(word in clean_message_lower for word in ["price", "cost", "buy", "details"])
-                    or "call me" in clean_message_lower
-                    or "contact me" in clean_message_lower
-                    or "interested" in clean_message_lower
-                    or len(clean_message.split()) >= 3
+            is_meaningful = (
+                "call me" in clean_message_lower
+                or "contact me" in clean_message_lower
+                or "price" in clean_message_lower
+                or "cost" in clean_message_lower
+                or "interested" in clean_message_lower
+                or len(clean_message.split()) >= 3
             )
+            should_notify = lead_just_captured or is_meaningful
 
-            # 🔥 Extract requirement safely
             new_requirement = (
-                    (lead_data.get("requirement") or "").strip()
-                    or context_data.get("initial_query")
-                    or clean_message
+                clean_message if len(clean_message.split()) >= 3
+                else context_data.get("initial_query")
             )
 
-            if (lead_just_captured or is_high_intent) and phone and name:
+            if lead_just_captured:
+                context_data["last_known_phone"] = captured_lead_data.get("phone")
+                context_data["last_known_name"] = captured_lead_data.get("name")
 
+            if phone and name and (lead_just_captured or is_meaningful):
                 stmt = insert(Lead).values(
                     client_id=client_id,
                     session_id=session_id,
@@ -2524,13 +2525,12 @@ async def process_chat_message(
                     index_elements=["client_id", "phone"],
                     set_={
                         "name": name,
-                        "requirement": new_requirement if len(clean_message.split()) >= 3 else Lead.requirement,
+                        "requirement": new_requirement if new_requirement else Lead.requirement,
                         "last_message": clean_message,
                         "is_repeat": True,
                         "updated_at": func.now(),
                     },
                 )
-
                 await db.execute(stmt)
 
                 logger.info(
@@ -2538,55 +2538,32 @@ async def process_chat_message(
                     extra={
                         "client_id": client_id,
                         "phone": phone,
-                        "is_repeat": not lead_just_captured,
+                        "is_repeat": bool(existing_lead),
                     },
                 )
 
-                # =====================================================
-                # 🔥 TELEGRAM NOTIFICATION (WITH COOLDOWN)
-                # =====================================================
-                try:
-                    from app.db.models import TelegramIntegration
-                    from app.services.telegram import get_telegram_service
-                    from app.core.encryption import decrypt_token
+                if should_notify:
+                    try:
+                        from app.db.models import TelegramIntegration
+                        from app.services.telegram import get_telegram_service
+                        from app.core.encryption import decrypt_token
 
-                    COOLDOWN = 300  # 5 minutes
-                    now_ts = time.time()
-                    last_notified = context_data.get("last_notified_ts", 0)
-                    notify_fingerprint = f"{phone}:{clean_message.lower()[:80]}"
-                    if context_data.get("last_notify_fingerprint") == notify_fingerprint:
-                        should_notify = False
-                    else:
-                        should_notify = (now_ts - last_notified) >= COOLDOWN
-
-                    if should_notify:
-                        context_data["last_notified_ts"] = now_ts
-                        context_data["last_notify_fingerprint"] = notify_fingerprint
-                        session.context_data = context_data
-
-                        result = await db.execute(
-                            select(TelegramIntegration).where(
-                                TelegramIntegration.client_id == client_id,
-                                TelegramIntegration.is_active.is_(True),
+                        integration = (
+                            await db.execute(
+                                select(TelegramIntegration).where(
+                                    TelegramIntegration.client_id == client_id,
+                                    TelegramIntegration.is_active.is_(True),
+                                )
                             )
-                        )
-                        integration = result.scalars().first()
+                        ).scalars().first()
 
-                        if integration:
-                            owner_chat_id = integration.owner_chat_id
-                            encrypted_token = integration.encrypted_bot_token
-                        else:
-                            owner_chat_id = None
-                            encrypted_token = None
+                        owner_chat_id = integration.owner_chat_id if integration else None
+                        encrypted_token = integration.encrypted_bot_token if integration else None
+                        token = decrypt_token(encrypted_token) if encrypted_token else None
 
-                        token: str | None = None
-                        if encrypted_token:
-                            token = decrypt_token(encrypted_token)
                         if owner_chat_id and token:
                             telegram = get_telegram_service(token)
-
-                            tag = "♻️ Existing Lead" if not lead_just_captured else "🔥 New Lead"
-
+                            tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
                             await telegram.send_text(
                                 chat_id=owner_chat_id,
                                 text=(
@@ -2596,9 +2573,10 @@ async def process_chat_message(
                                     f"💬 Message: {clean_message}"
                                 ),
                             )
+                    except Exception:
+                        logger.exception("telegram_notification_failed")
 
-                except Exception:
-                    logger.exception("telegram_notification_failed")
+            session.context_data = context_data
 
             # 🔥 COMMIT AFTER ALL OPERATIONS
             await db.commit()

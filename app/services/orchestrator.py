@@ -477,17 +477,22 @@ def _apply_intent_correction(intent: str, message: str) -> str:
     if any(re.search(pattern, normalized_message) for pattern in informational_patterns):
         return "general"
 
-    contact_keywords = {
-        "contact",
-        "contact me",
-        "phone number",
+    LEAD_ACTION_KEYWORDS = {
         "call me",
-        "email",
+        "contact me",
         "reach me",
-        "reach out",
-        "whatsapp",
         "callback",
         "call back",
+        "demo",
+        "book demo",
+    }
+
+    CONTACT_INFO_KEYWORDS = {
+        "contact details",
+        "phone number",
+        "email",
+        "contact info",
+        "how to contact",
     }
 
     pricing_keywords = {
@@ -509,18 +514,10 @@ def _apply_intent_correction(intent: str, message: str) -> str:
                 return True
         return False
 
-    EXPLICIT_LEAD_MESSAGES = {
-        "call me",
-        "contact me",
-        "reach me",
-        "callback",
-        "call back",
-    }
-
-    if any(phrase in normalized_message for phrase in EXPLICIT_LEAD_MESSAGES):
+    if any(k in normalized_message for k in LEAD_ACTION_KEYWORDS):
         return "lead_capture"
 
-    if keyword_match(contact_keywords):
+    if any(k in normalized_message for k in CONTACT_INFO_KEYWORDS):
         # Don't override if user is actually describing a requirement
         if not _looks_like_requirement_or_buying_signal(message):
             return "contact"
@@ -598,8 +595,8 @@ def _build_weak_retrieval_response(intent: str, client_name: str) -> tuple[str, 
         )
     if normalized == "contact":
         return (
-            f"I can help with that. Please share your name and phone number so {client_name} can contact you.",
-            "lead_capture",
+            "Please share your requirement or ask for contact details clearly.",
+            None,
         )
     return (
         "Could you clarify what you need help with (services, pricing, or contact)?",
@@ -1133,9 +1130,9 @@ async def _handle_lead_fsm(
             llm_skipped_reason = "intent"
 
         elif intent == "contact":
-            should_start_flow = True
-            lead_trigger_source = "forced_contact_lead"
-            llm_skipped_reason = "forced_contact_lead"
+            should_start_flow = False
+            lead_trigger_source = "contact_info_intent"
+            llm_skipped_reason = "contact_info_intent"
 
         elif len(raw_value.split()) <= 2 and intent not in {"lead_capture", "contact"}:
             should_start_flow = False
@@ -2147,12 +2144,6 @@ async def process_chat_message(
                         )
             is_noise_guard = len(clean_message.split()) <= 1
             context_data = dict(session.context_data or {})
-            has_existing_contact = bool(
-                str((context_data.get("lead_data") or {}).get("phone") or "").strip()
-                and str((context_data.get("lead_data") or {}).get("name") or "").strip()
-            )
-            if final_intent == "contact" and not has_existing_contact:
-                final_intent = "lead_capture"
             intent_history = _update_intent_history(context_data, final_intent)
             lead_score = _compute_lead_score(clean_message, final_intent, intent_history)
             context_data["lead_score"] = lead_score
@@ -2301,7 +2292,7 @@ async def process_chat_message(
             # ---------------- RETRIEVAL CONTROL ----------------
             skip_retrieval = (
                     is_noise_guard
-                    or final_intent in {"lead_capture", "contact"}
+                    or final_intent in {"lead_capture"}
                     or session.lead_fsm_state in (
                         LeadFSMState.collecting,
                         LeadFSMState.confirming,
@@ -2462,12 +2453,7 @@ async def process_chat_message(
                     llm_skipped = True
 
                 elif weak_retrieval and final_intent != "lead_capture":
-                    assistant_text, forced_intent = _build_weak_retrieval_response(final_intent, client_name)
-
-                    if forced_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.idle:
-                        final_intent = "lead_capture"
-                        session.lead_fsm_state = LeadFSMState.collecting
-                        assistant_text = "Please share your name and phone number so we can contact you."
+                    assistant_text, _ = _build_weak_retrieval_response(final_intent, client_name)
                     llm_skipped = True
 
                 elif not retrieved_chunks:

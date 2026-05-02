@@ -2368,7 +2368,7 @@ async def process_chat_message(
                     )
 
             if not assistant_text:
-                weak_retrieval = _is_weak_retrieval(retrieved_chunks,final_intent)
+                weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)
                 if weak_retrieval:
                     logger.info(
                         "weak_retrieval_detected",
@@ -2420,7 +2420,6 @@ async def process_chat_message(
                         session.lead_fsm_state = LeadFSMState.collecting
                         assistant_text = "Sure 👍 Please share your name and phone number so we can contact you."
                     llm_skipped = True
-
 
                 elif not retrieved_chunks:
                     assistant_text = _empty_result_response(final_intent, client_name)

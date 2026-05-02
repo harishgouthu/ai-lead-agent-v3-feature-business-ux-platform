@@ -278,7 +278,6 @@ def _should_use_retrieval_first_answer(
     return intent in {
         "general",
         "documents",
-        "contact",
         "pricing",
         "services",
     }
@@ -1117,7 +1116,7 @@ async def _handle_lead_fsm(
     # 🟢 START FLOW
     # ─────────────────────────────
     # Final safety guard: never start lead flow for informational intents
-    if intent in {"general", "services", "pricing", "documents"}:
+    if intent in {"general", "services", "pricing", "documents"} and not should_start_flow:
         should_start_flow = False
     if fsm_state == LeadFSMState.idle and should_start_flow:
         fsm_state, _ = await transition_fsm(
@@ -2036,7 +2035,8 @@ async def process_chat_message(
                     return False
 
                 if has_lead_keyword_match():
-                    if final_intent != "product_inquiry":
+                    if final_intent not in {"lead_capture", "contact"}:
+                        final_intent = "product_inquiry"
                         logger.info(
                             "intent_override_applied",
                             extra={
@@ -2113,7 +2113,8 @@ async def process_chat_message(
                 )
             # ---------------- RETRIEVAL CONTROL ----------------
             skip_retrieval = (
-                    is_noise_guard  # ✅ ADD THIS
+                    is_noise_guard
+                    or final_intent == "lead_capture"
                     or session.lead_fsm_state in (
                         LeadFSMState.collecting,
                         LeadFSMState.confirming,
@@ -2209,7 +2210,13 @@ async def process_chat_message(
                             "intent": final_intent,
                         },
                     )
+
             # ---------------- FINAL DECISION ----------------
+            # 🔥 CRITICAL FIX — FORCE LEAD FLOW
+            if final_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.idle:
+                assistant_text = "Sure 👍 Please share your name and phone number so our team can contact you."
+                llm_skipped = True
+
             if not assistant_text:
                 weak_retrieval = _is_weak_retrieval(retrieved_chunks,final_intent)
                 if weak_retrieval:

@@ -1858,6 +1858,8 @@ async def process_analytics_event(
 
         # ✅ Let ARQ retry
         raise
+
+
 async def process_analytics_batch(ctx, events: list):
     """
     ELITE+++ batch analytics processor
@@ -2425,8 +2427,9 @@ async def process_chat_message(
                 assistant_text = _empty_result_response("contact", client_name)
                 llm_skipped = True
 
-            # 🔥 FINAL RESPONSE GUARANTEE (MANDATORY)
-            if not assistant_text and session.lead_fsm_state == LeadFSMState.idle:
+
+            # 🔥 FINAL RESPONSE GUARANTEE (FINAL)
+            if not assistant_text:
 
                 if retrieved_chunks:
                     assistant_text = _build_retrieval_first_answer(
@@ -2442,40 +2445,8 @@ async def process_chat_message(
                     )
                     llm_skipped = True
 
-                if not assistant_text:
-                    try:
-                        history_rows = (
-                            await db.execute(
-                                select(ChatMessage)
-                                .where(ChatMessage.session_id == session_id)
-                                .order_by(ChatMessage.id.desc())
-                                .limit(6)
-                            )
-                        ).scalars().all()
-                        history_rows = list(reversed(history_rows))
-                        prompt = _build_prompt(
-                            client,
-                            clean_message,
-                            history_rows,
-                            _sanitize_retrieved_chunks([c.get("text", "") if isinstance(c, dict) else str(c) for c in retrieved_chunks]),
-                            final_intent,
-                            session.lead_fsm_state.value.lower() if session.lead_fsm_state else None,
-                            requirement_context,
-                        )
-                        assistant_text = await asyncio.wait_for(
-                            complete(
-                                prompt,
-                                fallback_message=f"{client_name} can help you. Please tell me more.",
-                            ),
-                            timeout=8,
-                        )
-
-                    except Exception:
-                        assistant_text = f"{client_name} can help you. Please tell me more."
-
-            # ---------------- SAFETY ----------------
-            if not assistant_text:
-                assistant_text = _empty_result_response(
+                # ---------------- SAFETY ----------------
+                assistant_text = assistant_text or _empty_result_response(
                     final_intent,
                     client_name
                 )

@@ -2383,6 +2383,13 @@ async def process_chat_message(
                 if _should_use_retrieval_first_answer(final_intent, session.lead_fsm_state, retrieved_chunks):
                     assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
 
+                    if (
+                        final_intent == "product_inquiry"
+                        and session.lead_fsm_state == LeadFSMState.idle
+                        and context_data.get("lead_score", 0) >= 60
+                    ):
+                        assistant_text += "\n\nWould you like our team to contact you with the best options?"
+
                     db.add(
                         ChatMessage(
                             session_id=session_id,

@@ -9,7 +9,6 @@ from typing import Any
 from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.agents.intent import IntentResult, classify_intent
 from app.core.redis_pool import get_redis_pool
 from app.db.models import (
@@ -2082,30 +2081,38 @@ async def process_chat_message(
             # ---------------- RESPONSE INIT ----------------
             assistant_text = ""
             llm_skipped = False
-            lead_just_captured = prev_fsm_state != LeadFSMState.captured and session.lead_fsm_state == LeadFSMState.captured
+            captured_lead_data = {}
+
+            lead_just_captured = (
+                    prev_fsm_state != LeadFSMState.captured
+                    and session.lead_fsm_state == LeadFSMState.captured
+            )
+
             retrieval_trace_id: int | None = None
 
-            # ---------------- CAPTURE FIX ----------------
-            allow_post_capture_flow = True
+            # ---------------- CAPTURE FIX (CLEAN + SAFE) ----------------
             if (
                     session.lead_fsm_state == LeadFSMState.captured
                     and lead_just_captured
             ):
+                # ✅ PRESERVE DATA BEFORE CLEARING
+                captured_lead_data = context_data.get("lead_data", {}).copy()
+
                 name = context_data.get("lead_data", {}).get("name") or "there"
+
                 assistant_text = f"Thanks {name}! Our team will contact you shortly."
 
-                session.context_data = context_data
-                await db.flush()
-                llm_skipped = True
-            elif session.lead_fsm_state == LeadFSMState.captured and allow_post_capture_flow:
+                # ✅ Reset FSM
                 session.lead_fsm_state = LeadFSMState.idle
 
                 context_data.pop("next_field", None)
                 context_data.pop("validation_error", None)
-                context_data["lead_data"] = {}
+                context_data["lead_data"] = {}  # ← clearing happens AFTER saving
 
                 session.context_data = context_data
                 await db.flush()
+
+                llm_skipped = True
 
                 logger.info(
                     "fsm_reset_after_capture",
@@ -2115,13 +2122,17 @@ async def process_chat_message(
                     },
                 )
             # ---------------- RETRIEVAL CONTROL ----------------
-            skip_retrieval = session.lead_fsm_state in (
-                LeadFSMState.collecting,
-                LeadFSMState.confirming,
-            ) or prev_fsm_state in (
-                                 LeadFSMState.collecting,
-                                 LeadFSMState.confirming,
-                             )
+            skip_retrieval = (
+                    is_noise_guard  # ✅ ADD THIS
+                    or session.lead_fsm_state in (
+                        LeadFSMState.collecting,
+                        LeadFSMState.confirming,
+                    )
+                    or prev_fsm_state in (
+                        LeadFSMState.collecting,
+                        LeadFSMState.confirming,
+                    )
+            )
 
             # ---------------- FSM RESPONSE ----------------
             fsm_response = _build_fsm_assistant_response(
@@ -2140,7 +2151,10 @@ async def process_chat_message(
             retrieved_chunk_ids = []
 
             # Extract requirement context (single source of truth)
-            canonical_lead_data = (session.context_data or {}).get("lead_data") or {}
+            canonical_lead_data = (
+                captured_lead_data if lead_just_captured
+                else (session.context_data or {}).get("lead_data") or {}
+            )
             lead_data = dict(canonical_lead_data)
             requirement_context = str(lead_data.get("requirement") or "").strip()
 
@@ -2312,33 +2326,33 @@ async def process_chat_message(
             )
 
             # ---------------- LEAD SAVE ----------------
-            # ---------------- LEAD SAVE ----------------
-            lead_data = context_data.get("lead_data", {})
+            lead_data = captured_lead_data if lead_just_captured else context_data.get("lead_data", {})
 
             phone = _normalize_phone(lead_data.get("phone", ""))
-            name = str(lead_data.get("name", "")).strip()
+            name = (lead_data.get("name") or "").strip()
 
             # =====================================================
             # 🔥 FIX: SUPPORT OLD USERS ("call me" case)
             # =====================================================
-            if not (phone and name):
+            if not (phone and name) and not lead_just_captured:
                 existing_lead_result = await db.execute(
                     select(Lead).where(
                         Lead.client_id == client_id,
                         Lead.session_id == session_id
                     )
                 )
-                existing_lead = existing_lead_result.scalar_one_or_none()
+                existing_lead = existing_lead_result.scalars().first()
 
                 if existing_lead:
                     phone = existing_lead.phone
                     name = existing_lead.name
 
-            from sqlalchemy import func
+
 
             # 🔥 Detect meaningful intent (more robust)
             is_high_intent = (
                     final_intent == "product_inquiry"
+                    or any(word in clean_message_lower for word in ["price", "cost", "buy", "details"])
                     or "call me" in clean_message_lower
                     or "contact me" in clean_message_lower
                     or "interested" in clean_message_lower
@@ -2347,7 +2361,7 @@ async def process_chat_message(
 
             # 🔥 Extract requirement safely
             new_requirement = (
-                    lead_data.get("requirement")
+                    (lead_data.get("requirement") or "").strip()
                     or context_data.get("initial_query")
                     or clean_message
             )
@@ -2412,16 +2426,23 @@ async def process_chat_message(
                                 TelegramIntegration.is_active.is_(True),
                             )
                         )
-                        integration = result.scalar_one_or_none()
+                        integration = result.scalars().first()
 
-                        if integration and integration.owner_chat_id:
-                            token = decrypt_token(integration.encrypted_bot_token)
+                        if integration:
+                            owner_chat_id = integration.owner_chat_id
+                            encrypted_token = integration.encrypted_bot_token
+                        else:
+                            owner_chat_id = None
+                            encrypted_token = None
+
+                        if owner_chat_id and encrypted_token:
+                            token = decrypt_token(encrypted_token)
                             telegram = get_telegram_service(token)
 
                             tag = "♻️ Existing Lead" if not lead_just_captured else "🔥 New Lead"
 
                             await telegram.send_text(
-                                chat_id=integration.owner_chat_id,
+                                chat_id=owner_chat_id,
                                 text=(
                                     f"{tag}\n\n"
                                     f"👤 Name: {name}\n"

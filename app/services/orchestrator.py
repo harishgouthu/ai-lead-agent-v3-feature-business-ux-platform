@@ -1047,13 +1047,9 @@ async def _handle_lead_fsm(
             lead_trigger_source = "intent"
             llm_skipped_reason = "intent"
 
-
-        elif intent in {"contact", "lead_capture"}:
-
+        elif intent == "contact":
             should_start_flow = True
-
             lead_trigger_source = "forced_contact_lead"
-
             llm_skipped_reason = "forced_contact_lead"
 
         elif len(raw_value.split()) <= 2:
@@ -2214,8 +2210,16 @@ async def process_chat_message(
             # ---------------- FINAL DECISION ----------------
             # 🔥 CRITICAL FIX — FORCE LEAD FLOW
             if final_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.idle:
-                assistant_text = "Sure 👍 Please share your name and phone number so our team can contact you."
-                llm_skipped = True
+                return ChatResponse(
+                    session_id=session_id,
+                    message="Sure 👍 Please share your name and phone number so our team can contact you.",
+                    intent=final_intent,
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                    is_lead_captured=False,
+                )
 
             if not assistant_text:
                 weak_retrieval = _is_weak_retrieval(retrieved_chunks,final_intent)

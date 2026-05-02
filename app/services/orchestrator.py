@@ -2471,8 +2471,14 @@ async def process_chat_message(
             phone = _normalize_phone(lead_data.get("phone", ""))
             name = (lead_data.get("name") or "").strip()
 
-            # Lead identity is always (client_id, phone), never session-bound.
-            phone = phone or context_data.get("last_known_phone") or _normalize_phone(session_external_id)
+            # FIX 1 + 2: Lead identity is always (client_id, phone), never session-bound.
+            # Critical fallback: if extraction misses phone, reuse persisted phone context
+            # or channel external id (Telegram/chat id) to keep cross-session continuity.
+            if not phone:
+                phone = (
+                    context_data.get("last_known_phone")
+                    or session_external_id
+                )
 
             existing_lead = None
             if phone:
@@ -2506,6 +2512,7 @@ async def process_chat_message(
             )
 
             if lead_just_captured:
+                # FIX 5: persist lead identity for future sessions/messages.
                 context_data["last_known_phone"] = captured_lead_data.get("phone")
                 context_data["last_known_name"] = captured_lead_data.get("name")
 

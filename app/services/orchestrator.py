@@ -2173,12 +2173,6 @@ async def process_chat_message(
                 skip_llm_trigger=is_noise_guard,
             )
 
-            # 🔥 CRITICAL FIX — FORCE FSM START FOR LEAD INTENT
-            if final_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.idle:
-                session.lead_fsm_state = LeadFSMState.collecting
-                context_data["lead_data"] = {}
-                context_data["next_field"] = "name"
-
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
 
@@ -2260,7 +2254,7 @@ async def process_chat_message(
 
                 assistant_text = (
                     f"Thanks {name}! Our team will contact you shortly.\n\n"
-                    f"If you need anything else like pricing or services, feel free to ask."
+                    f"You can also ask about pricing, services, or availability."
                 )
 
                 session.lead_fsm_state = LeadFSMState.idle
@@ -2342,7 +2336,10 @@ async def process_chat_message(
             requirement_context = str(lead_data.get("requirement") or "").strip()
 
             # Build retrieval query (context-aware)
-            retrieval_query = _build_retrieval_query(clean_message, requirement_context)
+            if requirement_context and requirement_context not in clean_message:
+                retrieval_query = f"{requirement_context} {clean_message}".strip()
+            else:
+                retrieval_query = clean_message
 
             if not skip_retrieval:
                 try:
@@ -2419,10 +2416,15 @@ async def process_chat_message(
                     )
 
                 if (
-                    _should_use_retrieval_first_answer(final_intent, session.lead_fsm_state, retrieved_chunks)
+                    _should_use_retrieval_first_answer(
+                        final_intent,
+                        session.lead_fsm_state,
+                        retrieved_chunks
+                    )
                     and not _is_weak_retrieval(retrieved_chunks, final_intent)
                 ):
                     assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
+                    llm_skipped = True
 
                     if (
                         final_intent == "product_inquiry"
@@ -2458,6 +2460,10 @@ async def process_chat_message(
 
                 elif is_noise_guard:
                     assistant_text = f"I can help with {client_name}. Please share more details."
+                    llm_skipped = True
+
+                elif final_intent == "contact" and not retrieved_chunks:
+                    assistant_text = _empty_result_response("contact", client_name)
                     llm_skipped = True
 
                 elif weak_retrieval and final_intent != "lead_capture":

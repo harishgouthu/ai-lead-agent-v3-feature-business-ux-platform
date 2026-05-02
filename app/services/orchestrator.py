@@ -216,7 +216,7 @@ def _empty_result_response(intent: str, client_name: str) -> str:
     if normalized_intent == "services":
         return f"I don’t have enough service details in context. I can arrange a quick consultation with {client_name} to recommend the right service."
     if normalized_intent == "contact":
-        return f"I don’t have contact details in context right now. Share your name and phone, and {client_name} can call you back."
+        return "I don’t have contact details in context right now. Please try again later or ask for specific details like phone or email."
     return (
         f"I couldn’t find exact company information in my current knowledge base. "
         f"You can ask about services, pricing, documents, or contact details."
@@ -2150,7 +2150,7 @@ async def process_chat_message(
             threshold = getattr(client, "lead_score_threshold", 70)
             if (
                 lead_score >= threshold
-                and final_intent != "lead_capture"
+                and final_intent not in {"contact", "pricing", "general"}
                 and session.lead_fsm_state == LeadFSMState.idle
             ):
                 final_intent = "lead_capture"
@@ -2258,7 +2258,10 @@ async def process_chat_message(
 
                 name = captured_lead_data.get("name") or "there"
 
-                assistant_text = f"Thanks {name}! Our team will contact you shortly."
+                assistant_text = (
+                    f"Thanks {name}! Our team will contact you shortly.\n\n"
+                    f"If you need anything else like pricing or services, feel free to ask."
+                )
 
                 session.lead_fsm_state = LeadFSMState.idle
                 context_data["last_captured_lead"] = captured_lead_data
@@ -2415,7 +2418,10 @@ async def process_chat_message(
                         },
                     )
 
-                if _should_use_retrieval_first_answer(final_intent, session.lead_fsm_state, retrieved_chunks):
+                if (
+                    _should_use_retrieval_first_answer(final_intent, session.lead_fsm_state, retrieved_chunks)
+                    and not _is_weak_retrieval(retrieved_chunks, final_intent)
+                ):
                     assistant_text = _build_retrieval_first_answer(client_name, retrieved_chunks)
 
                     if (

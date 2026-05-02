@@ -577,6 +577,35 @@ def _compute_lead_score(message: str, intent: str, intent_history: list[str]) ->
         score += 15
     return min(score, 100)
 
+
+def _should_escalate_to_lead_capture(intent_history: list[str], current_intent: str) -> bool:
+    recent = [str(i or "").lower() for i in intent_history[-3:]]
+    repeated_interest = recent.count("product_inquiry") >= 2
+    return repeated_interest and current_intent in {"product_inquiry", "pricing", "services"}
+
+
+def _build_weak_retrieval_response(intent: str, client_name: str) -> tuple[str, str | None]:
+    normalized = str(intent or "").lower()
+    if normalized == "pricing":
+        return (
+            f"I don’t have exact pricing in context yet. Please share your budget so {client_name} can provide accurate pricing options.",
+            None,
+        )
+    if normalized == "services":
+        return (
+            "I don’t have enough service context yet. Please share your exact requirement so I can recommend the right service.",
+            None,
+        )
+    if normalized == "contact":
+        return (
+            f"I can help with that. Please share your name and phone number so {client_name} can contact you.",
+            "lead_capture",
+        )
+    return (
+        "Could you clarify what you need help with (services, pricing, or contact)?",
+        None,
+    )
+
 def _build_prompt(
     client,
     message,
@@ -793,9 +822,13 @@ INTENT STRICTNESS:
 - general -> only company info.
 
 CONVERSION BEHAVIOR:
-- If user shows interest, guide naturally.
-- Suggest next step only when relevant.
+- If user shows interest -> guide toward action.
+- If pricing/demo -> gently push toward contact.
 - Never push aggressively.
+
+HIGH INTENT BEHAVIOR:
+- If user shows buying intent -> prioritize conversion.
+- Suggest contact naturally.
 
 FSM MODE:
 - collecting -> ask only required field.
@@ -2094,15 +2127,27 @@ async def process_chat_message(
                         )
             is_noise_guard = len(clean_message.split()) <= 1
             context_data = dict(session.context_data or {})
+            has_existing_contact = bool(
+                str((context_data.get("lead_data") or {}).get("phone") or "").strip()
+                and str((context_data.get("lead_data") or {}).get("name") or "").strip()
+            )
+            if final_intent == "contact" and not has_existing_contact:
+                final_intent = "lead_capture"
             intent_history = _update_intent_history(context_data, final_intent)
             lead_score = _compute_lead_score(clean_message, final_intent, intent_history)
             context_data["lead_score"] = lead_score
             if (
                 lead_score >= 70
-                and final_intent not in {"lead_capture", "contact"}
+                and final_intent != "lead_capture"
                 and session.lead_fsm_state == LeadFSMState.idle
             ):
-                final_intent = "product_inquiry"
+                final_intent = "lead_capture"
+            elif (
+                final_intent != "lead_capture"
+                and session.lead_fsm_state == LeadFSMState.idle
+                and _should_escalate_to_lead_capture(intent_history, final_intent)
+            ):
+                final_intent = "lead_capture"
             session.context_data = context_data
 
             # ---------------- FSM ----------------
@@ -2123,7 +2168,7 @@ async def process_chat_message(
             await db.flush()
 
             # ---------------- HARD STOP LEAD FLOW ----------------
-            if final_intent == "lead_capture" and prev_fsm_state == LeadFSMState.idle and session.lead_fsm_state == LeadFSMState.collecting:
+            if final_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.collecting:
                 assistant_text = _build_fsm_assistant_response(client_name, session.lead_fsm_state, context_data) or "Please share your name and phone number."
                 db.add(
                     ChatMessage(
@@ -2211,7 +2256,7 @@ async def process_chat_message(
             )
 
             if session.lead_fsm_state in (LeadFSMState.collecting, LeadFSMState.confirming):
-                assistant_text = fsm_response
+                assistant_text = fsm_response or "Please share the requested detail so I can continue."
                 llm_skipped = True
 
             # ---------------- RETRIEVAL ----------------
@@ -2311,7 +2356,9 @@ async def process_chat_message(
                     llm_skipped = True
 
                 elif weak_retrieval:
-                    assistant_text = "Got it 👍 Could you share your budget, location, or preferences so I can suggest the best options?"
+                    assistant_text, forced_intent = _build_weak_retrieval_response(final_intent, client_name)
+                    if forced_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.idle:
+                        final_intent = "lead_capture"
                     llm_skipped = True
 
 
@@ -2510,8 +2557,10 @@ async def process_chat_message(
                             owner_chat_id = None
                             encrypted_token = None
 
-                        if owner_chat_id and encrypted_token:
+                        token: str | None = None
+                        if encrypted_token:
                             token = decrypt_token(encrypted_token)
+                        if owner_chat_id and token:
                             telegram = get_telegram_service(token)
 
                             tag = "♻️ Existing Lead" if not lead_just_captured else "🔥 New Lead"

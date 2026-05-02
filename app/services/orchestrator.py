@@ -2409,28 +2409,26 @@ async def process_chat_message(
                         },
                     )
 
+            weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)
+            if weak_retrieval:
+                logger.info(
+                    "weak_retrieval_detected",
+                    extra={
+                        "client_id": client_id,
+                        "session_id": session_id,
+                        "intent": final_intent,
+                        "chunk_count": len(retrieved_chunks),
+                    },
+                )
+
+            if final_intent == "contact" and not retrieved_chunks:
+                assistant_text = _empty_result_response("contact", client_name)
+                llm_skipped = True
+
+            # 🔥 FINAL RESPONSE GUARANTEE (MANDATORY)
             if not assistant_text and session.lead_fsm_state == LeadFSMState.idle:
-                weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)
-                if weak_retrieval:
-                    logger.info(
-                        "weak_retrieval_detected",
-                        extra={
-                            "client_id": client_id,
-                            "session_id": session_id,
-                            "intent": final_intent,
-                            "chunk_count": len(retrieved_chunks),
-                        },
-                    )
 
-                if final_intent == "contact" and not retrieved_chunks:
-                    assistant_text = _empty_result_response("contact", client_name)
-                    llm_skipped = True
-
-                elif is_noise_guard:
-                    assistant_text = f"I can help with {client_name}. Please share more details."
-                    llm_skipped = True
-
-                elif retrieved_chunks:
+                if retrieved_chunks:
                     assistant_text = _build_retrieval_first_answer(
                         client_name,
                         retrieved_chunks
@@ -2443,15 +2441,6 @@ async def process_chat_message(
                         client_name
                     )
                     llm_skipped = True
-                    logger.info(
-                        "fallback_triggered",
-                        extra={
-                            "client_id": client_id,
-                            "session_id": session_id,
-                            "intent": final_intent,
-                            "mode": "empty_result_response",
-                        },
-                    )
 
                 if not assistant_text:
                     try:
@@ -2485,24 +2474,11 @@ async def process_chat_message(
                         assistant_text = f"{client_name} can help you. Please tell me more."
 
             # ---------------- SAFETY ----------------
-            if not assistant_text and not retrieved_chunks:
-                if final_intent == "general":
-                    assistant_text = (
-                        "I couldn’t find detailed company information right now. "
-                        "You can ask about services, pricing, documents, or contact details."
-                    )
-                elif final_intent == "pricing":
-                    assistant_text = (
-                        "I couldn’t find exact pricing details right now. "
-                        "You can ask about pricing plans or share your requirement."
-                    )
-                elif final_intent == "contact":
-                    assistant_text = (
-                        "I couldn’t find contact details right now. "
-                        "You can ask for phone, email, or office information."
-                    )
-                else:
-                    assistant_text = f"{client_name} can assist you further."
+            if not assistant_text:
+                assistant_text = _empty_result_response(
+                    final_intent,
+                    client_name
+                )
 
             if (
                 final_intent == "product_inquiry"

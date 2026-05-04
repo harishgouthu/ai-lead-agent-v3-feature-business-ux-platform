@@ -607,7 +607,6 @@ def _build_weak_retrieval_response(intent: str, client_name: str) -> tuple[str, 
         "Could you clarify what you need help with (services, pricing, or contact)?",
         None,
     )
-
 def _build_prompt(
     client,
     message,
@@ -619,37 +618,41 @@ def _build_prompt(
     context_data: dict | None = None,
 ):
     """
-    🔥 FINAL PRODUCTION PROMPT ENGINE (ELITE SALES AI)
+    🔥 FINAL PRODUCTION PROMPT ENGINE (MULTILINGUAL + SALES AI)
 
     ✔ FSM safe
     ✔ RAG optimized
-    ✔ Multilingual
+    ✔ Multilingual (LLM-driven, NOT langdetect dependent)
     ✔ Context-aware
     ✔ Conversion-focused
     """
 
     # ─────────────────────────────
-    # 🌐 LANGUAGE CONTROL
+    # 🌐 LANGUAGE CONTROL (🔥 FIXED)
     # ─────────────────────────────
-    language = (context_data or {}).get("user_language", "en")
+    language = (context_data or {}).get("user_language", "auto")
 
     language_instruction = f"""
-You MUST reply in the same language as the user.
+CRITICAL LANGUAGE INSTRUCTION:
 
-User language: {language}
+You MUST detect the user's language from the message.
 
-Rules:
-- Telugu → Telugu
-- Hindi → Hindi
-- Tamil → Tamil
-- Kannada → Kannada
-- English → English
-- Mixed → dominant language
-- Keep response natural (NOT translation style)
+Reply ONLY in that language.
+
+STRICT RULES:
+- Telugu (even in English script like "naku kavali") → reply in Telugu script
+- Hindi (including Hinglish) → reply in Hindi
+- Tamil → reply in Tamil
+- Kannada → reply in Kannada
+- Mixed → reply in dominant language
+- NEVER default to English unless the user clearly uses English
+
+User language hint: {language}
+(This is only a hint. Actual message language has higher priority.)
 """
 
     # ─────────────────────────────
-    # 🧠 SALES BEHAVIOR (NEW)
+    # 🧠 SALES BEHAVIOR
     # ─────────────────────────────
     sales_instruction = """
 You are a smart sales assistant.
@@ -663,8 +666,8 @@ Your goals:
 Rules:
 - Do NOT be pushy
 - Be conversational and helpful
-- If user shows interest → suggest next step naturally
-- If unsure → ask a short clarifying question
+- If user shows strong interest → suggest next step naturally
+- If unclear → ask a short clarifying question
 """
 
     # ─────────────────────────────
@@ -684,8 +687,8 @@ You are in LEAD COLLECTION mode.
 
 STRICT RULES:
 - Ask ONLY for missing field
-- Do NOT give extra info
-- Keep it very short
+- Do NOT provide extra information
+- Keep response very short
 """
 
     elif fsm_state == "confirming":
@@ -695,7 +698,7 @@ You are in CONFIRMATION mode.
 STRICT RULES:
 - Show collected details
 - Ask YES/NO
-- No extra explanation
+- Do NOT add extra explanation
 """
 
     elif intent == "lead_capture":
@@ -704,7 +707,7 @@ You are in LEAD QUALIFICATION mode.
 
 - Ask helpful questions
 - Understand requirement clearly
-- Do not push aggressively
+- Do NOT push aggressively
 """
 
     # ─────────────────────────────
@@ -716,7 +719,7 @@ You are in LEAD QUALIFICATION mode.
         intent_focus = "Give overview only. Avoid pricing/contact unless asked."
 
     elif intent == "pricing":
-        intent_focus = "Provide clear pricing with numbers, fees, bullets."
+        intent_focus = "Provide clear pricing with numbers and bullet points."
 
     elif intent == "contact":
         intent_focus = "Provide only contact details (phone, email, hours)."
@@ -726,12 +729,12 @@ You are in LEAD QUALIFICATION mode.
             intent_focus = """
 Use requirement to suggest best options.
 Include pricing if available.
-Avoid asking repeated questions.
+Avoid repeating questions.
 """
         else:
             intent_focus = """
-Ask minimal questions to understand need.
-Help user explore options.
+Ask minimal clarifying questions.
+Help user explore options naturally.
 """
 
     elif intent == "services":
@@ -741,9 +744,8 @@ Help user explore options.
         intent_focus = "List required documents clearly."
 
     # ─────────────────────────────
-    # 🧠 HISTORY (FIXED)
+    # 🧠 HISTORY
     # ─────────────────────────────
-    # You already pass formatted_history → use directly
     history_text = "\n".join(history[-5:]) if history else "No prior conversation."
 
     # ─────────────────────────────
@@ -770,14 +772,14 @@ Help user explore options.
     chunks_text = "\n\n".join(formatted_chunks) if formatted_chunks else "No relevant data found."
 
     # ─────────────────────────────
-    # ⚠️ RULES (STRICT)
+    # ⚠️ RULES
     # ─────────────────────────────
     rules = """
 - Use only provided context
 - Do NOT hallucinate
 - If info missing → say "I don't have that information"
 - Keep response clear and structured
-- Prefer short paragraphs or bullet points
+- Prefer bullet points when useful
 """
 
     # ─────────────────────────────
@@ -814,6 +816,7 @@ Instruction: {intent_hint}
 """
 
     return prompt
+
 
 def _get_required_fields(client: Client) -> list[str]:
     """
@@ -1991,25 +1994,32 @@ async def process_chat_message(
                 )
                 db.add(session)
                 await db.flush()
-
             session_id = str(session.id)
 
-            # 🔥 FIX: single source of truth for context_data
+            # 🔥 SINGLE SOURCE OF TRUTH
             context_data = dict(session.context_data or {})
 
-            # 🔥 SMART LANGUAGE DETECTION (FINAL PRODUCTION FIX)
             existing_lang = context_data.get("user_language")
 
-            if len(clean_message.split()) <= 2:
-                # short message → reuse previous language
-                detected_lang = existing_lang or "en"
+            # 🔥 SMART LANGUAGE HANDLING (LLM-FIRST APPROACH)
+            detected_lang = None
+
+            # 1. Reuse existing language if conversation already started
+            if existing_lang:
+                detected_lang = existing_lang
+
+            # 2. Try detection ONLY as fallback (weak signal)
             else:
                 try:
                     detected_lang = detect(clean_message)
                 except Exception:
-                    detected_lang = existing_lang or "en"
+                    detected_lang = "auto"  # let LLM decide
 
-            # 🔥 STORE LANGUAGE (only if not already set)
+            # 🔥 IMPORTANT: DO NOT FORCE ENGLISH
+            if not detected_lang:
+                detected_lang = "auto"
+
+            # 🔥 STORE LANGUAGE (ONLY FIRST TIME)
             if "user_language" not in context_data:
                 context_data["user_language"] = detected_lang
 
@@ -2020,6 +2030,7 @@ async def process_chat_message(
                 session.context_data.setdefault("initial_query", clean_message)
 
             prev_fsm_state = session.lead_fsm_state
+
 
             user_message = ChatMessage(
                 session_id=session_id,

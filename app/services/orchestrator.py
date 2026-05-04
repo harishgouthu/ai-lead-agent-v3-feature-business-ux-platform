@@ -1799,7 +1799,11 @@ async def process_chat_message(
 
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
-            if not context_data.get("lead_requirement") and len(message_tokens) > 2:
+            if (
+                not context_data.get("lead_requirement")
+                and len(message_tokens) > 2
+                and _looks_like_requirement_or_buying_signal(clean_message)
+            ):
                 context_data["lead_requirement"] = clean_message
 
             skip_retrieval = final_intent in {"lead_capture"}
@@ -1919,9 +1923,9 @@ async def process_chat_message(
 
             session.context_data = context_data
 
-            await db.commit()
             if lead_just_captured:
                 session.lead_fsm_state = LeadFSMState.idle
+            await db.commit()
 
             if lead_just_captured and phone and name and context_data.get("last_notified_phone") != phone:
                 try:

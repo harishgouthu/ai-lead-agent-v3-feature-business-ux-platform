@@ -2384,12 +2384,14 @@ async def process_chat_message(
             )
 
             # ---------------- LEAD EXTRACTION / UPSERT / NOTIFICATION ----------------
-            phone = captured_lead_data.get("phone") or context_data.get("last_known_phone")
-            phone = _normalize_phone(phone or "")
+            phone = _normalize_phone(captured_lead_data.get("phone") or "")
+            if not phone:
+                fallback_phone = _normalize_phone(context_data.get("last_known_phone") or "")
+                if fallback_phone:
+                    phone = fallback_phone
             name = (captured_lead_data.get("name") or "").strip()
             requirement = (
                 (captured_lead_data.get("requirement") or "").strip()
-                or clean_message
                 or context_data.get("initial_query")
             )
 
@@ -2399,7 +2401,6 @@ async def process_chat_message(
                 and captured_lead_data.get("phone")
                 and captured_lead_data.get("name")
                 and phone
-                and name
             ):
                 logger.info("lead_captured", extra={"phone": phone})
                 existing_lead = (
@@ -2439,7 +2440,6 @@ async def process_chat_message(
                 context_data["last_known_name"] = name
                 context_data["last_captured_lead"] = captured_lead_data
                 session.context_data = context_data
-                await db.commit()
 
                 try:
                     from app.db.models import TelegramIntegration
@@ -2480,10 +2480,10 @@ async def process_chat_message(
                 context_data.pop("next_field", None)
                 context_data.pop("validation_error", None)
                 session.context_data = context_data
-                await db.commit()
             else:
                 session.context_data = context_data
-                await db.commit()
+
+            await db.commit()
 
             return ChatResponse(
                 session_id=session_id,

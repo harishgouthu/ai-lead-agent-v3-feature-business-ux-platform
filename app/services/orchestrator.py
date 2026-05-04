@@ -1195,9 +1195,10 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     # 🟢 START FLOW
     # ─────────────────────────────
-    # Final safety guard: never start lead flow for informational intents
-    if intent in {"general", "services", "pricing", "documents"} and not should_start_flow:
-        should_start_flow = False
+    # Final safety guard: do not start lead flow for informational intents unless explicit lead phrase exists
+    if intent in {"general", "services", "pricing", "documents"}:
+        if not any(p in raw_value.lower() for p in EXPLICIT_LEAD_PHRASES):
+            should_start_flow = False
     if fsm_state == LeadFSMState.idle and should_start_flow:
         fsm_state, _ = await transition_fsm(
             db,
@@ -2166,40 +2167,6 @@ async def process_chat_message(
 
             session.context_data = context_data
             await db.flush()
-            # 🔥 FORCE FSM START FOR LEAD CAPTURE (CRITICAL FIX)
-            if final_intent == "lead_capture" and session.lead_fsm_state == LeadFSMState.idle:
-                session.lead_fsm_state = LeadFSMState.collecting
-
-                context_data["lead_data"] = {}
-                context_data["next_field"] = "name"
-
-                assistant_text = "Sure! Please share your name and phone number."
-
-                session.context_data = context_data
-
-                db.add(
-                    ChatMessage(
-                        session_id=session_id,
-                        role=MessageRole.assistant,
-                        content=assistant_text,
-                        tokens_used=token_count(assistant_text),
-                    )
-                )
-
-                await db.commit()
-
-                return ChatResponse(
-                    session_id=session_id,
-                    message=assistant_text,
-                    intent="lead_capture",
-                    lead_fsm_state=LeadFSMState.collecting,
-                    retrieved_chunk_ids=[],
-                    retrieval_trace_id=None,
-                    suggestions=[],
-                    is_lead_captured=False,
-                    lead_data={},
-                )
-
             # ---------------- FSM PRIORITY GUARD ----------------
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
                 assistant_text = _build_fsm_assistant_response(
@@ -2240,49 +2207,16 @@ async def process_chat_message(
 
             retrieval_trace_id: int | None = None
 
-            # ---------------- CAPTURE FIX (CLEAN + SAFE) ----------------
+            # ---------------- CAPTURE PREP ----------------
             if (
                 session.lead_fsm_state == LeadFSMState.captured
                 and lead_just_captured
             ):
                 captured_lead_data = context_data.get("lead_data", {}).copy()
-
                 name = captured_lead_data.get("name") or "there"
-
                 assistant_text = (
                     f"Thanks {name}! Our team will contact you shortly.\n\n"
                     f"You can also ask about pricing, services, or availability."
-                )
-
-                session.lead_fsm_state = LeadFSMState.idle
-                context_data["last_captured_lead"] = captured_lead_data
-                context_data["lead_data"] = {}
-                context_data.pop("next_field", None)
-                context_data.pop("validation_error", None)
-
-                session.context_data = context_data
-
-                db.add(
-                    ChatMessage(
-                        session_id=session_id,
-                        role=MessageRole.assistant,
-                        content=assistant_text,
-                        tokens_used=token_count(assistant_text),
-                    )
-                )
-
-                await db.commit()
-
-                return ChatResponse(
-                    session_id=session_id,
-                    message=assistant_text,
-                    intent="lead_capture",
-                    lead_fsm_state=LeadFSMState.idle,
-                    retrieved_chunk_ids=[],
-                    retrieval_trace_id=None,
-                    suggestions=[],
-                    is_lead_captured=True,
-                    lead_data=captured_lead_data,
                 )
             # ---------------- RETRIEVAL CONTROL ----------------
             skip_retrieval = (
@@ -2450,15 +2384,24 @@ async def process_chat_message(
             )
 
             # ---------------- LEAD EXTRACTION / UPSERT / NOTIFICATION ----------------
-            lead_data = captured_lead_data if lead_just_captured else context_data.get("lead_data", {})
-            phone = _normalize_phone(lead_data.get("phone", ""))
-            name = (lead_data.get("name") or "").strip()
-
-            if not phone:
-                phone = context_data.get("last_known_phone")
+            phone = captured_lead_data.get("phone") or context_data.get("last_known_phone")
+            phone = _normalize_phone(phone or "")
+            name = (captured_lead_data.get("name") or "").strip()
+            requirement = (
+                (captured_lead_data.get("requirement") or "").strip()
+                or clean_message
+                or context_data.get("initial_query")
+            )
 
             existing_lead = None
-            if phone:
+            if (
+                lead_just_captured
+                and captured_lead_data.get("phone")
+                and captured_lead_data.get("name")
+                and phone
+                and name
+            ):
+                logger.info("lead_captured", extra={"phone": phone})
                 existing_lead = (
                     await db.execute(
                         select(Lead).where(
@@ -2468,33 +2411,14 @@ async def process_chat_message(
                     )
                 ).scalars().first()
 
-            if not name and existing_lead:
-                name = str(existing_lead.name or "").strip()
-            if not name:
-                name = context_data.get("last_known_name") or ""
-
-
-            should_notify = lead_just_captured
-
-            new_requirement = (
-                clean_message if len(clean_message.split()) >= 3
-                else context_data.get("initial_query")
-            )
-
-            if lead_just_captured:
-                # FIX 5: persist lead identity for future sessions/messages.
-                context_data["last_known_phone"] = captured_lead_data.get("phone")
-                context_data["last_known_name"] = captured_lead_data.get("name")
-
-            if phone and name and lead_just_captured:
                 stmt = insert(Lead).values(
                     client_id=client_id,
                     session_id=session_id,
                     name=name,
                     phone=phone,
-                    requirement=new_requirement,
+                    requirement=requirement,
                     source=channel,
-                    is_repeat=False,
+                    is_repeat=bool(existing_lead),
                     last_message=clean_message,
                 )
 
@@ -2502,61 +2426,64 @@ async def process_chat_message(
                     index_elements=["client_id", "phone"],
                     set_={
                         "name": name,
-                        "requirement": new_requirement if new_requirement else Lead.requirement,
+                        "requirement": requirement if requirement else Lead.requirement,
                         "last_message": clean_message,
                         "is_repeat": True,
                         "updated_at": func.now(),
                     },
                 )
                 await db.execute(stmt)
+                logger.info("lead_upsert_done", extra={"phone": phone})
 
-                logger.info(
-                    "lead_upsert_done",
-                    extra={
-                        "client_id": client_id,
-                        "phone": phone,
-                        "is_repeat": bool(existing_lead),
-                    },
-                )
+                context_data["last_known_phone"] = phone
+                context_data["last_known_name"] = name
+                context_data["last_captured_lead"] = captured_lead_data
+                session.context_data = context_data
+                await db.commit()
 
-                if should_notify:
-                    try:
-                        from app.db.models import TelegramIntegration
-                        from app.services.telegram import get_telegram_service
-                        from app.core.encryption import decrypt_token
+                try:
+                    from app.db.models import TelegramIntegration
+                    from app.services.telegram import get_telegram_service
+                    from app.core.encryption import decrypt_token
 
-                        integration = (
-                            await db.execute(
-                                select(TelegramIntegration).where(
-                                    TelegramIntegration.client_id == client_id,
-                                    TelegramIntegration.is_active.is_(True),
-                                )
+                    integration = (
+                        await db.execute(
+                            select(TelegramIntegration).where(
+                                TelegramIntegration.client_id == client_id,
+                                TelegramIntegration.is_active.is_(True),
                             )
-                        ).scalars().first()
+                        )
+                    ).scalars().first()
 
-                        owner_chat_id = integration.owner_chat_id if integration else None
-                        encrypted_token = integration.encrypted_bot_token if integration else None
-                        token = decrypt_token(encrypted_token) if encrypted_token else None
+                    owner_chat_id = integration.owner_chat_id if integration else None
+                    encrypted_token = integration.encrypted_bot_token if integration else None
+                    token = decrypt_token(encrypted_token) if encrypted_token else None
 
-                        if owner_chat_id and token:
-                            telegram = get_telegram_service(token)
-                            tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
-                            await telegram.send_text(
-                                chat_id=owner_chat_id,
-                                text=(
-                                    f"{tag}\n\n"
-                                    f"👤 Name: {name}\n"
-                                    f"📞 Phone: {phone}\n"
-                                    f"💬 Message: {clean_message}"
-                                ),
-                            )
-                    except Exception:
-                        logger.exception("telegram_notification_failed")
+                    if owner_chat_id and token:
+                        telegram = get_telegram_service(token)
+                        tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
+                        await telegram.send_text(
+                            chat_id=owner_chat_id,
+                            text=(
+                                f"{tag}\n\n"
+                                f"👤 Name: {name}\n"
+                                f"📞 Phone: {phone}\n"
+                                f"💬 Message: {clean_message}"
+                            ),
+                        )
+                        logger.info("owner_notified", extra={"phone": phone})
+                except Exception:
+                    logger.exception("telegram_notification_failed")
 
-            session.context_data = context_data
-
-            # 🔥 COMMIT AFTER ALL OPERATIONS
-            await db.commit()
+                session.lead_fsm_state = LeadFSMState.idle
+                context_data["lead_data"] = {}
+                context_data.pop("next_field", None)
+                context_data.pop("validation_error", None)
+                session.context_data = context_data
+                await db.commit()
+            else:
+                session.context_data = context_data
+                await db.commit()
 
             return ChatResponse(
                 session_id=session_id,

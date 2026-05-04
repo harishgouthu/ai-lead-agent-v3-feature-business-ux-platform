@@ -57,6 +57,23 @@ INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
     "services": {"product_detail", "use_cases"}
 }
 
+EXPLICIT_LEAD_PHRASES = {
+    "call me",
+    "contact me",
+    "reach me",
+    "callback",
+    "call back",
+    "demo",
+    "need demo",
+    "want demo",
+    "book demo",
+    "consultation",
+    "talk to sales",
+    "speak with sales",
+    "speak with advisor",
+    "talk to advisor",
+}
+
 
 def intent_based_fallback(intent: str) -> list[str]:
     normalized_intent = str(intent or "").strip().lower()
@@ -527,21 +544,37 @@ def _update_intent_history(context_data: dict[str, Any], intent: str, limit: int
 
 
 def _compute_lead_score(message: str, intent: str, intent_history: list[str]) -> int:
-    text = str(message or "").lower()
+    text = str(message or "").strip().lower()
+    words = text.split()
+    normalized_intent = str(intent or "general").strip().lower()
+
     score = 0
-    if intent in {"lead_capture", "contact"}:
+
+    if normalized_intent in {"lead_capture", "contact"}:
         score += 60
-    if intent == "product_inquiry":
-        score += 35
-    if any(k in text for k in ["price", "pricing", "cost", "quote", "budget"]):
-        score += 20
-    if any(k in text for k in ["buy", "book", "demo", "call me", "contact me", "interested"]):
+    elif normalized_intent == "product_inquiry":
+        score += 40
+    elif normalized_intent == "pricing":
         score += 25
-    if len(text.split()) >= 8:
-        score += 10
-    if len(intent_history) >= 2 and intent_history[-1] == intent_history[-2] == "product_inquiry":
+    elif normalized_intent in {"services", "onboarding"}:
         score += 15
-    return min(score, 100)
+
+    if len(words) >= 6:
+        score += 10
+
+    recent = [str(i or "").strip().lower() for i in intent_history[-3:]]
+    if recent.count("product_inquiry") >= 2:
+        score += 15
+    if len(recent) >= 2 and recent[-1] == recent[-2] and recent[-1] in {"lead_capture", "contact", "product_inquiry"}:
+        score += 10
+
+    weak_keyword_hits = 0
+    for token in ("price", "pricing", "cost", "quote", "budget", "demo", "book", "call", "contact", "interested"):
+        if re.search(rf"\b{re.escape(token)}\b", text):
+            weak_keyword_hits += 1
+    score += min(weak_keyword_hits, 2) * 5
+
+    return max(0, min(int(score), 100))
 
 
 def _should_escalate_to_lead_capture(intent_history: list[str], current_intent: str) -> bool:
@@ -603,18 +636,13 @@ LANGUAGE + SCRIPT RULE (STRICT)
 
 You MUST follow EXACTLY how the user speaks.
 
-1. Detect language ONLY from the user message
-2. Detect script style:
-
-   - Native script → reply in SAME native script
-   - Roman (English letters) → reply in SAME Roman style
-
-3. NEVER:
-   - translate language
-   - switch language
-   - mix scripts
-
-4. Keep tone natural and human-like
+1. Detect language ONLY from the current user message
+2. Detect script style from the current user message
+3. Reply in exactly the same language and the same script
+4. NEVER translate
+5. NEVER switch language
+6. NEVER mix languages or scripts
+7. Any language/script deviation is invalid
 
 Examples:
 User: "naku 2bhk kavali"
@@ -840,19 +868,17 @@ def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> 
 
 
 async def should_trigger_lead_flow(message: str, intent: str) -> bool:
-    """
-    Hybrid lead trigger:
-      1) deterministic intent fast-path
-      2) short-message guard
-      3) LLM only when needed
-    """
     normalized_intent = str(intent or "").strip().lower()
     normalized_message = str(message or "").strip()
     normalized_lower = normalized_message.lower()
 
-    # Prevent informational/company-definition queries
-    INFORMATIONAL_PATTERNS = [
-        # company/info queries
+    if normalized_intent == "lead_capture":
+        return True
+
+    if normalized_intent == "contact":
+        return len(normalized_message.split()) > 1
+
+    informational_patterns = [
         r"^what is\s+",
         r"^who is\s+",
         r"^tell me about\s+",
@@ -860,75 +886,11 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
         r"^explain\s+",
         r"^define\s+",
         r"^what does\s+",
-
-        # pricing info queries
-        # pricing info queries
-        r"^pricing.*",
-        r"^price.*",
-        r"^cost.*",
-        r"^plans?.*",
-        r".*pricing.*",
-
-        # services/info queries
-        r"^services$",
-        r"^services offered$",
-        r"^features$",
-        r"^products$",
-
-        # documentation queries
-        r"^documents$",
-        r"^documentation$",
-        r"^faq$",
-        r"^support$",
     ]
-
-    if any(re.search(pattern, normalized_lower) for pattern in INFORMATIONAL_PATTERNS):
-        logger.info(
-            "lead_trigger_blocked_information_query",
-            extra={
-                "user_message": normalized_message,
-                "intent": normalized_intent
-            }
-        )
+    if any(re.search(pattern, normalized_lower) for pattern in informational_patterns):
         return False
-    EXPLICIT_LEAD_PHRASES = {
-        "call me",
-        "contact me",
-        "reach me",
-        "callback",
-        "call back",
 
-        "demo",
-        "need demo",
-        "want demo",
-        "book demo",
-
-        "consultation",
-        "talk to sales",
-        "speak with sales",
-
-        "speak with advisor",
-        "talk to advisor",
-    }
-    if any(phrase in normalized_lower for phrase in EXPLICIT_LEAD_PHRASES):
-        logger.info(
-            "lead_trigger_explicit_signal",
-            extra={"user_message": normalized_message}
-        )
-        return True
-
-    if normalized_intent == "lead_capture":
-        logger.info(
-            "lead_trigger_decision",
-            extra={"decision": True, "reason": "intent_fast_path", "intent": normalized_intent},
-        )
-        return True
-
-    if len(normalized_message.split()) <= 2 and normalized_intent not in {"lead_capture", "contact"}:
-        logger.info(
-            "lead_trigger_decision",
-            extra={"decision": False, "reason": "short_message_guard", "intent": normalized_intent},
-        )
+    if len(normalized_message.split()) <= 2:
         return False
 
     prompt = f"""
@@ -956,31 +918,14 @@ YES or NO
             timeout=8,
         )
         answer = str(result or "").strip().upper()
-        if answer.startswith("YES"):
-            logger.info(
-                "lead_trigger_decision",
-                extra={"decision": True, "reason": "llm_yes", "intent": normalized_intent},
-            )
-            return True
-        if answer.startswith("NO"):
-            logger.info(
-                "lead_trigger_decision",
-                extra={"decision": False, "reason": "llm_no", "intent": normalized_intent},
-            )
-            return False
-
-        logger.warning(
-            "lead_trigger_decision_unparseable",
-            extra={"intent": normalized_intent, "raw_answer": answer[:40]},
-        )
-        return False
-
+        return answer.startswith("YES")
     except Exception:
         logger.exception(
             "lead_trigger_decision_failed",
             extra={"intent": normalized_intent},
         )
         return False
+
 # ── FSM handler ────────────────────────────────────────────────────────────────
 
 async def _handle_lead_fsm(
@@ -1046,26 +991,6 @@ async def _handle_lead_fsm(
             lead_trigger_source = "llm"
     else:
         llm_skipped_reason = "intent"
-
-    EXPLICIT_LEAD_PHRASES = {
-        "call me",
-        "contact me",
-        "reach me",
-        "callback",
-        "call back",
-
-        "demo",
-        "need demo",
-        "want demo",
-        "book demo",
-
-        "consultation",
-        "talk to sales",
-        "speak with sales",
-
-        "speak with advisor",
-        "talk to advisor",
-    }
 
     if (
             not should_start_flow
@@ -1926,7 +1851,10 @@ async def process_chat_message(
         async with asyncio.timeout(60):
             clean_message, clean_message_lower = _normalize_user_message(message or "")
             message_tokens = clean_message.split()
-            is_noise_guard = (not clean_message) or (len(message_tokens) == 0)
+            trivial_replies = {"ok", "okay", "yes", "yeah", "yep", "thanks", "thank you", "thx"}
+            is_noise_guard = (not clean_message) or (len(message_tokens) == 0) or (
+                clean_message_lower in trivial_replies and len(message_tokens) <= 2
+            )
 
             if is_noise_guard:
                 return ChatResponse(
@@ -1993,9 +1921,7 @@ async def process_chat_message(
             scoring_message = context_data.get("lead_requirement") or clean_message
             lead_score = _compute_lead_score(scoring_message, final_intent, intent_history)
 
-            if final_intent in {"product_inquiry", "lead_capture"} and any(
-                k in scoring_message.lower() for k in {"demo", "price", "cost", "buy", "interested", "call me", "book", "visit", "schedule", "appointment"}
-            ):
+            if final_intent in {"lead_capture", "contact"}:
                 lead_score = max(lead_score, 80)
 
             context_data["lead_score"] = lead_score
@@ -2003,13 +1929,14 @@ async def process_chat_message(
             context_data["last_intent"] = final_intent
 
             if lead_score >= 60:
-                context_data["partial_lead"] = {
+                context_data.setdefault("partial_lead", {})
+                context_data["partial_lead"].update({
                     "name": str(context_data.get("last_known_name") or "").strip(),
                     "phone": str(context_data.get("last_known_phone") or "").strip(),
                     "requirement": str(context_data.get("lead_requirement") or clean_message).strip(),
                     "score": lead_score,
                     "intent": final_intent,
-                }
+                })
 
             threshold = getattr(client, "lead_score_threshold", 70)
             if lead_score >= threshold and final_intent not in {"contact", "pricing", "general"} and session.lead_fsm_state == LeadFSMState.idle:
@@ -2108,7 +2035,7 @@ async def process_chat_message(
             if final_intent == "product_inquiry" and session.lead_fsm_state == LeadFSMState.idle and context_data.get("lead_score", 0) >= 60:
                 assistant_text += "\n\nIf you want, I can have our team follow up with tailored options."
             if context_data.get("lead_type") == "HOT":
-                assistant_text += "\n\nWe can connect you right away if that helps."
+                assistant_text += "\n\nWould you like me to arrange a quick call right now?"
 
             db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=assistant_text, tokens_used=token_count(assistant_text)))
 
@@ -2141,13 +2068,13 @@ async def process_chat_message(
 
             session.context_data = context_data
 
-            integration = (await db.execute(select(TelegramIntegration).where(TelegramIntegration.client_id == client_id, TelegramIntegration.is_active.is_(True)))).scalars().first()
             await db.commit()
 
             if lead_just_captured and phone and name and context_data.get("last_notified_phone") != phone:
                 try:
                     from app.services.telegram import get_telegram_service
                     from app.core.encryption import decrypt_token
+                    integration = (await db.execute(select(TelegramIntegration).where(TelegramIntegration.client_id == client_id, TelegramIntegration.is_active.is_(True)))).scalars().first()
                     owner_chat_id = integration.owner_chat_id if integration else None
                     token = decrypt_token(integration.encrypted_bot_token) if integration and integration.encrypted_bot_token else None
                     if owner_chat_id and token:
@@ -2176,7 +2103,7 @@ async def process_chat_message(
                 lead_fsm_state=session.lead_fsm_state,
                 retrieved_chunk_ids=retrieved_chunk_ids,
                 retrieval_trace_id=retrieval_trace_id,
-                suggestions=[],
+                suggestions=_generate_suggestions_from_chunks([c.get("text", "") for c in retrieved_chunks]),
                 is_lead_captured=lead_just_captured,
                 lead_data=context_data.get("lead_data", {}),
             )

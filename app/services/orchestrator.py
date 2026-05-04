@@ -1631,7 +1631,11 @@ async def process_chat_message(
             session_id = str(session.id)
             prev_fsm_state = session.lead_fsm_state
             context_data = dict(session.context_data or {})
-            trivial_replies = {"ok", "okay", "thanks", "thank you", "thx"}
+            trivial_replies = {
+                "ok", "okay", "thanks", "thank you", "thx",
+                "hmm", "hmmm", "k", "fine", "cool",
+                "👍", "👌", "🙂",
+            }
             always_allow_short = {"yes", "no", "confirm", "edit"}
             is_short_trivial = clean_message_lower in trivial_replies and len(message_tokens) <= 2
             # ─────────────────────────────
@@ -1641,6 +1645,17 @@ async def process_chat_message(
                 return ChatResponse(
                     session_id=session_id,
                     message=SAFE_FALLBACK_MESSAGE,
+                    intent="general",
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
+
+            if clean_message_lower in {"hi", "hello", "hey"}:
+                return ChatResponse(
+                    session_id=session_id,
+                    message=f"Hello! How can {client_name} assist you today?",
                     intent="general",
                     lead_fsm_state=session.lead_fsm_state,
                     retrieved_chunk_ids=[],
@@ -1718,7 +1733,7 @@ async def process_chat_message(
 
                 # Improved requirement
                 elif candidate_lower != previous_requirement.lower():
-                    if has_meaningful_signal and len(candidate) > len(previous_requirement):
+                    if has_meaningful_signal:
                         should_update_requirement = True
 
                 if should_update_requirement:
@@ -1752,7 +1767,7 @@ async def process_chat_message(
 
                 name_value = fsm_name if _is_valid_name(fsm_name) else fallback_name
                 phone_value = _normalize_phone(fsm_phone) or _normalize_phone(fallback_phone)
-                requirement_value = fsm_requirement or fallback_requirement
+                requirement_value = fsm_requirement if fsm_requirement else fallback_requirement
 
                 if name_value:
                     partial_lead["name"] = name_value
@@ -1772,10 +1787,11 @@ async def process_chat_message(
                 context_data["partial_lead"] = partial_lead
 
             threshold = getattr(client, "lead_score_threshold", 70)
-            if lead_score >= threshold and final_intent == "product_inquiry" and session.lead_fsm_state == LeadFSMState.idle:
-                final_intent = "lead_capture"
-            elif final_intent != "lead_capture" and session.lead_fsm_state == LeadFSMState.idle and _should_escalate_to_lead_capture(intent_history, final_intent):
-                final_intent = "lead_capture"
+            if session.lead_fsm_state == LeadFSMState.idle:
+                if lead_score >= threshold and final_intent == "product_inquiry":
+                    final_intent = "lead_capture"
+                elif final_intent != "lead_capture" and _should_escalate_to_lead_capture(intent_history, final_intent):
+                    final_intent = "lead_capture"
 
             session.lead_fsm_state, context_data = await _handle_lead_fsm(
                 db=db,

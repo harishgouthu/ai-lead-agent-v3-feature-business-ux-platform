@@ -692,7 +692,7 @@ def _compute_lead_score(message: str, intent: str, intent_history: list[str]) ->
     if normalized_intent in {"lead_capture", "contact"}:
         score += 60
     elif normalized_intent == "product_inquiry":
-        score += 45
+        score += 25
     elif normalized_intent == "pricing":
         score += 25
     elif normalized_intent in {"services", "onboarding"}:
@@ -703,7 +703,7 @@ def _compute_lead_score(message: str, intent: str, intent_history: list[str]) ->
     # ─────────────────────────────
     has_requirement_signal = _looks_like_requirement_or_buying_signal(text)
     if has_requirement_signal:
-        score += 25
+        score += 15
 
     # ─────────────────────────────
     # 🔥 3. MESSAGE RICHNESS
@@ -786,7 +786,7 @@ def _should_escalate_to_lead_capture(
     # 🔥 4. ESCALATION RULE
     # ─────────────────────────────
     return (
-        strong_count >= 2           # repeated interest
+        strong_count >= 3           # repeated interest
         and is_current_strong       # current intent relevant
         and has_signal              # real buying signal
     )
@@ -1135,7 +1135,7 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
         return True
 
     # 🔥 2. STRUCTURAL BUYING SIGNAL (CRITICAL)
-    if _looks_like_requirement_or_buying_signal(normalized_message):
+    if _looks_like_requirement_or_buying_signal(normalized_message) and len(normalized_message.split()) > 2:
         return True
 
     # 🔥 3. INFORMATIONAL FILTER
@@ -1278,9 +1278,11 @@ async def _handle_lead_fsm(
     if fsm_state == LeadFSMState.idle:
 
         should_start_flow = (
-            intent in {"lead_capture", "contact", "product_inquiry"}
-            or _looks_like_requirement_or_buying_signal(raw_value)
-            or lead_score >= lead_score_threshold
+            intent in {"lead_capture", "contact"}
+            or (
+                intent == "product_inquiry"
+                and _looks_like_requirement_or_buying_signal(raw_value)
+            )
         )
 
         if should_start_flow:
@@ -1957,8 +1959,8 @@ async def process_chat_message(
 
             threshold = getattr(client, "lead_score_threshold", 70)
             if session.lead_fsm_state == LeadFSMState.idle and (
-                lead_score >= threshold
-                or (final_intent != "lead_capture" and _should_escalate_to_lead_capture(intent_history, final_intent, clean_message))
+                final_intent in {"contact", "lead_capture"}
+                or _should_escalate_to_lead_capture(intent_history, final_intent, clean_message)
             ):
                 final_intent = "lead_capture"
 

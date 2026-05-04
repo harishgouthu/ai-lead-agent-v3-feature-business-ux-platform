@@ -2045,16 +2045,13 @@ async def process_chat_message(
                 is_low_intent=False,
                 skip_llm_trigger=False,
             )
-            await db.flush()
-
-            context_data = dict(context_data or {})
-            context_data.setdefault("lead_data", {})
-            context_data.setdefault("intent_history", [])
-
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
-                lead_reply = _build_fsm_reply(session.lead_fsm_state, context_data, client_name)
+                fsm_context_data = dict(context_data or {})
+                fsm_context_data.setdefault("lead_data", {})
+                fsm_context_data.setdefault("intent_history", [])
+                lead_reply = _build_fsm_reply(session.lead_fsm_state, fsm_context_data, client_name)
                 db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=lead_reply, tokens_used=token_count(lead_reply)))
-                session.context_data = context_data
+                session.context_data = fsm_context_data
                 await db.commit()
                 return ChatResponse(
                     session_id=session_id,
@@ -2065,6 +2062,12 @@ async def process_chat_message(
                     retrieval_trace_id=None,
                     suggestions=[],
                 )
+
+            await db.flush()
+
+            context_data = dict(context_data or {})
+            context_data.setdefault("lead_data", {})
+            context_data.setdefault("intent_history", [])
 
             if (
                 not context_data.get("lead_requirement")
@@ -2084,15 +2087,16 @@ async def process_chat_message(
             lead_data = dict(canonical_lead_data)
             requirement_context = str(lead_data.get("requirement") or context_data.get("lead_requirement") or "").strip()
             if requirement_context:
+                combined_text = f"{requirement_context} {clean_message}".strip().lower()
+                tokens = re.findall(r"\b\w+\b", combined_text)
                 dedup_tokens: list[str] = []
                 seen_tokens: set[str] = set()
-                for token in f"{requirement_context} {clean_message}".split():
-                    normalized_token = token.lower()
-                    if normalized_token in seen_tokens:
+                for token in tokens:
+                    if token in seen_tokens:
                         continue
-                    seen_tokens.add(normalized_token)
+                    seen_tokens.add(token)
                     dedup_tokens.append(token)
-                retrieval_query = " ".join(dedup_tokens).strip()
+                retrieval_query = " ".join(dedup_tokens[:30]).strip()
             else:
                 retrieval_query = clean_message
 
@@ -2164,6 +2168,7 @@ async def process_chat_message(
 
             should_add_cta = (
                 session.lead_fsm_state == LeadFSMState.idle
+                and not context_data.get("lead_data")
                 and context_data.get("lead_score", 0) >= 70
                 and final_intent in {"product_inquiry", "pricing"}
             )

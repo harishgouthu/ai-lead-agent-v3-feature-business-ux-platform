@@ -1978,21 +1978,55 @@ async def process_chat_message(
             context_data = new_context
 
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
-                lead_reply = _prepare_reply(_build_fsm_reply(session.lead_fsm_state, context_data, client_name), context_data)
-                if lead_reply is None:
-                    session.context_data = context_data
-                    await db.commit()
-                    return ChatResponse(session_id=session_id, message=str(context_data.get("last_bot_message") or ""), intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[], is_lead_captured=False, lead_data=context_data.get("lead_data", {}))
+                lead_reply = _prepare_reply(
+                    _build_fsm_reply(session.lead_fsm_state, context_data, client_name),
+                    context_data
+                )
 
-                db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=lead_reply, tokens_used=token_count(lead_reply)))
                 session.context_data = context_data
-                await db.commit()
-                return ChatResponse(session_id=session_id, message=lead_reply, intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
 
+                if lead_reply is None:
+                    await db.commit()
+                    return ChatResponse(
+                        session_id=session_id,
+                        message=context_data.get("last_bot_message") or SAFE_FALLBACK_MESSAGE,
+                        intent=final_intent,
+                        lead_fsm_state=session.lead_fsm_state,
+                        retrieved_chunk_ids=[],
+                        retrieval_trace_id=None,
+                        suggestions=[],
+                        is_lead_captured=False,
+                        lead_data=context_data.get("lead_data", {}),
+                    )
+
+                db.add(ChatMessage(
+                    session_id=session_id,
+                    role=MessageRole.assistant,
+                    content=lead_reply,
+                    tokens_used=token_count(lead_reply)
+                ))
+
+                await db.commit()
+
+                return ChatResponse(
+                    session_id=session_id,
+                    message=lead_reply,
+                    intent=final_intent,
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                    is_lead_captured=False,
+                    lead_data=context_data.get("lead_data", {}),
+                )
             retrieved_chunks: list[dict[str, Any]] = []
             retrieved_chunk_ids: list[int] = []
             retrieval_trace_id: int | None = None
-            skip_retrieval = final_intent in {"lead_capture"} or session.lead_fsm_state != LeadFSMState.idle
+            skip_retrieval = (
+                    final_intent in {"lead_capture"}
+                    or session.lead_fsm_state != LeadFSMState.idle
+                    or context_data.get("post_capture")  # extra safety
+            )
 
             lead_data = context_data.get("last_captured_lead") or context_data.get("lead_data", {}) or {}
             requirement_context = str(lead_data.get("requirement") or context_data.get("lead_requirement") or "").strip()
@@ -2050,7 +2084,7 @@ async def process_chat_message(
             if prepared_assistant is None:
                 session.context_data = context_data
                 await db.commit()
-                return ChatResponse(session_id=session_id, message=str(context_data.get("last_bot_message") or ""), intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=retrieved_chunk_ids, retrieval_trace_id=retrieval_trace_id, suggestions=_generate_suggestions_from_chunks([c.get("text", "") for c in retrieved_chunks]), is_lead_captured=False, lead_data=context_data.get("lead_data", {}))
+                return ChatResponse(session_id=session_id, message=context_data.get("last_bot_message") or SAFE_FALLBACK_MESSAGE, intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=retrieved_chunk_ids, retrieval_trace_id=retrieval_trace_id, suggestions=_generate_suggestions_from_chunks([c.get("text", "") for c in retrieved_chunks]), is_lead_captured=False, lead_data=context_data.get("lead_data", {}))
 
             db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=prepared_assistant, tokens_used=token_count(prepared_assistant)))
 

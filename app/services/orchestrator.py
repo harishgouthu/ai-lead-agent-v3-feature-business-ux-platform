@@ -1730,7 +1730,8 @@ async def process_chat_message(
                     if not previous_requirement:
                         should_update_requirement = True
                     elif candidate_lower != previous_requirement.lower():
-                        should_update_requirement = True
+                        if len(candidate.split()) > len(previous_requirement.split()):
+                            should_update_requirement = True
 
                 if should_update_requirement:
                     context_data["lead_requirement"] = candidate
@@ -1927,7 +1928,8 @@ async def process_chat_message(
                 session.lead_fsm_state = LeadFSMState.idle
             await db.commit()
 
-            if lead_just_captured and phone and name and context_data.get("last_notified_phone") != phone:
+            already_notified = context_data.get("last_notified_phone") == phone
+            if lead_just_captured and phone and name and not already_notified:
                 try:
                     from app.services.telegram import get_telegram_service
                     from app.core.encryption import decrypt_token

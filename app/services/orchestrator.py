@@ -1308,6 +1308,9 @@ async def _handle_lead_fsm(
                 and len(raw_value.split()) >= 3
             )
         )
+        if context_data.get("lead_data"):
+            if any(context_data["lead_data"].values()):
+                should_start_flow = False
 
         if should_start_flow:
             fsm_state, _ = await transition_fsm(
@@ -1320,7 +1323,8 @@ async def _handle_lead_fsm(
                     payload={"intent": intent},
                 ),
             )
-            context_data["lead_data"] = {}
+            existing = context_data.get("lead_data", {})
+            context_data["lead_data"] = {k: v for k, v in existing.items() if v}
             context_data["next_field"] = required_fields[0]
             return fsm_state, context_data
 
@@ -2054,12 +2058,11 @@ async def process_chat_message(
             retrieved_chunk_ids: list[int] = []
             retrieval_trace_id: int | None = None
             skip_retrieval = (
-                    final_intent in {"lead_capture"}
-                    or session.lead_fsm_state != LeadFSMState.idle
-                    or context_data.get("post_capture")  # extra safety
+                final_intent in {"lead_capture"}
+                or prev_fsm_state != LeadFSMState.idle
+                or session.lead_fsm_state != LeadFSMState.idle
+                or context_data.get("post_capture")
             )
-            if session.lead_fsm_state != LeadFSMState.idle:
-                skip_retrieval = True
 
             lead_data = context_data.get("last_captured_lead") or context_data.get("lead_data", {}) or {}
             requirement_context = str(lead_data.get("requirement") or context_data.get("lead_requirement") or "").strip()

@@ -1859,6 +1859,7 @@ async def process_chat_message(
         # Allow repeat if FSM expects same field again
         if last == response:
             if context_data.get("next_field"):
+                context_data["last_bot_message"] = response
                 return response
             return None
 
@@ -1981,7 +1982,7 @@ async def process_chat_message(
                 if lead_reply is None:
                     session.context_data = context_data
                     await db.commit()
-                    return ChatResponse(session_id=session_id, message=str(context_data.get("last_bot_message") or ""), intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
+                    return ChatResponse(session_id=session_id, message=str(context_data.get("last_bot_message") or ""), intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[], is_lead_captured=False, lead_data=context_data.get("lead_data", {}))
 
                 db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=lead_reply, tokens_used=token_count(lead_reply)))
                 session.context_data = context_data
@@ -2058,7 +2059,11 @@ async def process_chat_message(
             phone = _normalize_phone(captured_lead_data.get("phone") or "") or _normalize_phone(context_data.get("last_known_phone") or "")
             captured_name = str(captured_lead_data.get("name") or "").strip()
             fallback_name = str(context_data.get("last_known_name") or "").strip()
-            name = captured_name if _is_valid_name(captured_name) else fallback_name if _is_valid_name(fallback_name) else ""
+            name = (
+                captured_name if _is_valid_name(captured_name)
+                else fallback_name if _is_valid_name(fallback_name)
+                else context_data.get("last_known_name", "")
+            )
             requirement = str(captured_lead_data.get("requirement") or "").strip() or str(context_data.get("lead_requirement") or context_data.get("initial_query") or "User inquiry")
 
             existing_lead = None

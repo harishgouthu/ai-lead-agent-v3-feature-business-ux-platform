@@ -20,6 +20,7 @@ from app.db.models import (
     LeadCaptureMode,
     LeadFSMState,
     MessageRole,
+   TelegramIntegration,
 )
 from app.db.session import AsyncSessionLocal
 from app.schemas.chat import ChatResponse
@@ -2441,40 +2442,6 @@ async def process_chat_message(
                 context_data["last_captured_lead"] = captured_lead_data
                 session.context_data = context_data
 
-                try:
-                    from app.db.models import TelegramIntegration
-                    from app.services.telegram import get_telegram_service
-                    from app.core.encryption import decrypt_token
-
-                    integration = (
-                        await db.execute(
-                            select(TelegramIntegration).where(
-                                TelegramIntegration.client_id == client_id,
-                                TelegramIntegration.is_active.is_(True),
-                            )
-                        )
-                    ).scalars().first()
-
-                    owner_chat_id = integration.owner_chat_id if integration else None
-                    encrypted_token = integration.encrypted_bot_token if integration else None
-                    token = decrypt_token(encrypted_token) if encrypted_token else None
-
-                    if owner_chat_id and token:
-                        telegram = get_telegram_service(token)
-                        tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
-                        await telegram.send_text(
-                            chat_id=owner_chat_id,
-                            text=(
-                                f"{tag}\n\n"
-                                f"👤 Name: {name}\n"
-                                f"📞 Phone: {phone}\n"
-                                f"💬 Message: {clean_message}"
-                            ),
-                        )
-                        logger.info("owner_notified", extra={"phone": phone})
-                except Exception:
-                    logger.exception("telegram_notification_failed")
-
                 session.lead_fsm_state = LeadFSMState.idle
                 context_data["lead_data"] = {}
                 context_data.pop("next_field", None)
@@ -2484,6 +2451,57 @@ async def process_chat_message(
                 session.context_data = context_data
 
             await db.commit()
+            # 🔥 FETCH INTEGRATION BEFORE NOTIFY (clean version)
+            integration = (
+                await db.execute(
+                    select(TelegramIntegration).where(
+                        TelegramIntegration.client_id == client_id,
+                        TelegramIntegration.is_active.is_(True),
+                    )
+                )
+            ).scalars().first()
+
+            already_notified = context_data.get("last_notified_phone") == phone
+
+            if (
+                    lead_just_captured
+                    and phone
+                    and name
+                    and not already_notified
+            ):
+                try:
+                    from app.services.telegram import get_telegram_service
+                    from app.core.encryption import decrypt_token
+
+                    owner_chat_id = integration.owner_chat_id if integration else None
+                    encrypted_token = integration.encrypted_bot_token if integration else None
+                    token = decrypt_token(encrypted_token) if encrypted_token else None
+
+                    if owner_chat_id and token:
+                        telegram = get_telegram_service(token)
+
+                        tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
+
+                        await telegram.send_text(
+                            chat_id=owner_chat_id,
+                            text=(
+                                f"{tag}\n\n"
+                                f"👤 Name: {name}\n"
+                                f"📞 Phone: {phone}\n"
+                                f"💬 Message: {context_data.get('initial_query') or clean_message}"
+                            ),
+                        )
+
+                        # ✅ persist notification state
+                        context_data["last_notified_phone"] = phone
+                        session.context_data = context_data
+
+                        await db.commit()
+
+                        logger.info("owner_notified", extra={"phone": phone})
+
+                except Exception:
+                    logger.exception("telegram_notification_failed")
 
             return ChatResponse(
                 session_id=session_id,

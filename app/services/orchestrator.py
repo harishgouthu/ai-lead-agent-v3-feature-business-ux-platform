@@ -140,17 +140,70 @@ def _normalize_user_message(message: str) -> tuple[str, str]:
     return normalized, normalized.lower()
 
 
+import re
+
 def _normalize_phone(raw: str) -> str | None:
     digits = re.sub(r"\D", "", str(raw or ""))
-    if digits.isdigit() and 10 <= len(digits) <= 13:
+
+    if not digits:
+        return None
+
+    # 🇮🇳 Handle Indian numbers
+
+    # Case 1: 10-digit valid mobile
+    if len(digits) == 10 and digits[0] in "6789":
         return digits
+
+    # Case 2: 91XXXXXXXXXX
+    if len(digits) == 12 and digits.startswith("91"):
+        if digits[2] in "6789":
+            return digits[2:]
+
+    # Case 3: 0XXXXXXXXXX
+    if len(digits) == 11 and digits.startswith("0"):
+        if digits[1] in "6789":
+            return digits[1:]
+
     return None
+
 
 
 def _is_valid_name(name: str) -> bool:
     value = str(name or "").strip()
-    blocked = {"yes", "no", "ok", "okay", "hi", "hello", "hey", "fine", "sure"}
-    return value.isalpha() and len(value) >= 3 and value.lower() not in blocked
+
+    if not value:
+        return False
+
+    normalized = value.lower()
+
+    # 🚫 Strong blocked words
+    blocked = {
+        "yes", "no", "ok", "okay", "hi", "hello", "hey",
+        "fine", "sure", "hmm", "thanks", "thank you",
+        "bro", "sir", "madam"
+    }
+
+    if normalized in blocked:
+        return False
+
+    # 🚫 Reject sentences like "yes i need", "ok send"
+    if len(normalized.split()) > 3:
+        return False
+
+    # ✅ Allow alphabets, spaces, hyphen (real-world names)
+    if not re.fullmatch(r"[A-Za-z][A-Za-z\s\-]{1,49}", value):
+        return False
+
+    # 🚫 Prevent "Yes Kumar", "Ok Ramesh"
+    first_word = normalized.split()[0]
+    if first_word in blocked:
+        return False
+
+    # ✅ Minimum length
+    if len(value.replace(" ", "")) < 3:
+        return False
+
+    return True
 
 
 def _sanitize_retrieved_chunks(chunks: list[str]) -> list[str]:
@@ -1140,6 +1193,7 @@ YES or NO
         )
         return False
 # ── FSM handler ────────────────────────────────────────────────────────────────
+
 async def _handle_lead_fsm(
     db: AsyncSession,
     session: ChatSession,
@@ -1153,13 +1207,13 @@ async def _handle_lead_fsm(
 ) -> tuple[LeadFSMState, dict[str, Any]]:
 
     fsm_state = session.lead_fsm_state
-    context_data_raw = session.context_data if isinstance(session.context_data, dict) else {}
-    context_data: dict[str, Any] = dict(context_data_raw)
+    context_data = session.context_data or {}
+    if not isinstance(context_data, dict):
+        context_data = {}
+        session.context_data = context_data
+
     required_fields = _get_required_fields(client)
 
-    # ─────────────────────────────
-    # EXIT CONDITIONS
-    # ─────────────────────────────
     if client.lead_capture_mode == LeadCaptureMode.disabled:
         return fsm_state, context_data
 
@@ -1173,145 +1227,86 @@ async def _handle_lead_fsm(
     # INIT
     # ─────────────────────────────
     context_data.setdefault("lead_data", {})
-    if not isinstance(context_data["lead_data"], dict):
-        context_data["lead_data"] = {}
+    lead_data = context_data["lead_data"]
 
-    lead_data: dict[str, Any] = dict(context_data["lead_data"])
-
-    # ─────────────────────────────
-    # 🔥 TRIGGER DECISION (FIXED)
-    # ─────────────────────────────
-    should_start_flow = False
-
-    if not is_low_intent:
-
-        # 1️⃣ Strong direct intent
-        if intent in {"lead_capture", "contact"}:
-            should_start_flow = True
-
-        # 2️⃣ Product inquiry with signal
-        elif intent == "product_inquiry":
-            if _looks_like_requirement_or_buying_signal(raw_value):
-                should_start_flow = True
-
-        # 3️⃣ Pure requirement signal
-        elif _looks_like_requirement_or_buying_signal(raw_value):
-            should_start_flow = True
-
-        # 4️⃣ LLM fallback (only if not skipped)
-        elif not skip_llm_trigger:
-            should_start_flow = await should_trigger_lead_flow(raw_value, intent)
-
-        # 5️⃣ 🔥 SCORE-BASED OVERRIDE (FIXED POSITION)
-        if lead_score >= lead_score_threshold:
-            should_start_flow = True
+    # 🔥 CLEAN BAD NAME (CRITICAL FIX)
+    BLOCKED_NAMES = {"yes", "no", "ok", "okay", "hi", "hello", "hey", "fine", "sure"}
+    if str(lead_data.get("name", "")).lower() in BLOCKED_NAMES:
+        lead_data.pop("name", None)
 
     # ─────────────────────────────
-    # Explicit lead phrases
+    # 🔥 ALWAYS CAPTURE PHONE (FIXED)
     # ─────────────────────────────
-    if (
-        not should_start_flow
-        and fsm_state == LeadFSMState.idle
-        and any(p in raw_lower for p in EXPLICIT_LEAD_PHRASES)
-    ):
-        should_start_flow = True
+    phone_match = _normalize_phone(raw_lower)
+    if phone_match:
+        lead_data["phone"] = phone_match
 
     # ─────────────────────────────
-    # Safety guard (prevent false triggers)
+    # 🔥 BETTER NAME EXTRACTION (FIXED)
     # ─────────────────────────────
-    if intent in {"general", "services", "pricing", "documents"}:
-        if not (
-            any(p in raw_lower for p in EXPLICIT_LEAD_PHRASES)
-            or _looks_like_requirement_or_buying_signal(raw_value)
-        ):
-            should_start_flow = False
-
-    # ─────────────────────────────
-    # 🟢 START FLOW
-    # ─────────────────────────────
-    if fsm_state == LeadFSMState.idle and should_start_flow:
-
-        fsm_state, _ = await transition_fsm(
-            db,
-            FSMTransitionRequest(
-                session=session,
-                from_state=LeadFSMState.idle,
-                to_state=LeadFSMState.collecting,
-                event_type="lead_flow_started",
-                payload={"intent": intent},
-            ),
-        )
-
-        context_data["lead_data"] = {}
-        context_data["next_field"] = required_fields[0]
-
-        return fsm_state, context_data
-
-    # ─────────────────────────────
-    # 🟡 COLLECTING
-    # ─────────────────────────────
-    if fsm_state == LeadFSMState.collecting:
-
-        QUESTION_INTENTS = {
-            "general",
-            "pricing",
-            "services",
-            "contact",
-            "product_inquiry",
-        }
-
-        # Reset if user moves away early
-        if intent in QUESTION_INTENTS and not lead_data and not should_start_flow:
-            if raw_lower not in {"yes", "no", "ok", "sure"}:
-                if not context_data.get("next_field"):
-                    fsm_state, _ = await transition_fsm(
-                        db,
-                        FSMTransitionRequest(
-                            session=session,
-                            from_state=LeadFSMState.collecting,
-                            to_state=LeadFSMState.idle,
-                            event_type="lead_flow_reset_non_lead_intent",
-                            payload={"intent": intent},
-                        ),
-                    )
-                    return fsm_state, {"lead_data": {}, "next_field": None}
-
-        # PHONE
-        if intent in {"lead_capture", "contact"}:
-            phone_match = _normalize_phone(raw_lower)
-            if phone_match:
-                lead_data["phone"] = phone_match
-
-        # NAME
-        if "name" not in lead_data:
+    if "name" not in lead_data:
+        # pattern: "my name is harish"
+        name_match = re.search(r"(my name is|i am)\s+([a-zA-Z]{3,})", raw_lower)
+        if name_match:
+            lead_data["name"] = name_match.group(2).title()
+        else:
             words = raw_value.split()
             if len(words) == 1:
                 possible_name = words[0]
                 if _is_valid_name(possible_name):
                     lead_data["name"] = possible_name.title()
 
-        # REQUIREMENT (SAFE UPDATE)
-        if (
-            len(raw_value) > 5
-            and (
-                intent in {"product_inquiry", "lead_capture", "pricing"}
-                or _looks_like_requirement_or_buying_signal(raw_value)
+    # ─────────────────────────────
+    # 🔥 REQUIREMENT CAPTURE
+    # ─────────────────────────────
+    if (
+        len(raw_value) > 5
+        and (
+            intent in {"product_inquiry", "lead_capture", "pricing"}
+            or _looks_like_requirement_or_buying_signal(raw_value)
+        )
+    ):
+        existing_req = lead_data.get("requirement", "")
+        if not existing_req:
+            lead_data["requirement"] = raw_value
+
+    context_data["lead_data"] = lead_data
+
+    # ─────────────────────────────
+    # 🔥 START FLOW
+    # ─────────────────────────────
+    if fsm_state == LeadFSMState.idle:
+
+        should_start_flow = (
+            intent in {"lead_capture", "contact", "product_inquiry"}
+            or _looks_like_requirement_or_buying_signal(raw_value)
+            or lead_score >= lead_score_threshold
+        )
+
+        if should_start_flow:
+            fsm_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=session,
+                    from_state=LeadFSMState.idle,
+                    to_state=LeadFSMState.collecting,
+                    event_type="lead_flow_started",
+                    payload={"intent": intent},
+                ),
             )
-        ):
-            existing_req = lead_data.get("requirement", "")
-            is_meaningful = _looks_like_requirement_or_buying_signal(raw_value)
+            context_data["lead_data"] = {}
+            context_data["next_field"] = required_fields[0]
+            return fsm_state, context_data
 
-            if (not existing_req and is_meaningful) or (
-                is_meaningful and raw_lower != str(existing_req).lower()
-            ):
-                lead_data["requirement"] = raw_value
+    # ─────────────────────────────
+    # 🟡 COLLECTING
+    # ─────────────────────────────
+    if fsm_state == LeadFSMState.collecting:
 
-        context_data["lead_data"] = lead_data
-
-        # FLOW CONTROL
         has_name = bool(lead_data.get("name"))
         has_phone = bool(lead_data.get("phone"))
 
+        # 🔥 FLOW CONTROL (FIXED)
         if has_name and not has_phone:
             context_data["next_field"] = "phone"
             return fsm_state, context_data
@@ -1320,8 +1315,7 @@ async def _handle_lead_fsm(
             context_data["next_field"] = "name"
             return fsm_state, context_data
 
-        if _is_lead_complete(lead_data, required_fields):
-
+        if has_name and has_phone:
             context_data["next_field"] = "confirm"
 
             fsm_state, _ = await transition_fsm(

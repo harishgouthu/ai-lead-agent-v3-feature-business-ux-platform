@@ -570,20 +570,29 @@ def _apply_intent_correction(intent: str, message: str) -> str:
     return "general"
 
 
-
-
 def _build_retrieval_query(message: str, requirement: str | None) -> str:
-    clean_message = str(message or "").strip()
-    requirement_text = str(requirement or "").strip()
+    clean_message = str(message or "").strip().lower()
+    requirement_text = str(requirement or "").strip().lower()
 
+    # ─────────────────────────────
+    # 🔥 MERGE WITHOUT NOISE
+    # ─────────────────────────────
     if requirement_text:
-        # 🔥 avoid duplication + normalize
-        combined = f"{requirement_text} {clean_message}".strip().lower()
-        tokens = list(dict.fromkeys(combined.split()))  # preserve order, remove duplicates
-        return " ".join(tokens)
+        combined = f"{requirement_text} {clean_message}".strip()
 
-    return clean_message.lower()
+        # remove duplicate tokens but preserve order
+        tokens = []
+        seen = set()
+        for token in combined.split():
+            if token not in seen:
+                seen.add(token)
+                tokens.append(token)
 
+        # avoid overly long noisy queries
+        return " ".join(tokens[:25])
+
+    # fallback
+    return clean_message[:300]
 
 def _update_intent_history(
     context_data: dict[str, Any],
@@ -594,18 +603,29 @@ def _update_intent_history(
 
     history = list(context_data.get("intent_history") or [])
 
-    # 🔥 avoid duplicate consecutive intents (noise reduction)
+    # ─────────────────────────────
+    # 🔥 NOISE REDUCTION
+    # ─────────────────────────────
     if not history or history[-1] != normalized_intent:
         history.append(normalized_intent)
 
-    # 🔥 enforce size limit (keep latest N)
+    # ─────────────────────────────
+    # 🔥 KEEP ONLY RECENT SIGNALS
+    # ─────────────────────────────
     history = history[-limit:]
 
-    # 🔥 ensure clean normalization
-    history = [str(i or "general").strip().lower() for i in history]
+    # ─────────────────────────────
+    # 🔥 FINAL NORMALIZATION SAFETY
+    # ─────────────────────────────
+    cleaned_history = []
+    for i in history:
+        val = str(i or "general").strip().lower()
+        if val:  # avoid empty noise
+            cleaned_history.append(val)
 
-    context_data["intent_history"] = history
-    return history
+    context_data["intent_history"] = cleaned_history
+    return cleaned_history
+
 def _compute_lead_score(message: str, intent: str, intent_history: list[str]) -> int:
     text = str(message or "").strip().lower()
     words = text.split()
@@ -685,18 +705,37 @@ def _compute_lead_score(message: str, intent: str, intent_history: list[str]) ->
     # ─────────────────────────────
     return max(0, min(int(score), 100))
 
-def _should_escalate_to_lead_capture(intent_history: list[str], current_intent: str, message: str = "") -> bool:
-    recent = [str(i or "").lower() for i in intent_history[-3:]]
+def _should_escalate_to_lead_capture(
+    intent_history: list[str],
+    current_intent: str,
+    message: str = "",
+) -> bool:
+    recent = [str(i or "").strip().lower() for i in intent_history[-4:]]
 
-    repeated_interest = recent.count("product_inquiry") >= 2
+    # ─────────────────────────────
+    # 🔥 1. STRONG INTENT GROUP
+    # ─────────────────────────────
+    strong_intents = {"product_inquiry", "pricing", "contact"}
 
-    # 🔥 require actual buying signal
+    strong_count = sum(1 for i in recent if i in strong_intents)
+
+    # ─────────────────────────────
+    # 🔥 2. CURRENT INTENT VALIDATION
+    # ─────────────────────────────
+    is_current_strong = current_intent in strong_intents
+
+    # ─────────────────────────────
+    # 🔥 3. REQUIREMENT SIGNAL (MANDATORY)
+    # ─────────────────────────────
     has_signal = _looks_like_requirement_or_buying_signal(message)
 
+    # ─────────────────────────────
+    # 🔥 4. ESCALATION RULE
+    # ─────────────────────────────
     return (
-        repeated_interest
-        and current_intent in {"product_inquiry", "pricing"}
-        and has_signal
+        strong_count >= 2           # repeated interest
+        and is_current_strong       # current intent relevant
+        and has_signal              # real buying signal
     )
 
 def _build_weak_retrieval_response(

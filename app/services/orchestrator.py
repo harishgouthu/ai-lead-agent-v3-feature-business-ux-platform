@@ -2142,13 +2142,21 @@ async def process_chat_message(
                         )
             is_noise_guard = (
                 len(clean_message.split()) <= 1
-                or clean_message_lower in {"hi", "ok", "yes"}
+                or clean_message_lower in {"hi", "ok", "yes", "thanks", "thank you"}
             )
+            # 🔥 FIX: store meaningful requirement
+            if final_intent in {"product_inquiry", "lead_capture"} and not is_noise_guard:
+                context_data["lead_requirement"] = clean_message
 
             intent_history = _update_intent_history(context_data, final_intent)
 
+            scoring_message = (
+                context_data.get("lead_requirement")
+                or clean_message
+            )
+
             lead_score = _compute_lead_score(
-                clean_message,
+                scoring_message,
                 final_intent,
                 intent_history
             )
@@ -2198,6 +2206,7 @@ async def process_chat_message(
 
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
+            context_data.setdefault("lead_requirement", context_data.get("initial_query"))
 
             session.context_data = context_data
             await db.flush()
@@ -2485,6 +2494,7 @@ async def process_chat_message(
             name = (captured_lead_data.get("name") or "").strip()
             requirement = (
                 (captured_lead_data.get("requirement") or "").strip()
+                or context_data.get("lead_requirement")
                 or context_data.get("initial_query")
             )
 
@@ -2590,9 +2600,9 @@ async def process_chat_message(
 
                         # ✅ UPDATED
                         lead_message = (
-                                captured_lead_data.get("requirement")
-                                or context_data.get("initial_query")
-                                or clean_message
+                            captured_lead_data.get("requirement")
+                            or context_data.get("lead_requirement")
+                            or context_data.get("initial_query")
                         )
                         intent = context_data.get("last_intent", "unknown")
 

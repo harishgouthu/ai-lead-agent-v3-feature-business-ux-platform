@@ -30,8 +30,6 @@ from app.services.chat_helpers import (
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.llm import complete, token_count
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
-from langdetect import detect, DetectorFactory
-DetectorFactory.seed = 0
 
 logger = logging.getLogger(__name__)
 
@@ -500,6 +498,9 @@ def _apply_intent_correction(intent: str, message: str) -> str:
                 return True
         return False
 
+    normalized = str(intent or "").strip().lower()
+    if normalized != "general":
+        return normalized
     if keyword_match(LEAD_ACTION_KEYWORDS):
         return "lead_capture"
 
@@ -512,13 +513,6 @@ def _apply_intent_correction(intent: str, message: str) -> str:
     if keyword_match(pricing_keywords):
         return "pricing"
 
-    normalized = str(intent or "").strip().lower()
-
-    # Preserve already useful intents
-    if normalized != "general":
-        return normalized
-
-    # Recover missed product inquiries
     if _looks_like_requirement_or_buying_signal(message):
         return "product_inquiry"
 
@@ -572,7 +566,7 @@ def _compute_lead_score(message: str, intent: str, intent_history: list[str]) ->
     for token in ("price", "pricing", "cost", "quote", "budget", "demo", "book", "call", "contact", "interested"):
         if re.search(rf"\b{re.escape(token)}\b", text):
             weak_keyword_hits += 1
-    score += min(weak_keyword_hits, 2) * 5
+    score += min(weak_keyword_hits, 1) * 3
 
     return max(0, min(int(score), 100))
 
@@ -1851,21 +1845,6 @@ async def process_chat_message(
         async with asyncio.timeout(60):
             clean_message, clean_message_lower = _normalize_user_message(message or "")
             message_tokens = clean_message.split()
-            trivial_replies = {"ok", "okay", "yes", "yeah", "yep", "thanks", "thank you", "thx"}
-            is_noise_guard = (not clean_message) or (len(message_tokens) == 0) or (
-                clean_message_lower in trivial_replies and len(message_tokens) <= 2
-            )
-
-            if is_noise_guard:
-                return ChatResponse(
-                    session_id=str(session_external_id),
-                    message=SAFE_FALLBACK_MESSAGE,
-                    intent="general",
-                    lead_fsm_state=LeadFSMState.idle,
-                    retrieved_chunk_ids=[],
-                    retrieval_trace_id=None,
-                    suggestions=[],
-                )
 
             session = (
                 await db.execute(
@@ -1892,6 +1871,13 @@ async def process_chat_message(
             session_id = str(session.id)
             prev_fsm_state = session.lead_fsm_state
             context_data = dict(session.context_data or {})
+            trivial_replies = {"ok", "okay", "thanks", "thank you", "thx"}
+            always_allow_short = {"yes", "no", "confirm", "edit"}
+            is_short_trivial = clean_message_lower in trivial_replies and len(message_tokens) <= 2
+            if (not clean_message) or (len(message_tokens) == 0):
+                return ChatResponse(session_id=session_id, message=SAFE_FALLBACK_MESSAGE, intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
+            if session.lead_fsm_state == LeadFSMState.idle and is_short_trivial and clean_message_lower not in always_allow_short:
+                return ChatResponse(session_id=session_id, message=SAFE_FALLBACK_MESSAGE, intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
             context_data.setdefault("initial_query", clean_message)
             context_data["last_user_message"] = clean_message
             context_data["script_type"] = "native" if re.search(r'[ऀ-ॿ஀-௿ఀ-౿ಀ-೿]', clean_message) else "roman"
@@ -1914,8 +1900,10 @@ async def process_chat_message(
                 if any(re.search(rf"\b{re.escape(keyword)}\b", clean_message_lower) for keyword in lead_keywords):
                     final_intent = "product_inquiry"
 
-            if final_intent in {"product_inquiry", "lead_capture"} and len(message_tokens) > 2:
-                context_data["lead_requirement"] = clean_message
+            previous_requirement = str(context_data.get("lead_requirement") or "").strip()
+            if final_intent in {"product_inquiry", "lead_capture", "pricing"} and len(message_tokens) > 2:
+                if (not previous_requirement) or (len(clean_message.split()) > len(previous_requirement.split()) and clean_message_lower != previous_requirement.lower()):
+                    context_data["lead_requirement"] = clean_message
 
             intent_history = _update_intent_history(context_data, final_intent)
             scoring_message = context_data.get("lead_requirement") or clean_message
@@ -1929,14 +1917,13 @@ async def process_chat_message(
             context_data["last_intent"] = final_intent
 
             if lead_score >= 60:
-                context_data.setdefault("partial_lead", {})
-                context_data["partial_lead"].update({
-                    "name": str(context_data.get("last_known_name") or "").strip(),
-                    "phone": str(context_data.get("last_known_phone") or "").strip(),
-                    "requirement": str(context_data.get("lead_requirement") or clean_message).strip(),
-                    "score": lead_score,
-                    "intent": final_intent,
-                })
+                partial_lead = context_data.setdefault("partial_lead", {})
+                lead_data_from_fsm = context_data.setdefault("lead_data", {}) if isinstance(context_data.get("lead_data"), dict) else {}
+                partial_lead.update({k: v for k, v in lead_data_from_fsm.items() if str(v or "").strip()})
+                partial_lead.setdefault("name", str(context_data.get("last_known_name") or "").strip())
+                partial_lead.setdefault("phone", str(context_data.get("last_known_phone") or "").strip())
+                partial_lead.setdefault("requirement", str(context_data.get("lead_requirement") or clean_message).strip())
+                partial_lead.update({"score": lead_score, "intent": final_intent})
 
             threshold = getattr(client, "lead_score_threshold", 70)
             if lead_score >= threshold and final_intent not in {"contact", "pricing", "general"} and session.lead_fsm_state == LeadFSMState.idle:
@@ -1992,6 +1979,7 @@ async def process_chat_message(
                             retrieved_chunks.append({"text": c.content, "type": getattr(c, "content_type", None)})
                         if getattr(c, "id", None):
                             retrieved_chunk_ids.append(int(c.id))
+                    retrieved_chunks = _filter_chunks_by_intent(final_intent, retrieved_chunks)
                 except asyncio.TimeoutError:
                     logger.exception("retrieval_timeout", extra={"client_id": client_id, "session_id": session_id, "intent": final_intent})
                 except Exception:
@@ -2033,8 +2021,8 @@ async def process_chat_message(
                 assistant_text = fallback_message
 
             if final_intent == "product_inquiry" and session.lead_fsm_state == LeadFSMState.idle and context_data.get("lead_score", 0) >= 60:
-                assistant_text += "\n\nIf you want, I can have our team follow up with tailored options."
-            if context_data.get("lead_type") == "HOT":
+                assistant_text += "\n\nWould you like me to arrange a quick call right now?"
+            elif context_data.get("lead_type") == "HOT":
                 assistant_text += "\n\nWould you like me to arrange a quick call right now?"
 
             db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=assistant_text, tokens_used=token_count(assistant_text)))
@@ -2046,7 +2034,7 @@ async def process_chat_message(
             requirement = (captured_lead_data.get("requirement") or "").strip() or context_data.get("lead_requirement") or context_data.get("initial_query") or "User inquiry"
 
             existing_lead = None
-            if lead_just_captured and phone and name:
+            if lead_just_captured and phone and name and not context_data.get("lead_saved"):
                 existing_lead = (await db.execute(select(Lead).where(Lead.client_id == client_id, Lead.phone == phone))).scalars().first()
                 stmt = insert(Lead).values(
                     client_id=client_id, session_id=session_id, name=name, phone=phone, requirement=requirement,
@@ -2061,6 +2049,7 @@ async def process_chat_message(
                     },
                 )
                 await db.execute(stmt)
+                context_data["lead_saved"] = True
                 context_data.update({"last_known_phone": phone, "last_known_name": name, "last_captured_lead": captured_lead_data, "lead_data": {}})
                 context_data.pop("next_field", None)
                 context_data.pop("validation_error", None)
@@ -2074,7 +2063,8 @@ async def process_chat_message(
                 try:
                     from app.services.telegram import get_telegram_service
                     from app.core.encryption import decrypt_token
-                    integration = (await db.execute(select(TelegramIntegration).where(TelegramIntegration.client_id == client_id, TelegramIntegration.is_active.is_(True)))).scalars().first()
+                    async with AsyncSessionLocal() as telegram_db:
+                        integration = (await telegram_db.execute(select(TelegramIntegration).where(TelegramIntegration.client_id == client_id, TelegramIntegration.is_active.is_(True)))).scalars().first()
                     owner_chat_id = integration.owner_chat_id if integration else None
                     token = decrypt_token(integration.encrypted_bot_token) if integration and integration.encrypted_bot_token else None
                     if owner_chat_id and token:

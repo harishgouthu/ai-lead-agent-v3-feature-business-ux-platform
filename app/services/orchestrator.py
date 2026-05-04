@@ -30,6 +30,8 @@ from app.services.chat_helpers import (
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.llm import complete, token_count
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
+from langdetect import detect, DetectorFactory
+DetectorFactory.seed = 0
 
 logger = logging.getLogger(__name__)
 
@@ -605,7 +607,6 @@ def _build_weak_retrieval_response(intent: str, client_name: str) -> tuple[str, 
         "Could you clarify what you need help with (services, pricing, or contact)?",
         None,
     )
-
 def _build_prompt(
     client,
     message,
@@ -614,16 +615,36 @@ def _build_prompt(
     intent,
     fsm_state=None,
     requirement_context: str | None = None,
+    context_data: dict | None = None,   # ✅ ADD THIS PARAM
 ):
     """
-    ELITE+++ FINAL PRODUCTION PROMPT ENGINE (FIXED)
+    ELITE+++ FINAL PRODUCTION PROMPT ENGINE (MULTILINGUAL UPGRADE)
 
-    ✔ Correct FSM behavior
-    ✔ No over-blocking of info
-    ✔ Pricing always extracted
-    ✔ Clean RAG usage
-    ✔ High conversion + good UX
+    ✔ FSM safe
+    ✔ RAG optimized
+    ✔ Conversion focused
+    ✔ Multilingual (NEW)
     """
+
+    # ─────────────────────────────
+    # 🔥 LANGUAGE CONTROL (NEW)
+    # ─────────────────────────────
+    language = (context_data or {}).get("user_language", "en")
+
+    language_instruction = f"""
+You MUST reply in the same language as the user.
+
+User language: {language}
+
+Rules:
+- Telugu → reply in Telugu
+- Hindi → reply in Hindi
+- Tamil → reply in Tamil
+- Kannada → reply in Kannada
+- English → reply in English
+- If mixed language → reply in dominant language
+- Keep response natural (NOT word-by-word translation)
+"""
 
     # ─────────────────────────────
     # 🔴 Normalize
@@ -632,7 +653,7 @@ def _build_prompt(
     safe_message = sanitize_text(str(message or ""), max_len=2000)
 
     # ─────────────────────────────
-    # 🔥 FSM CONTROL (STRICT ONLY WHEN NEEDED)
+    # 🔥 FSM CONTROL
     # ─────────────────────────────
     flow_control = ""
 
@@ -656,7 +677,6 @@ STRICT RULES:
 - DO NOT introduce new information
 """
 
-    # 🚨 FIX: Removed product_inquiry restriction
     elif intent == "lead_capture":
         flow_control = """
 You are in LEAD QUALIFICATION mode.
@@ -668,229 +688,119 @@ STRICT RULES:
 """
 
     # ─────────────────────────────
-    # 🔴 INTENT FOCUS (CRITICAL)
+    # 🔴 INTENT FOCUS
     # ─────────────────────────────
     intent_focus = ""
 
     if intent == "general":
         intent_focus = """
-    You MUST answer only company/about related questions.
-
-    RULES:
-    - Focus only on company overview/about information
-    - Do NOT include pricing unless explicitly asked
-    - Do NOT include contact details unless explicitly asked
-    - Do NOT include locations unless explicitly asked
-    - Do NOT include service listings unless explicitly asked
-    - Keep the response concise and direct
-    """
+Focus only on company overview/about.
+Do NOT include pricing/contact unless asked.
+"""
 
     elif intent == "pricing":
         intent_focus = """
-You MUST extract ALL PRICING details.
-
-- Extract percentages, brokerage, rent, fees
-- DO NOT skip numbers
-- Present clearly in bullet points
-- DO NOT include contact information unless user explicitly asks for contact
+Extract ALL pricing clearly.
+Show numbers, %, fees in bullet format.
 """
 
     elif intent == "contact":
         intent_focus = """
-You MUST extract CONTACT details.
-
-- Include phone, email, working hours
-- Present clearly
-- DO NOT include pricing details unless user explicitly asks pricing
+Extract contact details only.
+(phone, email, working hours)
 """
+
     elif intent == "product_inquiry":
         has_requirement = bool(str(requirement_context or "").strip())
 
         if has_requirement:
             intent_focus = """
-    You already have user requirement context.
-
-    RULES:
-    - Answer directly using available context
-    - Recommend relevant options
-    - Provide pricing if available
-    - Ask follow-up questions ONLY if critical details are missing
-    - Avoid repeating questions already answered by user
-    """
+Use requirement context.
+Recommend relevant options.
+Provide pricing if available.
+Avoid repeating questions.
+"""
         else:
             intent_focus = """
-    Handle product/service discovery conversationally.
-
-    RULES:
-    - Ask clarifying questions only when critical information is missing
-    - Help narrow options naturally
-    - Avoid repetitive questioning
-    - Provide pricing if available
-    """
-    elif intent == "services":
-        intent_focus = """
-You MUST explain services only.
-
-- Focus only on service offerings and relevant use-cases
-- DO NOT mix pricing or contact details unless user explicitly asks
+Ask minimal clarifying questions.
+Help user explore options naturally.
 """
+
+    elif intent == "services":
+        intent_focus = "Explain services only."
 
     elif intent == "documents":
-        intent_focus = """
-You MUST extract ALL required documents clearly.
-"""
-
-    elif intent in ["onboarding", "process"]:
-        intent_focus = "Explain steps clearly in order."
+        intent_focus = "List required documents clearly."
 
     # ─────────────────────────────
-    # 🔴 History
+    # 🔴 HISTORY
     # ─────────────────────────────
     history_lines = []
     for m in history[-5:]:
-        if not m:
-            continue
-
         role = getattr(m.role, "value", "user")
         content = str(getattr(m, "content", "")).strip()
-
         if content:
             history_lines.append(f"{role}: {content[:300]}")
 
     history_text = "\n".join(history_lines) if history_lines else "No prior conversation."
+
     requirement_context = str(requirement_context or "").strip()
     if len(requirement_context) > 200:
-        requirement_context = requirement_context[:200].rstrip() + "…"
+        requirement_context = requirement_context[:200] + "..."
 
     # ─────────────────────────────
-    # 🔴 Context chunks (IMPROVED PRIORITY)
+    # 🔴 CONTEXT CHUNKS
     # ─────────────────────────────
     formatted_chunks = []
-
-    chunk_limit = 6
-
-    if intent == "general":
-        chunk_limit = 1
-
-    for chunk in retrieved_chunks[:chunk_limit]:
+    for chunk in retrieved_chunks[:6]:
         text = str(chunk or "").strip()
-        if not text:
-            continue
+        if text:
+            formatted_chunks.append(text[:600])
 
-        text = text[:600]
-        t = text.lower()
-
-        if any(k in t for k in ["%", "price", "rent", "fees", "brokerage"]):
-            formatted_chunks.append(f"[PRICING]\n{text}")
-
-        elif any(k in t for k in ["@", "phone", "+91", "email"]):
-            formatted_chunks.append(f"[CONTACT]\n{text}")
-
-        elif any(k in t for k in ["step", "process", "timeline"]):
-            formatted_chunks.append(f"[PROCESS]\n{text}")
-
-        elif any(k in t for k in ["document", "pan", "aadhaar", "kyc"]):
-            formatted_chunks.append(f"[DOCUMENTS]\n{text}")
-
-        else:
-            formatted_chunks.append(f"[INFO]\n{text}")
-
-    chunks_text = (
-        "\n\n".join(formatted_chunks)
-        if formatted_chunks
-        else "No context available. Answer ONLY using provided context. If not available, say you don't have information."
-    )
+    chunks_text = "\n\n".join(formatted_chunks) or "No context available."
 
     # ─────────────────────────────
-    # 🔥 FINAL RULES
+    # 🔴 RULES
     # ─────────────────────────────
     rules = """
-CORE PRINCIPLES:
-- Always use CONTEXT first.
-- Never hallucinate.
-- Extract exact values (numbers, %, pricing, contact).
-
-RESPONSE STRATEGY:
-1. Answer clearly.
-2. Keep concise.
-3. Use bullets if useful.
-
-INTENT STRICTNESS:
-- pricing -> only pricing.
-- contact -> only contact.
-- services -> only services.
-- general -> only company info.
-
-CONVERSION BEHAVIOR:
-- If user shows interest -> guide toward action.
-- If pricing/demo -> gently push toward contact.
-- Never push aggressively.
-
-HIGH INTENT BEHAVIOR:
-- If user shows buying intent -> prioritize conversion.
-- Suggest contact naturally.
-
-CLOSING BEHAVIOR:
-- If user shows strong buying intent -> guide toward contact or next step.
-- Keep tone natural, helpful, and confident (not pushy).
-
-FSM MODE:
-- collecting -> ask only required field.
-- confirming -> summarize and confirm.
-- no extra info.
-
-SAFETY:
-- If missing, say: I don’t have that information.
-- Never guess.
-
-OUTPUT:
-- Answer first.
-- Optional suggestion next.
+- Always use provided context
+- Do not hallucinate
+- Keep answers clear and concise
+- Use bullet points if helpful
 """
 
     # ─────────────────────────────
     # 🔥 FINAL PROMPT
     # ─────────────────────────────
-    prompt = (
-        f"You are a professional AI assistant for {client.name}.\n\n"
+    prompt = f"""
+You are a professional AI assistant for {client.name}.
 
-        f"{flow_control}\n\n"
+{language_instruction}
 
-        f"Instruction: {intent_hint}\n"
-        f"{intent_focus}\n\n"
+{flow_control}
 
-        "========================\n"
-        "📚 CONTEXT\n"
-        "========================\n"
-        f"{chunks_text}\n\n"
+Instruction: {intent_hint}
+{intent_focus}
 
-        "========================\n"
-        "🕘 HISTORY\n"
-        "========================\n"
-        f"{history_text}\n\n"
+===== CONTEXT =====
+{chunks_text}
 
-        "========================\n"
-        "🧩 REQUIREMENT CONTEXT\n"
-        "========================\n"
-        f"{requirement_context or 'No captured requirement context.'}\n\n"
+===== HISTORY =====
+{history_text}
 
-        "========================\n"
-        "📌 RULES\n"
-        "========================\n"
-        f"{rules}\n\n"
+===== REQUIREMENT =====
+{requirement_context or "None"}
 
-        "========================\n"
-        "💬 USER MESSAGE\n"
-        "========================\n"
-        f"{safe_message}\n\n"
+===== RULES =====
+{rules}
 
-        "========================\n"
-        "✅ FINAL ANSWER\n"
-        "========================\n"
-    )
+===== USER MESSAGE =====
+{safe_message}
+
+===== FINAL ANSWER =====
+"""
 
     return prompt
-
 
 def _get_required_fields(client: Client) -> list[str]:
     """
@@ -2034,6 +1944,7 @@ async def process_chat_message(
 
             clean_message, clean_message_lower = _normalize_user_message(message or "")
 
+
             if not clean_message.strip():
                 return ChatResponse(
                     session_id=str(session_external_id),
@@ -2069,9 +1980,32 @@ async def process_chat_message(
                 await db.flush()
 
             session_id = str(session.id)
+
+            # 🔥 CONTEXT
+            context_data = dict(session.context_data or {})
+
+            # 🔥 SMART LANGUAGE DETECTION (FINAL PRODUCTION FIX)
+            existing_lang = context_data.get("user_language")
+
+            if len(clean_message.split()) <= 2:
+                # short message → reuse previous language
+                detected_lang = existing_lang or "en"
+            else:
+                try:
+                    detected_lang = detect(clean_message)
+                except Exception:
+                    detected_lang = existing_lang or "en"
+
+            # 🔥 STORE LANGUAGE (only if not already set)
+            if "user_language" not in context_data:
+                context_data["user_language"] = detected_lang
+
+            session.context_data = context_data
+
             # ensure initial_query always exists
             if isinstance(session.context_data, dict):
                 session.context_data.setdefault("initial_query", clean_message)
+
             prev_fsm_state = session.lead_fsm_state
 
             user_message = ChatMessage(
@@ -2328,6 +2262,29 @@ async def process_chat_message(
                     )
 
             weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)
+
+            # 🔥 FETCH LAST MESSAGES FOR CONTEXT (FIX)
+            history = (
+                await db.execute(
+                    select(ChatMessage)
+                    .where(ChatMessage.session_id == session_id)
+                    .order_by(ChatMessage.id.desc())
+                    .limit(5)
+                )
+            ).scalars().all()
+
+            # 🔥 FORMAT HISTORY FOR LLM (FINAL FIX)
+            formatted_history = []
+
+            for msg in reversed(history):
+                role = getattr(msg.role, "value", "user")
+                content = str(getattr(msg, "content", "")).strip()
+
+                if not content or len(content) < 2:
+                    continue  # skip noise
+
+                formatted_history.append(f"{role}: {content[:200]}")
+
             if weak_retrieval:
                 logger.info(
                     "weak_retrieval_detected",
@@ -2344,28 +2301,69 @@ async def process_chat_message(
                 llm_skipped = True
 
 
-            # 🔥 FINAL RESPONSE GUARANTEE (FINAL)
+
+
+            # 🔥 FINAL RESPONSE GUARANTEE (PRODUCTION HYBRID AI + RETRIEVAL)
             if not assistant_text:
 
-                if retrieved_chunks:
-                    assistant_text = _build_retrieval_first_answer(
+                # 🟢 If retrieval is strong → use it + LLM rewrite (multilingual + natural)
+                if retrieved_chunks and not weak_retrieval:
+
+                    base_answer = _build_retrieval_first_answer(
                         client_name,
                         retrieved_chunks
                     )
-                    llm_skipped = True
 
-                else:
-                    assistant_text = _empty_result_response(
-                        final_intent,
-                        client_name
+                    prompt = _build_prompt(
+                        client,
+                        base_answer,
+                        history=formatted_history,
+                        retrieved_chunks=[],
+                        intent=final_intent,
+                        fsm_state=None,
+                        requirement_context="",
+                        context_data=context_data,
                     )
-                    llm_skipped = True
 
-                # ---------------- SAFETY ----------------
-                assistant_text = assistant_text or _empty_result_response(
-                    final_intent,
-                    client_name
-                )
+                    try:
+                        assistant_text = await complete(
+                            prompt,
+                            fallback_message=base_answer,
+                        )
+                    except Exception:
+                        logger.exception("llm_rewrite_failed")
+                        assistant_text = base_answer
+
+                    llm_skipped = False
+
+                # 🔵 Else → full LLM response (AI reasoning + multilingual)
+                else:
+
+                    prompt = _build_prompt(
+                        client,
+                        clean_message,
+                        history=formatted_history,  # ✅ important for context awareness
+                        retrieved_chunks=retrieved_chunks,
+                        intent=final_intent,
+                        fsm_state=session.lead_fsm_state.value if session.lead_fsm_state else None,
+                        requirement_context=requirement_context,
+                        context_data=context_data,
+                    )
+
+                    try:
+                        assistant_text = await complete(
+                            prompt,
+                            fallback_message=_empty_result_response(final_intent, client_name),
+                        )
+                    except Exception:
+                        logger.exception("llm_generation_failed")
+                        assistant_text = _empty_result_response(final_intent, client_name)
+
+                    llm_skipped = False
+
+                # ---------------- SAFETY (FINAL GUARD) ----------------
+                if not assistant_text:
+                    assistant_text = _empty_result_response(final_intent, client_name)
 
             if (
                 final_intent == "product_inquiry"
@@ -2451,7 +2449,6 @@ async def process_chat_message(
                 session.context_data = context_data
 
             await db.commit()
-            # 🔥 FETCH INTEGRATION BEFORE NOTIFY (clean version)
             integration = (
                 await db.execute(
                     select(TelegramIntegration).where(
@@ -2481,6 +2478,12 @@ async def process_chat_message(
                         telegram = get_telegram_service(token)
 
                         tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
+                        # 🔥 FINAL FIX: USE FSM REQUIREMENT
+                        lead_message = (
+                                captured_lead_data.get("requirement")
+                                or context_data.get("initial_query")
+                                or clean_message
+                        )
 
                         await telegram.send_text(
                             chat_id=owner_chat_id,
@@ -2488,7 +2491,7 @@ async def process_chat_message(
                                 f"{tag}\n\n"
                                 f"👤 Name: {name}\n"
                                 f"📞 Phone: {phone}\n"
-                                f"💬 Message: {context_data.get('initial_query') or clean_message}"
+                                f"💬 Message: {lead_message}"
                             ),
                         )
 

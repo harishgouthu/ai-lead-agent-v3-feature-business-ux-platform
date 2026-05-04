@@ -607,6 +607,7 @@ def _build_weak_retrieval_response(intent: str, client_name: str) -> tuple[str, 
         "Could you clarify what you need help with (services, pricing, or contact)?",
         None,
     )
+
 def _build_prompt(
     client,
     message,
@@ -615,19 +616,20 @@ def _build_prompt(
     intent,
     fsm_state=None,
     requirement_context: str | None = None,
-    context_data: dict | None = None,   # ✅ ADD THIS PARAM
+    context_data: dict | None = None,
 ):
     """
-    ELITE+++ FINAL PRODUCTION PROMPT ENGINE (MULTILINGUAL UPGRADE)
+    🔥 FINAL PRODUCTION PROMPT ENGINE (ELITE SALES AI)
 
     ✔ FSM safe
     ✔ RAG optimized
-    ✔ Conversion focused
-    ✔ Multilingual (NEW)
+    ✔ Multilingual
+    ✔ Context-aware
+    ✔ Conversion-focused
     """
 
     # ─────────────────────────────
-    # 🔥 LANGUAGE CONTROL (NEW)
+    # 🌐 LANGUAGE CONTROL
     # ─────────────────────────────
     language = (context_data or {}).get("user_language", "en")
 
@@ -637,17 +639,36 @@ You MUST reply in the same language as the user.
 User language: {language}
 
 Rules:
-- Telugu → reply in Telugu
-- Hindi → reply in Hindi
-- Tamil → reply in Tamil
-- Kannada → reply in Kannada
-- English → reply in English
-- If mixed language → reply in dominant language
-- Keep response natural (NOT word-by-word translation)
+- Telugu → Telugu
+- Hindi → Hindi
+- Tamil → Tamil
+- Kannada → Kannada
+- English → English
+- Mixed → dominant language
+- Keep response natural (NOT translation style)
 """
 
     # ─────────────────────────────
-    # 🔴 Normalize
+    # 🧠 SALES BEHAVIOR (NEW)
+    # ─────────────────────────────
+    sales_instruction = """
+You are a smart sales assistant.
+
+Your goals:
+- Understand user intent clearly
+- Provide helpful, accurate information
+- Guide user toward next step (pricing, demo, contact)
+- Encourage action when user shows interest
+
+Rules:
+- Do NOT be pushy
+- Be conversational and helpful
+- If user shows interest → suggest next step naturally
+- If unsure → ask a short clarifying question
+"""
+
+    # ─────────────────────────────
+    # 🔴 NORMALIZE INPUT
     # ─────────────────────────────
     intent_hint = INTENT_PROMPT_HINTS.get(intent, INTENT_PROMPT_HINTS["general"])
     safe_message = sanitize_text(str(message or ""), max_len=2000)
@@ -662,9 +683,9 @@ Rules:
 You are in LEAD COLLECTION mode.
 
 STRICT RULES:
-- Ask ONLY for the required field
-- DO NOT provide extra information
-- Keep it short and clear
+- Ask ONLY for missing field
+- Do NOT give extra info
+- Keep it very short
 """
 
     elif fsm_state == "confirming":
@@ -672,110 +693,102 @@ STRICT RULES:
 You are in CONFIRMATION mode.
 
 STRICT RULES:
-- Summarize collected info
-- Ask for confirmation (yes/no)
-- DO NOT introduce new information
+- Show collected details
+- Ask YES/NO
+- No extra explanation
 """
 
     elif intent == "lead_capture":
         flow_control = """
 You are in LEAD QUALIFICATION mode.
 
-STRICT RULES:
-- Ask questions to understand user needs
-- Keep it conversational
-- Do NOT push aggressively
+- Ask helpful questions
+- Understand requirement clearly
+- Do not push aggressively
 """
 
     # ─────────────────────────────
-    # 🔴 INTENT FOCUS
+    # 🎯 INTENT FOCUS
     # ─────────────────────────────
     intent_focus = ""
 
     if intent == "general":
-        intent_focus = """
-Focus only on company overview/about.
-Do NOT include pricing/contact unless asked.
-"""
+        intent_focus = "Give overview only. Avoid pricing/contact unless asked."
 
     elif intent == "pricing":
-        intent_focus = """
-Extract ALL pricing clearly.
-Show numbers, %, fees in bullet format.
-"""
+        intent_focus = "Provide clear pricing with numbers, fees, bullets."
 
     elif intent == "contact":
-        intent_focus = """
-Extract contact details only.
-(phone, email, working hours)
-"""
+        intent_focus = "Provide only contact details (phone, email, hours)."
 
     elif intent == "product_inquiry":
-        has_requirement = bool(str(requirement_context or "").strip())
-
-        if has_requirement:
+        if requirement_context:
             intent_focus = """
-Use requirement context.
-Recommend relevant options.
-Provide pricing if available.
-Avoid repeating questions.
+Use requirement to suggest best options.
+Include pricing if available.
+Avoid asking repeated questions.
 """
         else:
             intent_focus = """
-Ask minimal clarifying questions.
-Help user explore options naturally.
+Ask minimal questions to understand need.
+Help user explore options.
 """
 
     elif intent == "services":
-        intent_focus = "Explain services only."
+        intent_focus = "Explain services clearly."
 
     elif intent == "documents":
         intent_focus = "List required documents clearly."
 
     # ─────────────────────────────
-    # 🔴 HISTORY
+    # 🧠 HISTORY (FIXED)
     # ─────────────────────────────
-    history_lines = []
-    for m in history[-5:]:
-        role = getattr(m.role, "value", "user")
-        content = str(getattr(m, "content", "")).strip()
-        if content:
-            history_lines.append(f"{role}: {content[:300]}")
+    # You already pass formatted_history → use directly
+    history_text = "\n".join(history[-5:]) if history else "No prior conversation."
 
-    history_text = "\n".join(history_lines) if history_lines else "No prior conversation."
-
+    # ─────────────────────────────
+    # 📦 REQUIREMENT
+    # ─────────────────────────────
     requirement_context = str(requirement_context or "").strip()
     if len(requirement_context) > 200:
         requirement_context = requirement_context[:200] + "..."
 
     # ─────────────────────────────
-    # 🔴 CONTEXT CHUNKS
+    # 📚 CONTEXT CHUNKS
     # ─────────────────────────────
     formatted_chunks = []
-    for chunk in retrieved_chunks[:6]:
-        text = str(chunk or "").strip()
-        if text:
-            formatted_chunks.append(text[:600])
 
-    chunks_text = "\n\n".join(formatted_chunks) or "No context available."
+    for chunk in retrieved_chunks[:6]:
+        if isinstance(chunk, dict):
+            text = str(chunk.get("text", "")).strip()
+        else:
+            text = str(chunk).strip()
+
+        if text:
+            formatted_chunks.append(text[:500])
+
+    chunks_text = "\n\n".join(formatted_chunks) if formatted_chunks else "No relevant data found."
 
     # ─────────────────────────────
-    # 🔴 RULES
+    # ⚠️ RULES (STRICT)
     # ─────────────────────────────
     rules = """
-- Always use provided context
-- Do not hallucinate
-- Keep answers clear and concise
-- Use bullet points if helpful
+- Use only provided context
+- Do NOT hallucinate
+- If info missing → say "I don't have that information"
+- Keep response clear and structured
+- Prefer short paragraphs or bullet points
 """
 
     # ─────────────────────────────
     # 🔥 FINAL PROMPT
     # ─────────────────────────────
     prompt = f"""
-You are a professional AI assistant for {client.name}.
+You are an AI assistant for {client.name}.
 
 {language_instruction}
+
+{sales_instruction}
 
 {flow_control}
 
@@ -2067,10 +2080,31 @@ async def process_chat_message(
                             },
                         )
             is_noise_guard = len(clean_message.split()) <= 1
+
             context_data = dict(session.context_data or {})
+
             intent_history = _update_intent_history(context_data, final_intent)
-            lead_score = _compute_lead_score(clean_message, final_intent, intent_history)
+
+            lead_score = _compute_lead_score(
+                clean_message,
+                final_intent,
+                intent_history
+            )
+
+            # 🔥 STORE SCORE
             context_data["lead_score"] = lead_score
+
+            # 🔥 ADD THIS (CRITICAL FIX)
+            if lead_score >= 80:
+                context_data["lead_type"] = "HOT"
+            elif lead_score >= 50:
+                context_data["lead_type"] = "WARM"
+            else:
+                context_data["lead_type"] = "COLD"
+
+            # 🔥 OPTIONAL (helps analytics later)
+            context_data["last_intent"] = final_intent
+
             threshold = getattr(client, "lead_score_threshold", 70)
             if (
                 lead_score >= threshold
@@ -2419,7 +2453,9 @@ async def process_chat_message(
                     requirement=requirement,
                     source=channel,
                     is_repeat=bool(existing_lead),
-                    last_message=clean_message,
+                    last_message = requirement,
+                    lead_type=context_data.get("lead_type"),
+                    lead_score=context_data.get("lead_score"),
                 )
 
                 stmt = stmt.on_conflict_do_update(
@@ -2430,6 +2466,8 @@ async def process_chat_message(
                         "last_message": clean_message,
                         "is_repeat": True,
                         "updated_at": func.now(),
+                        "lead_type": context_data.get("lead_type"),
+                        "lead_score": context_data.get("lead_score"),
                     },
                 )
                 await db.execute(stmt)
@@ -2477,22 +2515,31 @@ async def process_chat_message(
                     if owner_chat_id and token:
                         telegram = get_telegram_service(token)
 
+                        # 🔥 ADD LEAD TYPE (MAJOR FIX)
+                        lead_type = context_data.get("lead_type", "UNKNOWN")
+
                         tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
-                        # 🔥 FINAL FIX: USE FSM REQUIREMENT
+                        tag = f"{tag} ({lead_type})"
+
+                        # 🔥 BETTER MESSAGE SOURCE (FSM FIRST)
                         lead_message = (
                                 captured_lead_data.get("requirement")
                                 or context_data.get("initial_query")
                                 or clean_message
                         )
 
+                        # 🔥 FINAL MESSAGE FORMAT (UPGRADED)
+                        text = (
+                            f"{tag}\n\n"
+                            f"👤 Name: {name}\n"
+                            f"📞 Phone: {phone}\n"
+                            f"🎯 Requirement: {lead_message}\n"
+                            f"📊 Score: {context_data.get('lead_score')}\n"
+                        )
+
                         await telegram.send_text(
                             chat_id=owner_chat_id,
-                            text=(
-                                f"{tag}\n\n"
-                                f"👤 Name: {name}\n"
-                                f"📞 Phone: {phone}\n"
-                                f"💬 Message: {lead_message}"
-                            ),
+                            text=text,
                         )
 
                         # ✅ persist notification state
@@ -2501,10 +2548,18 @@ async def process_chat_message(
 
                         await db.commit()
 
-                        logger.info("owner_notified", extra={"phone": phone})
+                        logger.info(
+                            "owner_notified",
+                            extra={
+                                "phone": phone,
+                                "lead_type": lead_type,
+                                "score": context_data.get("lead_score"),
+                            },
+                        )
 
                 except Exception:
                     logger.exception("telegram_notification_failed")
+
 
             return ChatResponse(
                 session_id=session_id,

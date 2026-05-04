@@ -13,7 +13,7 @@ Table inventory:
 """
 
 from __future__ import annotations
-
+from sqlalchemy import Index, CheckConstraint
 import enum
 import uuid
 from datetime import date, datetime, timezone
@@ -762,7 +762,7 @@ class ChatSession(Base):
     )
 
 
-from sqlalchemy import Index, CheckConstraint
+
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
 
@@ -934,6 +934,18 @@ class Lead(Base):
         Text,
         nullable=True
     )
+    # 🔥 AI LEAD INTELLIGENCE (NEW)
+    lead_type: Mapped[str | None] = mapped_column(
+        String(20),
+        nullable=True,
+        index=True
+    )
+
+    lead_score: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+        index=True
+    )
 
     # 🔥 TIMESTAMPS
     captured_at: Mapped[datetime] = mapped_column(
@@ -969,17 +981,22 @@ class Lead(Base):
     )
 
     __table_args__ = (
-        # 🔥 REAL WORLD UNIQUE CONSTRAINT
+        # 🔥 UNIQUE (KEEP SAME)
         UniqueConstraint(
             "client_id",
             "phone",
             name="uq_leads_client_phone"
         ),
 
-        # 🔥 FAST LOOKUPS
+        # 🔥 EXISTING INDEXES
         Index("ix_leads_phone", "phone"),
         Index("ix_leads_status", "status"),
+
+        # 🔥 NEW INDEXES (ADD THESE)
+        Index("ix_leads_lead_type", "lead_type"),
+        Index("ix_leads_lead_score", "lead_score"),
     )
+
 class LeadFlowEvent(Base):
     __tablename__ = "lead_flow_events"
 

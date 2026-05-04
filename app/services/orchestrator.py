@@ -1994,7 +1994,7 @@ async def process_chat_message(
 
             session_id = str(session.id)
 
-            # 🔥 CONTEXT
+            # 🔥 FIX: single source of truth for context_data
             context_data = dict(session.context_data or {})
 
             # 🔥 SMART LANGUAGE DETECTION (FINAL PRODUCTION FIX)
@@ -2081,8 +2081,6 @@ async def process_chat_message(
                         )
             is_noise_guard = len(clean_message.split()) <= 1
 
-            context_data = dict(session.context_data or {})
-
             intent_history = _update_intent_history(context_data, final_intent)
 
             lead_score = _compute_lead_score(
@@ -2091,10 +2089,13 @@ async def process_chat_message(
                 intent_history
             )
 
-            # 🔥 STORE SCORE
+            # 🔥 FIX
+            if is_noise_guard:
+                lead_score = 0
+
+            # ✅ UPDATED
             context_data["lead_score"] = lead_score
 
-            # 🔥 ADD THIS (CRITICAL FIX)
             if lead_score >= 80:
                 context_data["lead_type"] = "HOT"
             elif lead_score >= 50:
@@ -2188,6 +2189,7 @@ async def process_chat_message(
                     f"You can also ask about pricing, services, or availability."
                 )
             # ---------------- RETRIEVAL CONTROL ----------------
+            # 🔥 FIX: unified skip_retrieval block
             skip_retrieval = (
                     is_noise_guard
                     or final_intent in {"lead_capture"}
@@ -2200,15 +2202,6 @@ async def process_chat_message(
                         LeadFSMState.confirming,
                     )
             )
-
-            if final_intent == "lead_capture":
-                skip_retrieval = True
-
-            if session.lead_fsm_state in (
-                LeadFSMState.collecting,
-                LeadFSMState.confirming,
-            ):
-                skip_retrieval = True
 
             # ---------------- RETRIEVAL ----------------
 
@@ -2417,11 +2410,11 @@ async def process_chat_message(
             )
 
             # ---------------- LEAD EXTRACTION / UPSERT / NOTIFICATION ----------------
-            phone = _normalize_phone(captured_lead_data.get("phone") or "")
-            if not phone:
-                fallback_phone = _normalize_phone(context_data.get("last_known_phone") or "")
-                if fallback_phone:
-                    phone = fallback_phone
+            # ✅ UPDATED
+            phone = (
+                _normalize_phone(captured_lead_data.get("phone") or "")
+                or _normalize_phone(context_data.get("last_known_phone") or "")
+            )
             name = (captured_lead_data.get("name") or "").strip()
             requirement = (
                 (captured_lead_data.get("requirement") or "").strip()
@@ -2453,7 +2446,8 @@ async def process_chat_message(
                     requirement=requirement,
                     source=channel,
                     is_repeat=bool(existing_lead),
-                    last_message = requirement,
+                    # ✅ UPDATED
+                    last_message=requirement,
                     lead_type=context_data.get("lead_type"),
                     lead_score=context_data.get("lead_score"),
                 )
@@ -2463,7 +2457,8 @@ async def process_chat_message(
                     set_={
                         "name": name,
                         "requirement": requirement if requirement else Lead.requirement,
-                        "last_message": clean_message,
+                        # ✅ UPDATED
+                        "last_message": requirement,
                         "is_repeat": True,
                         "updated_at": func.now(),
                         "lead_type": context_data.get("lead_type"),
@@ -2515,20 +2510,20 @@ async def process_chat_message(
                     if owner_chat_id and token:
                         telegram = get_telegram_service(token)
 
-                        # 🔥 ADD LEAD TYPE (MAJOR FIX)
+                        # ✅ UPDATED
                         lead_type = context_data.get("lead_type", "UNKNOWN")
 
                         tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
                         tag = f"{tag} ({lead_type})"
 
-                        # 🔥 BETTER MESSAGE SOURCE (FSM FIRST)
+                        # ✅ UPDATED
                         lead_message = (
                                 captured_lead_data.get("requirement")
                                 or context_data.get("initial_query")
                                 or clean_message
                         )
 
-                        # 🔥 FINAL MESSAGE FORMAT (UPGRADED)
+                        # ✅ UPDATED
                         text = (
                             f"{tag}\n\n"
                             f"👤 Name: {name}\n"

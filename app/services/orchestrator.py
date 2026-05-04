@@ -1129,6 +1129,8 @@ def _build_fsm_reply(fsm_state: LeadFSMState, context_data: dict[str, Any], clie
         next_field = str(context_data.get("next_field") or "").strip().lower()
         if next_field == "phone":
             return "Thanks. Could you share your phone number?"
+        if lead_data.get("name"):
+            return "Thanks. Could you share your phone number?"
         return "Great 👍 Could you share your name?"
     if fsm_state == LeadFSMState.confirming:
         name = str(lead_data.get("name") or "").strip() or "N/A"
@@ -1262,17 +1264,20 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     # 🔥 BETTER NAME EXTRACTION (FIXED)
     # ─────────────────────────────
+    extracted_name: str | None = None
     if "name" not in lead_data:
         # pattern: "my name is harish"
         name_match = re.search(r"(my name is|i am)\s+([a-zA-Z]{3,})", raw_lower)
         if name_match:
-            lead_data["name"] = name_match.group(2).title()
+            extracted_name = name_match.group(2).title()
         else:
             words = raw_value.split()
             if len(words) == 1:
                 possible_name = words[0]
                 if _is_valid_name(possible_name):
-                    lead_data["name"] = possible_name.title()
+                    extracted_name = possible_name.title()
+    if extracted_name:
+        lead_data["name"] = extracted_name
 
     # ─────────────────────────────
     # 🔥 REQUIREMENT CAPTURE
@@ -1987,11 +1992,6 @@ async def process_chat_message(
                 if is_strong_intent or is_escalatable:
                     final_intent = "lead_capture"
 
-            if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
-                if final_intent in {"general", "faq"} and not _looks_like_requirement_or_buying_signal(clean_message):
-                    session.lead_fsm_state = LeadFSMState.idle
-                    context_data.pop("next_field", None)
-
             new_state, new_context = await _handle_lead_fsm(
                 db=db,
                 session=session,
@@ -2007,6 +2007,7 @@ async def process_chat_message(
             session.context_data = new_context
             context_data = new_context
 
+            # Hard FSM priority: active FSM must reply and return before retrieval/LLM.
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
                 lead_reply = _prepare_reply(
                     _build_fsm_reply(session.lead_fsm_state, context_data, client_name),
@@ -2057,6 +2058,8 @@ async def process_chat_message(
                     or session.lead_fsm_state != LeadFSMState.idle
                     or context_data.get("post_capture")  # extra safety
             )
+            if session.lead_fsm_state != LeadFSMState.idle:
+                skip_retrieval = True
 
             lead_data = context_data.get("last_captured_lead") or context_data.get("lead_data", {}) or {}
             requirement_context = str(lead_data.get("requirement") or context_data.get("lead_requirement") or "").strip()

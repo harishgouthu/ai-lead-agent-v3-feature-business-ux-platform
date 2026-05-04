@@ -2079,7 +2079,10 @@ async def process_chat_message(
                                 "reason": "lead_keyword_match",
                             },
                         )
-            is_noise_guard = len(clean_message.split()) <= 1
+            is_noise_guard = (
+                len(clean_message.split()) <= 1
+                or clean_message_lower in {"hi", "ok", "yes"}
+            )
 
             intent_history = _update_intent_history(context_data, final_intent)
 
@@ -2132,7 +2135,6 @@ async def process_chat_message(
                 skip_llm_trigger=is_noise_guard,
             )
 
-            context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
 
             session.context_data = context_data
@@ -2399,6 +2401,9 @@ async def process_chat_message(
             ):
                 assistant_text += "\n\nWould you like our team to contact you with the best options?"
 
+            if context_data.get("lead_type") == "HOT":
+                assistant_text += "\n\nWe can connect you immediately if you'd like."
+
             # ---------------- SAVE ----------------
             db.add(
                 ChatMessage(
@@ -2481,7 +2486,6 @@ async def process_chat_message(
             else:
                 session.context_data = context_data
 
-            await db.commit()
             integration = (
                 await db.execute(
                     select(TelegramIntegration).where(
@@ -2490,6 +2494,7 @@ async def process_chat_message(
                     )
                 )
             ).scalars().first()
+            await db.commit()
 
             already_notified = context_data.get("last_notified_phone") == phone
 

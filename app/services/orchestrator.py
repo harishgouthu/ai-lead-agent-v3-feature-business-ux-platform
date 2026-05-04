@@ -2045,7 +2045,8 @@ async def process_chat_message(
                 context_data["user_language"] = detected_lang
 
             # 🔥 OPTIONAL: update if user clearly changed language (safe heuristic)
-            elif len(clean_message.split()) > 3:
+            # 🔥 FIX: avoid unnecessary language flip
+            elif len(clean_message.split()) > 5:
                 try:
                     new_lang = detect(clean_message)
                     if new_lang and new_lang != context_data.get("user_language"):
@@ -2162,7 +2163,11 @@ async def process_chat_message(
             )
 
             # 🔥 FIX: boost high intent phrases
-            high_intent_keywords = {"demo", "price", "cost", "buy", "interested", "call me", "book"}
+            # 🔥 IMPROVED: broader intent coverage
+            high_intent_keywords = {
+                "demo", "price", "cost", "buy", "interested",
+                "call me", "book", "visit", "schedule", "appointment"
+            }
 
             if final_intent in {"product_inquiry", "lead_capture"}:
                 if any(k in scoring_message.lower() for k in high_intent_keywords):
@@ -2374,21 +2379,24 @@ async def process_chat_message(
             weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)
 
             # 🔥 FETCH LAST MESSAGES FOR CONTEXT (FIX)
+            # 🔥 OPTIMIZED: fetch only required fields
             history = (
                 await db.execute(
-                    select(ChatMessage)
+                    select(ChatMessage.role, ChatMessage.content)
                     .where(ChatMessage.session_id == session_id)
                     .order_by(ChatMessage.id.desc())
                     .limit(5)
                 )
-            ).scalars().all()
+            ).all()
 
             # 🔥 FORMAT HISTORY FOR LLM (FINAL FIX)
             formatted_history = []
 
             for msg in reversed(history):
-                role = getattr(msg.role, "value", "user")
-                content = str(getattr(msg, "content", "")).strip()
+                role_value = getattr(msg, "role", None)
+                content_value = getattr(msg, "content", "")
+                role = getattr(role_value, "value", str(role_value or "user"))
+                content = str(content_value).strip()
 
                 if not content or len(content) < 2:
                     continue  # skip noise
@@ -2507,6 +2515,9 @@ async def process_chat_message(
                 or context_data.get("lead_requirement")
                 or context_data.get("initial_query")
             )
+            # 🔥 FIX: prevent empty/invalid requirement
+            if not requirement or len(requirement.strip()) < 3:
+                requirement = "User inquiry"
 
             existing_lead = None
             if (
@@ -2580,9 +2591,9 @@ async def process_chat_message(
 
             already_notified = context_data.get("last_notified_phone") == phone
 
-            # 🔥 FIX: ensure notification always triggers after capture
+            # 🔥 FIX: trigger ONLY on real capture
             if (
-                    (lead_just_captured or session.lead_fsm_state == LeadFSMState.idle)
+                    lead_just_captured
                     and phone
                     and name
                     and not already_notified
@@ -2615,6 +2626,8 @@ async def process_chat_message(
                             or context_data.get("lead_requirement")
                             or context_data.get("initial_query")
                         )
+                        if not lead_message or len(lead_message.strip()) < 3:
+                            lead_message = "User inquiry"
                         intent = context_data.get("last_intent", "unknown")
 
                         text = (

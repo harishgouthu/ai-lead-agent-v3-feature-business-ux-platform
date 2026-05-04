@@ -2135,6 +2135,7 @@ async def process_chat_message(
                 skip_llm_trigger=is_noise_guard,
             )
 
+            context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
 
             session.context_data = context_data
@@ -2508,9 +2509,14 @@ async def process_chat_message(
                     from app.services.telegram import get_telegram_service
                     from app.core.encryption import decrypt_token
 
-                    owner_chat_id = integration.owner_chat_id if integration else None
-                    encrypted_token = integration.encrypted_bot_token if integration else None
-                    token = decrypt_token(encrypted_token) if encrypted_token else None
+                    # 🔥 FIX: integration safety handling
+                    if not integration:
+                        owner_chat_id = None
+                        token = None
+                    else:
+                        owner_chat_id = integration.owner_chat_id
+                        encrypted_token = integration.encrypted_bot_token
+                        token = decrypt_token(encrypted_token) if encrypted_token else None
 
                     if owner_chat_id and token:
                         telegram = get_telegram_service(token)
@@ -2527,12 +2533,13 @@ async def process_chat_message(
                                 or context_data.get("initial_query")
                                 or clean_message
                         )
+                        intent = context_data.get("last_intent", "unknown")
 
-                        # ✅ UPDATED
                         text = (
                             f"{tag}\n\n"
                             f"👤 Name: {name}\n"
                             f"📞 Phone: {phone}\n"
+                            f"🎯 Intent: {intent}\n"
                             f"🎯 Requirement: {lead_message}\n"
                             f"📊 Score: {context_data.get('lead_score')}\n"
                         )

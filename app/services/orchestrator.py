@@ -2144,8 +2144,8 @@ async def process_chat_message(
                 len(clean_message.split()) <= 1
                 or clean_message_lower in {"hi", "ok", "yes", "thanks", "thank you"}
             )
-            # 🔥 FIX: store meaningful requirement
             if final_intent in {"product_inquiry", "lead_capture"} and not is_noise_guard:
+                # 🔥 FIX: always override with latest meaningful message
                 context_data["lead_requirement"] = clean_message
 
             intent_history = _update_intent_history(context_data, final_intent)
@@ -2160,6 +2160,13 @@ async def process_chat_message(
                 final_intent,
                 intent_history
             )
+
+            # 🔥 FIX: boost high intent phrases
+            high_intent_keywords = {"demo", "price", "cost", "buy", "interested", "call me", "book"}
+
+            if final_intent in {"product_inquiry", "lead_capture"}:
+                if any(k in scoring_message.lower() for k in high_intent_keywords):
+                    lead_score = max(lead_score, 80)
 
             # 🔥 FIX
             if is_noise_guard:
@@ -2206,7 +2213,10 @@ async def process_chat_message(
 
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
-            context_data.setdefault("lead_requirement", context_data.get("initial_query"))
+            # 🔥 FIX: prevent noise fallback
+            if not context_data.get("lead_requirement"):
+                if not is_noise_guard:
+                    context_data["lead_requirement"] = clean_message
 
             session.context_data = context_data
             await db.flush()
@@ -2570,8 +2580,9 @@ async def process_chat_message(
 
             already_notified = context_data.get("last_notified_phone") == phone
 
+            # 🔥 FIX: ensure notification always triggers after capture
             if (
-                    lead_just_captured
+                    (lead_just_captured or session.lead_fsm_state == LeadFSMState.idle)
                     and phone
                     and name
                     and not already_notified
@@ -2596,7 +2607,7 @@ async def process_chat_message(
                         lead_type = context_data.get("lead_type", "UNKNOWN")
 
                         tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
-                        tag = f"{tag} ({lead_type})"
+                        tag = f"{tag} ({lead_type.upper()})"
 
                         # ✅ UPDATED
                         lead_message = (

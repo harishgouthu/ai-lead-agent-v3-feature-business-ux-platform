@@ -1843,16 +1843,25 @@ async def process_chat_message(
         if not isinstance(data, dict):
             data = {}
             session_obj.context_data = data
-        data.setdefault("lead_data", {})
-        data.setdefault("intent_history", [])
+        if not isinstance(data.get("lead_data"), dict):
+            data["lead_data"] = {}
+        if not isinstance(data.get("intent_history"), list):
+            data["intent_history"] = []
         return data
 
     def _prepare_reply(text: str, context_data: dict[str, Any]) -> str | None:
         response = str(text or "").strip()
         if not response:
             return None
-        if context_data.get("last_bot_message") == response:
+
+        last = context_data.get("last_bot_message")
+
+        # Allow repeat if FSM expects same field again
+        if last == response:
+            if context_data.get("next_field"):
+                return response
             return None
+
         context_data["last_bot_message"] = response
         return response
 
@@ -1910,17 +1919,17 @@ async def process_chat_message(
             context_data["last_user_message"] = clean_message
             context_data["script_type"] = "native" if re.search(r'[ऀ-ॿ஀-௿ఀ-౿ಀ-೿]', clean_message) else "roman"
 
-            lead_data_ctx = context_data["lead_data"] if isinstance(context_data.get("lead_data"), dict) else {}
+            lead_data_ctx = context_data["lead_data"]
             detected_phone = _normalize_phone(clean_message)
             if detected_phone:
                 context_data["last_known_phone"] = detected_phone
-                lead_data_ctx["phone"] = detected_phone
+                if not lead_data_ctx.get("phone"):
+                    lead_data_ctx["phone"] = detected_phone
 
-            if _is_valid_name(clean_message):
+            if len(clean_message.split()) <= 2 and _is_valid_name(clean_message):
                 context_data["last_known_name"] = clean_message.strip()
-                lead_data_ctx["name"] = clean_message.strip()
-
-            context_data["lead_data"] = lead_data_ctx
+                if not lead_data_ctx.get("name"):
+                    lead_data_ctx["name"] = clean_message.strip()
 
             user_message = ChatMessage(session_id=session_id, role=MessageRole.user, content=clean_message, tokens_used=token_count(clean_message))
             db.add(user_message)
@@ -1945,21 +1954,37 @@ async def process_chat_message(
             context_data["lead_type"] = "HOT" if lead_score >= 80 else "WARM" if lead_score >= 50 else "COLD"
             context_data["last_intent"] = final_intent
 
-            if session.lead_fsm_state == LeadFSMState.idle:
-                threshold = getattr(client, "lead_score_threshold", 70)
-                if lead_score >= threshold or (final_intent != "lead_capture" and _should_escalate_to_lead_capture(intent_history, final_intent, clean_message)):
-                    final_intent = "lead_capture"
-            else:
-                threshold = getattr(client, "lead_score_threshold", 70)
+            threshold = getattr(client, "lead_score_threshold", 70)
+            if session.lead_fsm_state == LeadFSMState.idle and (
+                lead_score >= threshold
+                or (final_intent != "lead_capture" and _should_escalate_to_lead_capture(intent_history, final_intent, clean_message))
+            ):
+                final_intent = "lead_capture"
 
-            session.lead_fsm_state, _ = await _handle_lead_fsm(db=db, session=session, message=clean_message, intent=final_intent, client=client, lead_score=lead_score, lead_score_threshold=threshold, is_low_intent=False, skip_llm_trigger=False)
-            context_data = _safe_context_ref(session)
+            new_state, new_context = await _handle_lead_fsm(
+                db=db,
+                session=session,
+                message=clean_message,
+                intent=final_intent,
+                client=client,
+                lead_score=lead_score,
+                lead_score_threshold=threshold,
+                is_low_intent=False,
+                skip_llm_trigger=False,
+            )
+            session.lead_fsm_state = new_state
+            session.context_data = new_context
+            context_data = new_context
 
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
                 lead_reply = _prepare_reply(_build_fsm_reply(session.lead_fsm_state, context_data, client_name), context_data)
                 if lead_reply is None:
-                    lead_reply = "Thanks, got it."
+                    session.context_data = context_data
+                    await db.commit()
+                    return ChatResponse(session_id=session_id, message=str(context_data.get("last_bot_message") or ""), intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
+
                 db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=lead_reply, tokens_used=token_count(lead_reply)))
+                session.context_data = context_data
                 await db.commit()
                 return ChatResponse(session_id=session_id, message=lead_reply, intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
 
@@ -1994,9 +2019,13 @@ async def process_chat_message(
                     logger.exception("retrieval_failed", extra={"client_id": client_id, "session_id": session_id, "intent": final_intent})
 
             sanitized_chunks = _sanitize_retrieved_chunks([c.get("text", "") for c in retrieved_chunks])
-            retrieval_first = bool(sanitized_chunks and not _is_weak_retrieval([{"text": t} for t in sanitized_chunks], final_intent) and _should_use_retrieval_first_answer(final_intent, session.lead_fsm_state, retrieved_chunks))
+            retrieval_first = (
+                sanitized_chunks
+                and not _is_weak_retrieval([{"text": t} for t in sanitized_chunks], final_intent)
+                and _should_use_retrieval_first_answer(final_intent, session.lead_fsm_state, retrieved_chunks)
+                and final_intent != "lead_capture"
+            )
 
-            assistant_text: str
             if retrieval_first:
                 assistant_text = _build_retrieval_first_answer(client_name, [{"text": t} for t in sanitized_chunks])
             else:
@@ -2018,16 +2047,18 @@ async def process_chat_message(
 
             prepared_assistant = _prepare_reply(assistant_text, context_data)
             if prepared_assistant is None:
-                prepared_assistant = "Thanks, got it."
+                session.context_data = context_data
+                await db.commit()
+                return ChatResponse(session_id=session_id, message=str(context_data.get("last_bot_message") or ""), intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=retrieved_chunk_ids, retrieval_trace_id=retrieval_trace_id, suggestions=_generate_suggestions_from_chunks([c.get("text", "") for c in retrieved_chunks]), is_lead_captured=False, lead_data=context_data.get("lead_data", {}))
 
             db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=prepared_assistant, tokens_used=token_count(prepared_assistant)))
 
-            captured_lead_data = context_data.get("lead_data", {}).copy() if session.lead_fsm_state == LeadFSMState.captured else {}
+            captured_lead_data = context_data.get("lead_data", {}) if session.lead_fsm_state == LeadFSMState.captured else {}
             lead_just_captured = prev_fsm_state != LeadFSMState.captured and session.lead_fsm_state == LeadFSMState.captured
             phone = _normalize_phone(captured_lead_data.get("phone") or "") or _normalize_phone(context_data.get("last_known_phone") or "")
             captured_name = str(captured_lead_data.get("name") or "").strip()
             fallback_name = str(context_data.get("last_known_name") or "").strip()
-            name = captured_name if _is_valid_name(captured_name) else fallback_name
+            name = captured_name if _is_valid_name(captured_name) else fallback_name if _is_valid_name(fallback_name) else ""
             requirement = str(captured_lead_data.get("requirement") or "").strip() or str(context_data.get("lead_requirement") or context_data.get("initial_query") or "User inquiry")
 
             existing_lead = None
@@ -2049,6 +2080,7 @@ async def process_chat_message(
             if lead_just_captured:
                 session.lead_fsm_state = LeadFSMState.idle
 
+            session.context_data = context_data
             await db.commit()
 
             already_notified = context_data.get("last_notified_phone") == phone
@@ -2074,6 +2106,7 @@ async def process_chat_message(
                         )
                         await telegram.send_text(chat_id=owner_chat_id, text=text)
                         context_data["last_notified_phone"] = phone
+                        session.context_data = context_data
                         await db.commit()
                 except Exception:
                     logger.exception("telegram_notification_failed")

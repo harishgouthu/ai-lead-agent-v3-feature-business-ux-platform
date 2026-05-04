@@ -1726,14 +1726,10 @@ async def process_chat_message(
                 has_meaningful_signal = _looks_like_requirement_or_buying_signal(candidate)
 
                 should_update_requirement = False
-
-                # First meaningful requirement
-                if not previous_requirement:
-                    should_update_requirement = has_meaningful_signal
-
-                # Improved requirement
-                elif candidate_lower != previous_requirement.lower():
-                    if has_meaningful_signal:
+                if has_meaningful_signal:
+                    if not previous_requirement:
+                        should_update_requirement = True
+                    elif candidate_lower != previous_requirement.lower():
                         should_update_requirement = True
 
                 if should_update_requirement:
@@ -1744,9 +1740,6 @@ async def process_chat_message(
             intent_history = _update_intent_history(context_data, final_intent)
             scoring_message = context_data.get("lead_requirement") or clean_message
             lead_score = _compute_lead_score(scoring_message, final_intent, intent_history)
-
-            if final_intent in {"lead_capture", "contact"}:
-                lead_score = max(lead_score, 80)
 
             context_data["lead_score"] = lead_score
             context_data["lead_type"] = "HOT" if lead_score >= 80 else "WARM" if lead_score >= 50 else "COLD"
@@ -1802,6 +1795,7 @@ async def process_chat_message(
                 is_low_intent=False,
                 skip_llm_trigger=False,
             )
+            await db.flush()
 
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
@@ -1884,9 +1878,11 @@ async def process_chat_message(
             if not assistant_text:
                 assistant_text = fallback_message
 
-            if final_intent == "product_inquiry" and session.lead_fsm_state == LeadFSMState.idle and context_data.get("lead_score", 0) >= 60:
-                assistant_text += "\n\nWould you like me to arrange a quick call right now?"
-            elif context_data.get("lead_type") == "HOT":
+            should_add_cta = (
+                (final_intent == "product_inquiry" and session.lead_fsm_state == LeadFSMState.idle and context_data.get("lead_score", 0) >= 60)
+                or context_data.get("lead_type") == "HOT"
+            )
+            if should_add_cta:
                 assistant_text += "\n\nWould you like me to arrange a quick call right now?"
 
             db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=assistant_text, tokens_used=token_count(assistant_text)))
@@ -1920,11 +1916,12 @@ async def process_chat_message(
                 context_data.update({"last_known_phone": phone, "last_known_name": name, "last_captured_lead": captured_lead_data, "lead_data": {}})
                 context_data.pop("next_field", None)
                 context_data.pop("validation_error", None)
-                session.lead_fsm_state = LeadFSMState.idle
 
             session.context_data = context_data
 
             await db.commit()
+            if lead_just_captured:
+                session.lead_fsm_state = LeadFSMState.idle
 
             if lead_just_captured and phone and name and context_data.get("last_notified_phone") != phone:
                 try:
@@ -1949,6 +1946,7 @@ async def process_chat_message(
                         await telegram.send_text(chat_id=owner_chat_id, text=text)
                         context_data["last_notified_phone"] = phone
                         session.context_data = context_data
+                        await db.commit()
                 except Exception:
                     logger.exception("telegram_notification_failed")
 

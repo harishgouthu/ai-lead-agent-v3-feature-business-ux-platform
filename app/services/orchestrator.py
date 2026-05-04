@@ -149,7 +149,8 @@ def _normalize_phone(raw: str) -> str | None:
 
 def _is_valid_name(name: str) -> bool:
     value = str(name or "").strip()
-    return value.isalpha() and len(value) >= 3
+    blocked = {"yes", "no", "ok", "okay", "hi", "hello", "hey", "fine", "sure"}
+    return value.isalpha() and len(value) >= 3 and value.lower() not in blocked
 
 
 def _sanitize_retrieved_chunks(chunks: list[str]) -> list[str]:
@@ -275,7 +276,6 @@ def _should_use_retrieval_first_answer(
         "documents",
         "pricing",
         "services",
-        "product_inquiry",
         "contact",
     }
 
@@ -420,6 +420,8 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
         "require", "interested", "buy", "book",
         "price", "cost", "budget", "availability", "options",
     }
+    if compact in {"hi", "hello", "hey", "ok", "okay", "fine", "yes", "no"}:
+        return False
 
     if any(token in generic_intent_tokens for token in words):
         return True
@@ -445,11 +447,6 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
 
     if len(words) <= 3 and re.search(r"\d", compact):
         if not re.fullmatch(r"\d+(?:[.,]\d+)?", compact):
-            return True
-
-    # multilingual fallback
-    if len(words) <= 6 and not any(w in {"ok", "yes", "no", "fine"} for w in words):
-        if re.search(r"[a-zA-Z]", compact) or re.search(r"[\u0900-\u0CFF]", compact):
             return True
 
     return False
@@ -933,6 +930,20 @@ def _get_required_fields(client: Client) -> list[str]:
     return filtered
 
 
+def _build_fsm_reply(fsm_state: LeadFSMState, context_data: dict[str, Any], client_name: str) -> str:
+    lead_data = context_data.get("lead_data") if isinstance(context_data.get("lead_data"), dict) else {}
+    if fsm_state == LeadFSMState.collecting:
+        next_field = str(context_data.get("next_field") or "").strip().lower()
+        if next_field == "phone":
+            return "Thanks. Could you share your phone number?"
+        return "Great 👍 Could you share your name?"
+    if fsm_state == LeadFSMState.confirming:
+        name = str(lead_data.get("name") or "").strip() or "N/A"
+        phone = str(lead_data.get("phone") or "").strip() or "N/A"
+        requirement = str(lead_data.get("requirement") or context_data.get("lead_requirement") or "").strip() or "N/A"
+        return f"Please confirm your details:\nName: {name}\nPhone: {phone}\nRequirement: {requirement}\nReply YES to confirm or NO to edit."
+    return f"{client_name} can assist you further."
+
 
 
 def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> bool:
@@ -1012,6 +1023,8 @@ async def _handle_lead_fsm(
     message: str,
     intent: str,
     client: Client,
+    lead_score: int = 0,
+    lead_score_threshold: int = 70,
     is_low_intent: bool = False,
     skip_llm_trigger: bool = False,
 ) -> tuple[LeadFSMState, dict[str, Any]]:
@@ -1052,6 +1065,8 @@ async def _handle_lead_fsm(
         elif intent == "product_inquiry":
             if _looks_like_requirement_or_buying_signal(raw_value):
                 should_start_flow = True
+        if lead_score >= lead_score_threshold:
+            should_start_flow = True
 
         elif _looks_like_requirement_or_buying_signal(raw_value):
             should_start_flow = True
@@ -1138,7 +1153,7 @@ async def _handle_lead_fsm(
             words = raw_value.split()
             if len(words) == 1:
                 possible_name = words[0]
-                if len(possible_name) > 2 and possible_name.isalpha():
+                if _is_valid_name(possible_name):
                     lead_data["name"] = possible_name.title()
 
         # 🔥 REQUIREMENT (SAFE UPDATE)
@@ -1150,7 +1165,9 @@ async def _handle_lead_fsm(
             )
         ):
             existing_req = lead_data.get("requirement", "")
-            if not existing_req or len(raw_value.split()) >= len(existing_req.split()):
+            is_meaningful = _looks_like_requirement_or_buying_signal(raw_value)
+            is_related = any(t in raw_lower for t in ("bhk", "budget", "under", "within", "price", "cost", "require", "need", "want", "looking"))
+            if (not existing_req and is_meaningful) or (is_meaningful and is_related and raw_lower != str(existing_req).lower()):
                 lead_data["requirement"] = raw_value
 
         context_data["lead_data"] = lead_data
@@ -1724,6 +1741,8 @@ async def process_chat_message(
             session_id = str(session.id)
             prev_fsm_state = session.lead_fsm_state
             context_data = dict(session.context_data or {})
+            context_data.setdefault("lead_data", {})
+            context_data.setdefault("intent_history", [])
             trivial_replies = {
                 "ok", "okay", "thanks", "thank you", "thx",
                 "hmm", "hmmm", "k", "fine", "cool",
@@ -1886,6 +1905,8 @@ async def process_chat_message(
                 message=clean_message,
                 intent=final_intent,
                 client=client,
+                lead_score=lead_score,
+                lead_score_threshold=threshold,
                 is_low_intent=False,
                 skip_llm_trigger=False,
             )
@@ -1893,6 +1914,7 @@ async def process_chat_message(
 
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
+            context_data.setdefault("intent_history", [])
             if (
                 not context_data.get("lead_requirement")
                 and len(message_tokens) > 2
@@ -1900,7 +1922,24 @@ async def process_chat_message(
             ):
                 context_data["lead_requirement"] = clean_message
 
+            if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
+                lead_reply = _build_fsm_reply(session.lead_fsm_state, context_data, client_name)
+                db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=lead_reply, tokens_used=token_count(lead_reply)))
+                session.context_data = context_data
+                await db.commit()
+                return ChatResponse(
+                    session_id=session_id,
+                    message=lead_reply,
+                    intent=final_intent,
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
+
             skip_retrieval = final_intent in {"lead_capture"}
+            if session.lead_fsm_state != LeadFSMState.idle:
+                skip_retrieval = True
             retrieved_chunks: list[dict[str, Any]] = []
             retrieved_chunk_ids: list[int] = []
             retrieval_trace_id: int | None = None

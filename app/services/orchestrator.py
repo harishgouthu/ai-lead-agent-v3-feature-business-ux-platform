@@ -1838,6 +1838,35 @@ async def process_chat_message(
 
     client_name = str(getattr(client, "name", "") or "Our team")
 
+    def _safe_context_ref(session_obj: ChatSession) -> dict[str, Any]:
+        data = session_obj.context_data
+        if not isinstance(data, dict):
+            data = {}
+            session_obj.context_data = data
+        data.setdefault("lead_data", {})
+        data.setdefault("intent_history", [])
+        return data
+
+    def _prepare_reply(text: str, context_data: dict[str, Any]) -> str | None:
+        response = str(text or "").strip()
+        if not response:
+            return None
+        if context_data.get("last_bot_message") == response:
+            return None
+        context_data["last_bot_message"] = response
+        return response
+
+    def _safe_update_lead_values(target: dict[str, Any], source: dict[str, Any]) -> None:
+        name = str(source.get("name") or "").strip()
+        phone = _normalize_phone(source.get("phone") or "")
+        requirement = str(source.get("requirement") or "").strip()
+        if _is_valid_name(name):
+            target["name"] = name
+        if phone:
+            target["phone"] = phone
+        if requirement:
+            target["requirement"] = requirement
+
     try:
         async with asyncio.timeout(60):
             clean_message, clean_message_lower = _normalize_user_message(message or "")
@@ -1847,10 +1876,7 @@ async def process_chat_message(
                 await db.execute(
                     select(ChatSession)
                     .with_for_update()
-                    .where(
-                        ChatSession.client_id == client_id,
-                        ChatSession.external_id == session_external_id,
-                    )
+                    .where(ChatSession.client_id == client_id, ChatSession.external_id == session_external_id)
                 )
             ).scalar_one_or_none()
 
@@ -1867,309 +1893,134 @@ async def process_chat_message(
 
             session_id = str(session.id)
             prev_fsm_state = session.lead_fsm_state
-            context_data = dict(session.context_data or {})
-            context_data.setdefault("lead_data", {})
-            context_data.setdefault("intent_history", [])
-            trivial_replies = {
-                "ok", "okay", "thanks", "thank you", "thx",
-                "hmm", "hmmm", "k", "fine", "cool",
-                "👍", "👌", "🙂",
-            }
-            always_allow_short = {"yes", "no", "confirm", "edit"}
-            is_short_trivial = clean_message_lower in trivial_replies and len(message_tokens) <= 2
-            # ─────────────────────────────
-            # EMPTY MESSAGE GUARD
-            # ─────────────────────────────
+            context_data = _safe_context_ref(session)
+
             if not clean_message or not message_tokens:
-                return ChatResponse(
-                    session_id=session_id,
-                    message=SAFE_FALLBACK_MESSAGE,
-                    intent="general",
-                    lead_fsm_state=session.lead_fsm_state,
-                    retrieved_chunk_ids=[],
-                    retrieval_trace_id=None,
-                    suggestions=[],
-                )
+                return ChatResponse(session_id=session_id, message=SAFE_FALLBACK_MESSAGE, intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
 
             if clean_message_lower in {"hi", "hello", "hey"}:
-                return ChatResponse(
-                    session_id=session_id,
-                    message=f"Hello! How can {client_name} assist you today?",
-                    intent="general",
-                    lead_fsm_state=session.lead_fsm_state,
-                    retrieved_chunk_ids=[],
-                    retrieval_trace_id=None,
-                    suggestions=[],
-                )
+                return ChatResponse(session_id=session_id, message=f"Hello! How can {client_name} assist you today?", intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
 
-            # ─────────────────────────────
-            # 🔥 SMART SHORT MESSAGE GUARD (FINAL)
-            # ─────────────────────────────
-            if session.lead_fsm_state == LeadFSMState.idle:
-                is_trivial = clean_message_lower in trivial_replies
+            trivial_replies = {"ok", "okay", "thanks", "thank you", "thx", "hmm", "hmmm", "k", "fine", "cool", "👍", "👌", "🙂"}
+            always_allow_short = {"yes", "no", "confirm", "edit"}
+            if session.lead_fsm_state == LeadFSMState.idle and clean_message_lower in trivial_replies and clean_message_lower not in always_allow_short and not _looks_like_requirement_or_buying_signal(clean_message):
+                return ChatResponse(session_id=session_id, message=SAFE_FALLBACK_MESSAGE, intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
 
-                if (
-                        is_trivial
-                        and clean_message_lower not in always_allow_short
-                        and not _looks_like_requirement_or_buying_signal(clean_message)
-                ):
-                    return ChatResponse(
-                        session_id=session_id,
-                        message=SAFE_FALLBACK_MESSAGE,
-                        intent="general",
-                        lead_fsm_state=session.lead_fsm_state,
-                        retrieved_chunk_ids=[],
-                        retrieval_trace_id=None,
-                        suggestions=[],
-                    )
-
-            # ─────────────────────────────
-            # CONTEXT UPDATE
-            # ─────────────────────────────
             context_data.setdefault("initial_query", clean_message)
             context_data["last_user_message"] = clean_message
+            context_data["script_type"] = "native" if re.search(r'[ऀ-ॿ஀-௿ఀ-౿ಀ-೿]', clean_message) else "roman"
 
-            context_data["script_type"] = (
-                "native"
-                if re.search(r'[ऀ-ॿ஀-௿ఀ-౿ಀ-೿]', clean_message)
-                else "roman"
-            )
+            lead_data_ctx = context_data["lead_data"] if isinstance(context_data.get("lead_data"), dict) else {}
+            detected_phone = _normalize_phone(clean_message)
+            if detected_phone:
+                context_data["last_known_phone"] = detected_phone
+                lead_data_ctx["phone"] = detected_phone
 
-            # ─────────────────────────────
-            # STORE USER MESSAGE
-            # ─────────────────────────────
-            user_message = ChatMessage(
-                session_id=session_id,
-                role=MessageRole.user,
-                content=clean_message,
-                tokens_used=token_count(clean_message),
-            )
+            if _is_valid_name(clean_message):
+                context_data["last_known_name"] = clean_message.strip()
+                lead_data_ctx["name"] = clean_message.strip()
+
+            context_data["lead_data"] = lead_data_ctx
+
+            user_message = ChatMessage(session_id=session_id, role=MessageRole.user, content=clean_message, tokens_used=token_count(clean_message))
             db.add(user_message)
             await db.flush()
 
             raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
-            normalized_intent = _normalize_intent(raw_intent)
-            final_intent = _apply_intent_correction(normalized_intent, clean_message)
+            final_intent = _apply_intent_correction(_normalize_intent(raw_intent), clean_message)
 
             lead_keywords = [str(k).strip().lower() for k in (getattr(client, "lead_keywords", None) or []) if str(k).strip()]
-            if lead_keywords and final_intent not in {"lead_capture", "contact"}:
-                if any(re.search(rf"\b{re.escape(keyword)}\b", clean_message_lower) for keyword in lead_keywords):
-                    final_intent = "product_inquiry"
+            if lead_keywords and final_intent not in {"lead_capture", "contact"} and any(re.search(rf"\b{re.escape(k)}\b", clean_message_lower) for k in lead_keywords):
+                final_intent = "product_inquiry"
 
             previous_requirement = str(context_data.get("lead_requirement") or "").strip()
-
-            if final_intent in {"product_inquiry", "lead_capture", "pricing"} and len(message_tokens) > 2:
-                candidate = clean_message.strip()
-                candidate_lower = candidate.lower()
-
-                has_meaningful_signal = _looks_like_requirement_or_buying_signal(candidate)
-
-                should_update_requirement = False
-                if has_meaningful_signal:
-                    if not previous_requirement:
-                        should_update_requirement = True
-                    else:
-                        previous_words = previous_requirement.split()
-                        new_words = candidate.split()
-                        if len(new_words) > len(previous_words):
-                            should_update_requirement = True
-
-                if should_update_requirement:
-                    context_data["lead_requirement"] = candidate
-
-
+            if final_intent in {"product_inquiry", "lead_capture", "pricing"} and len(message_tokens) > 2 and _looks_like_requirement_or_buying_signal(clean_message):
+                if not previous_requirement or len(clean_message.split()) > len(previous_requirement.split()):
+                    context_data["lead_requirement"] = clean_message.strip()
 
             intent_history = _update_intent_history(context_data, final_intent)
             scoring_message = context_data.get("lead_requirement") or clean_message
             lead_score = _compute_lead_score(scoring_message, final_intent, intent_history)
-
             context_data["lead_score"] = lead_score
             context_data["lead_type"] = "HOT" if lead_score >= 80 else "WARM" if lead_score >= 50 else "COLD"
             context_data["last_intent"] = final_intent
 
-            if lead_score >= 60 and _looks_like_requirement_or_buying_signal(scoring_message):
-                existing_partial = context_data.get("partial_lead")
-                partial_lead = dict(existing_partial) if isinstance(existing_partial, dict) else {}
-                lead_data_from_fsm = context_data.get("lead_data") if isinstance(context_data.get("lead_data"), dict) else {}
-
-                fsm_name = str(lead_data_from_fsm.get("name") or "").strip()
-                fsm_phone = str(lead_data_from_fsm.get("phone") or "").strip()
-                fsm_requirement = str(lead_data_from_fsm.get("requirement") or "").strip()
-
-                fallback_name = str(context_data.get("last_known_name") or "").strip()
-                fallback_phone = str(context_data.get("last_known_phone") or "").strip()
-                fallback_requirement = str(context_data.get("lead_requirement") or clean_message).strip()
-
-                name_value = fsm_name if _is_valid_name(fsm_name) else fallback_name
-                phone_value = _normalize_phone(fsm_phone) or _normalize_phone(fallback_phone)
-                requirement_value = fsm_requirement if fsm_requirement else fallback_requirement
-
-                if name_value:
-                    partial_lead["name"] = name_value
-                else:
-                    partial_lead.pop("name", None)
-                if phone_value:
-                    partial_lead["phone"] = phone_value
-                else:
-                    partial_lead.pop("phone", None)
-                if requirement_value:
-                    partial_lead["requirement"] = requirement_value
-                else:
-                    partial_lead.pop("requirement", None)
-
-                partial_lead["score"] = lead_score
-                partial_lead["intent"] = final_intent
-                context_data["partial_lead"] = partial_lead
-
-            threshold = getattr(client, "lead_score_threshold", 70)
             if session.lead_fsm_state == LeadFSMState.idle:
-                if lead_score >= threshold:
+                threshold = getattr(client, "lead_score_threshold", 70)
+                if lead_score >= threshold or (final_intent != "lead_capture" and _should_escalate_to_lead_capture(intent_history, final_intent, clean_message)):
                     final_intent = "lead_capture"
-                elif final_intent != "lead_capture" and _should_escalate_to_lead_capture(intent_history, final_intent):
-                    final_intent = "lead_capture"
+            else:
+                threshold = getattr(client, "lead_score_threshold", 70)
 
-            session.lead_fsm_state, context_data = await _handle_lead_fsm(
-                db=db,
-                session=session,
-                message=clean_message,
-                intent=final_intent,
-                client=client,
-                lead_score=lead_score,
-                lead_score_threshold=threshold,
-                is_low_intent=False,
-                skip_llm_trigger=False,
-            )
+            session.lead_fsm_state, _ = await _handle_lead_fsm(db=db, session=session, message=clean_message, intent=final_intent, client=client, lead_score=lead_score, lead_score_threshold=threshold, is_low_intent=False, skip_llm_trigger=False)
+            context_data = _safe_context_ref(session)
+
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
-                fsm_context_data = dict(context_data or {})
-                fsm_context_data.setdefault("lead_data", {})
-                fsm_context_data.setdefault("intent_history", [])
-                lead_reply = _build_fsm_reply(session.lead_fsm_state, fsm_context_data, client_name)
+                lead_reply = _prepare_reply(_build_fsm_reply(session.lead_fsm_state, context_data, client_name), context_data)
+                if lead_reply is None:
+                    lead_reply = "Thanks, got it."
                 db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=lead_reply, tokens_used=token_count(lead_reply)))
-                session.context_data = fsm_context_data
                 await db.commit()
-                return ChatResponse(
-                    session_id=session_id,
-                    message=lead_reply,
-                    intent=final_intent,
-                    lead_fsm_state=session.lead_fsm_state,
-                    retrieved_chunk_ids=[],
-                    retrieval_trace_id=None,
-                    suggestions=[],
-                )
+                return ChatResponse(session_id=session_id, message=lead_reply, intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
 
-            await db.flush()
-
-            context_data = dict(context_data or {})
-            context_data.setdefault("lead_data", {})
-            context_data.setdefault("intent_history", [])
-
-            if (
-                not context_data.get("lead_requirement")
-                and len(message_tokens) > 2
-                and _looks_like_requirement_or_buying_signal(clean_message)
-            ):
-                context_data["lead_requirement"] = clean_message
-
-            skip_retrieval = final_intent in {"lead_capture"}
-            if session.lead_fsm_state != LeadFSMState.idle:
-                skip_retrieval = True
             retrieved_chunks: list[dict[str, Any]] = []
             retrieved_chunk_ids: list[int] = []
             retrieval_trace_id: int | None = None
+            skip_retrieval = final_intent in {"lead_capture"} or session.lead_fsm_state != LeadFSMState.idle
 
-            canonical_lead_data = context_data.get("last_captured_lead") or context_data.get("lead_data", {})
-            lead_data = dict(canonical_lead_data)
+            lead_data = context_data.get("last_captured_lead") or context_data.get("lead_data", {}) or {}
             requirement_context = str(lead_data.get("requirement") or context_data.get("lead_requirement") or "").strip()
-            if requirement_context:
-                combined_text = f"{requirement_context} {clean_message}".strip().lower()
-                tokens = re.findall(r"\b\w+\b", combined_text)
-                dedup_tokens: list[str] = []
-                seen_tokens: set[str] = set()
-                for token in tokens:
-                    if token in seen_tokens:
-                        continue
-                    seen_tokens.add(token)
-                    dedup_tokens.append(token)
-                retrieval_query = " ".join(dedup_tokens[:30]).strip()
-            else:
-                retrieval_query = clean_message
+            retrieval_query = _build_retrieval_query(clean_message, requirement_context)
 
             if not skip_retrieval:
                 try:
-                    retrieval = await asyncio.wait_for(
-                        retrieve_with_trace(
-                            db,
-                            RetrievalRequest(
-                                query=retrieval_query,
-                                client_id=client_id,
-                                session_id=session_id,
-                                message_id=int(user_message.id),
-                                intent=final_intent,
-                                fsm_state=session.lead_fsm_state.value,
-                                requirement_context=requirement_context,
-                            ),
-                        ),
-                        timeout=5,
-                    )
+                    retrieval = await asyncio.wait_for(retrieve_with_trace(db, RetrievalRequest(query=retrieval_query, client_id=client_id, session_id=session_id, message_id=int(user_message.id), intent=final_intent, fsm_state=session.lead_fsm_state.value, requirement_context=requirement_context)), timeout=5)
                     retrieval_trace_id = retrieval.trace_id if retrieval else None
                     for c in (retrieval.chunks if retrieval else []):
-                        if getattr(c, "content", None):
-                            retrieved_chunks.append({"text": c.content, "type": getattr(c, "content_type", None)})
+                        text = str(getattr(c, "content", "") or "").strip()
+                        if not text:
+                            continue
+                        item = {"text": text}
+                        if getattr(c, "content_type", None):
+                            item["type"] = getattr(c, "content_type")
                         if getattr(c, "id", None):
+                            item["id"] = int(c.id)
                             retrieved_chunk_ids.append(int(c.id))
-                    filtered_chunks = _filter_chunks_by_intent(final_intent, retrieved_chunks)
-                    if filtered_chunks:
-                        retrieved_chunks = filtered_chunks
+                        retrieved_chunks.append(item)
+                    retrieved_chunks = _filter_chunks_by_intent(final_intent, retrieved_chunks)
                 except asyncio.TimeoutError:
                     logger.exception("retrieval_timeout", extra={"client_id": client_id, "session_id": session_id, "intent": final_intent})
                 except Exception:
                     logger.exception("retrieval_failed", extra={"client_id": client_id, "session_id": session_id, "intent": final_intent})
 
-            history = (
-                await db.execute(
-                    select(ChatMessage.role, ChatMessage.content)
-                    .where(ChatMessage.session_id == session_id)
-                    .order_by(ChatMessage.id.desc())
-                    .limit(5)
-                )
-            ).all()
-            formatted_history = [
-                f"{getattr(r, 'value', str(r or 'user'))}: {str(c).strip()[:200]}"
-                for r, c in reversed(history)
-                if str(c or "").strip()
-            ]
+            sanitized_chunks = _sanitize_retrieved_chunks([c.get("text", "") for c in retrieved_chunks])
+            retrieval_first = bool(sanitized_chunks and not _is_weak_retrieval([{"text": t} for t in sanitized_chunks], final_intent) and _should_use_retrieval_first_answer(final_intent, session.lead_fsm_state, retrieved_chunks))
 
-            prompt = _build_prompt(
-                client,
-                clean_message,
-                history=formatted_history,
-                retrieved_chunks=retrieved_chunks,
-                intent=final_intent,
-                fsm_state=session.lead_fsm_state.value if session.lead_fsm_state else None,
-                requirement_context=requirement_context,
-                context_data=context_data,
-            )
+            assistant_text: str
+            if retrieval_first:
+                assistant_text = _build_retrieval_first_answer(client_name, [{"text": t} for t in sanitized_chunks])
+            else:
+                history = (await db.execute(select(ChatMessage.role, ChatMessage.content).where(ChatMessage.session_id == session_id).order_by(ChatMessage.id.desc()).limit(5))).all()
+                formatted_history = [f"{getattr(r, 'value', str(r or 'user'))}: {str(c).strip()[:200]}" for r, c in reversed(history) if str(c or "").strip()]
+                prompt = _build_prompt(client, clean_message, history=formatted_history, retrieved_chunks=retrieved_chunks, intent=final_intent, fsm_state=session.lead_fsm_state.value if session.lead_fsm_state else None, requirement_context=requirement_context, context_data=context_data)
+                fallback_message = _empty_result_response(final_intent, client_name)
+                try:
+                    assistant_text = await complete(prompt, fallback_message=fallback_message)
+                except Exception:
+                    logger.exception("llm_generation_failed")
+                    assistant_text = fallback_message
+                if not assistant_text:
+                    assistant_text = fallback_message
 
-            fallback_message = _empty_result_response(final_intent, client_name)
-            try:
-                assistant_text = await complete(prompt, fallback_message=fallback_message)
-            except Exception:
-                logger.exception("llm_generation_failed")
-                assistant_text = fallback_message
-
-            if not assistant_text:
-                assistant_text = fallback_message
-
-            should_add_cta = (
-                session.lead_fsm_state == LeadFSMState.idle
-                and not context_data.get("lead_data")
-                and context_data.get("lead_score", 0) >= 70
-                and final_intent in {"product_inquiry", "pricing"}
-            )
+            should_add_cta = session.lead_fsm_state == LeadFSMState.idle and not context_data.get("lead_data") and context_data.get("lead_score", 0) >= 70 and final_intent in {"product_inquiry", "pricing"} and "arrange a quick call" not in assistant_text.lower()
             if should_add_cta:
                 assistant_text += "\n\nWould you like me to arrange a quick call right now?"
 
-            db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=assistant_text, tokens_used=token_count(assistant_text)))
+            prepared_assistant = _prepare_reply(assistant_text, context_data)
+            if prepared_assistant is None:
+                prepared_assistant = "Thanks, got it."
+
+            db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=prepared_assistant, tokens_used=token_count(prepared_assistant)))
 
             captured_lead_data = context_data.get("lead_data", {}).copy() if session.lead_fsm_state == LeadFSMState.captured else {}
             lead_just_captured = prev_fsm_state != LeadFSMState.captured and session.lead_fsm_state == LeadFSMState.captured
@@ -2177,34 +2028,27 @@ async def process_chat_message(
             captured_name = str(captured_lead_data.get("name") or "").strip()
             fallback_name = str(context_data.get("last_known_name") or "").strip()
             name = captured_name if _is_valid_name(captured_name) else fallback_name
-            requirement = (captured_lead_data.get("requirement") or "").strip() or context_data.get("lead_requirement") or context_data.get("initial_query") or "User inquiry"
+            requirement = str(captured_lead_data.get("requirement") or "").strip() or str(context_data.get("lead_requirement") or context_data.get("initial_query") or "User inquiry")
 
             existing_lead = None
             if lead_just_captured and phone and name and not context_data.get("lead_saved"):
                 existing_lead = (await db.execute(select(Lead).where(Lead.client_id == client_id, Lead.phone == phone))).scalars().first()
-                stmt = insert(Lead).values(
-                    client_id=client_id, session_id=session_id, name=name, phone=phone, requirement=requirement,
-                    source=channel, is_repeat=bool(existing_lead), last_message=requirement,
-                    lead_type=context_data.get("lead_type"), lead_score=context_data.get("lead_score"),
-                ).on_conflict_do_update(
-                    index_elements=["client_id", "phone"],
-                    set_={
-                        "name": name, "requirement": requirement if requirement else Lead.requirement,
-                        "last_message": requirement, "is_repeat": True, "updated_at": func.now(),
-                        "lead_type": context_data.get("lead_type"), "lead_score": context_data.get("lead_score"),
-                    },
-                )
+                stmt = insert(Lead).values(client_id=client_id, session_id=session_id, name=name, phone=phone, requirement=requirement, source=channel, is_repeat=bool(existing_lead), last_message=requirement, lead_type=context_data.get("lead_type"), lead_score=context_data.get("lead_score")).on_conflict_do_update(index_elements=["client_id", "phone"], set_={"name": func.coalesce(insert(Lead).excluded.name, Lead.name), "requirement": func.coalesce(insert(Lead).excluded.requirement, Lead.requirement), "last_message": func.coalesce(insert(Lead).excluded.last_message, Lead.last_message), "is_repeat": True, "updated_at": func.now(), "lead_type": func.coalesce(insert(Lead).excluded.lead_type, Lead.lead_type), "lead_score": func.coalesce(insert(Lead).excluded.lead_score, Lead.lead_score)})
                 await db.execute(stmt)
                 context_data["lead_saved"] = True
                 context_data["post_capture"] = True
-                context_data.update({"last_known_phone": phone, "last_known_name": name, "last_captured_lead": captured_lead_data, "lead_data": {}})
+                _safe_update_lead_values(context_data.setdefault("last_captured_lead", {}), captured_lead_data)
+                if phone:
+                    context_data["last_known_phone"] = phone
+                if name:
+                    context_data["last_known_name"] = name
+                context_data["lead_data"] = {}
                 context_data.pop("next_field", None)
                 context_data.pop("validation_error", None)
 
-            session.context_data = context_data
-
             if lead_just_captured:
                 session.lead_fsm_state = LeadFSMState.idle
+
             await db.commit()
 
             already_notified = context_data.get("last_notified_phone") == phone
@@ -2230,37 +2074,13 @@ async def process_chat_message(
                         )
                         await telegram.send_text(chat_id=owner_chat_id, text=text)
                         context_data["last_notified_phone"] = phone
-                        session.context_data = context_data
                         await db.commit()
                 except Exception:
                     logger.exception("telegram_notification_failed")
 
-            return ChatResponse(
-                session_id=session_id,
-                message=assistant_text,
-                intent=final_intent,
-                lead_fsm_state=session.lead_fsm_state,
-                retrieved_chunk_ids=retrieved_chunk_ids,
-                retrieval_trace_id=retrieval_trace_id,
-                suggestions=_generate_suggestions_from_chunks([
-                    str(c.get("text") if isinstance(c, dict) else c)
-                    for c in retrieved_chunks
-                ]),
-                is_lead_captured=lead_just_captured,
-                lead_data=context_data.get("lead_data", {}),
-            )
-
+            return ChatResponse(session_id=session_id, message=prepared_assistant, intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=retrieved_chunk_ids, retrieval_trace_id=retrieval_trace_id, suggestions=_generate_suggestions_from_chunks([c.get("text", "") for c in retrieved_chunks]), is_lead_captured=lead_just_captured, lead_data=context_data.get("lead_data", {}))
 
     except Exception:
-            await db.rollback()
-            logger.exception("chat_failed")
-
-            return ChatResponse(
-                session_id=str(session_external_id),
-                message=f"{client_name} can assist you further.",
-                intent="general",
-                lead_fsm_state=LeadFSMState.idle,
-                retrieved_chunk_ids=[],
-                retrieval_trace_id=None,
-                suggestions=[],
-            )
+        await db.rollback()
+        logger.exception("chat_failed")
+        return ChatResponse(session_id=str(session_external_id), message=f"{client_name} can assist you further.", intent="general", lead_fsm_state=LeadFSMState.idle, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])

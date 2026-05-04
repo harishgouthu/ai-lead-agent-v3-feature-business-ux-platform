@@ -466,6 +466,8 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
         return False
 
     compact = re.sub(r"\s+", " ", text)
+    if re.match(r"^(what|who|tell|about|explain|define)\b", compact):
+        return False
     words = compact.split()
 
     if compact in {"hi", "hello", "hey", "ok", "okay", "fine", "yes", "no"}:
@@ -585,7 +587,7 @@ def _apply_intent_correction(intent: str, message: str) -> str:
     return "general"
 
 
-def _build_retrieval_query(message: str, requirement: str | None) -> str:
+def _build_retrieval_query(message: str, requirement: str | None, context_data: dict[str, Any] | None = None) -> str:
     clean_message = str(message or "").strip().lower()
     requirement_text = str(requirement or "").strip().lower()
 
@@ -605,6 +607,14 @@ def _build_retrieval_query(message: str, requirement: str | None) -> str:
 
         # avoid overly long noisy queries
         return " ".join(tokens[:25])
+
+    # remove captured name before query
+    clean_message = re.sub(
+        r"\b(" + re.escape((context_data or {}).get("last_known_name", "")) + r")\b",
+        "",
+        clean_message,
+        flags=re.IGNORECASE,
+    ).strip()
 
     # fallback
     return clean_message[:300]
@@ -1074,6 +1084,8 @@ def _build_fsm_reply(fsm_state: LeadFSMState, context_data: dict[str, Any], clie
         next_field = str(context_data.get("next_field") or "").strip().lower()
         if next_field == "phone":
             return "Thanks. Could you share your phone number?"
+        if lead_data.get("name") and not lead_data.get("phone"):
+            return "Thanks. Could you share your phone number?"
         if lead_data.get("name"):
             return "Thanks. Could you share your phone number?"
         return "Great 👍 Could you share your name?"
@@ -1257,9 +1269,10 @@ async def _handle_lead_fsm(
 
         has_name = bool(existing_data.get("name"))
         has_phone = bool(existing_data.get("phone"))
+        has_requirement = bool(existing_data.get("requirement"))
 
         # Only block if lead is COMPLETE
-        if has_name and has_phone:
+        if has_name and has_phone and has_requirement:
             should_start_flow = False
 
         if should_start_flow:
@@ -1293,6 +1306,10 @@ async def _handle_lead_fsm(
 
         if has_phone and not has_name:
             context_data["next_field"] = "name"
+            return fsm_state, context_data
+
+        if has_name and has_phone and not lead_data.get("requirement"):
+            context_data["next_field"] = "requirement"
             return fsm_state, context_data
 
         if has_name and has_phone:
@@ -2011,12 +2028,20 @@ async def process_chat_message(
                 final_intent in {"lead_capture"}
                 or prev_fsm_state != LeadFSMState.idle
                 or session.lead_fsm_state != LeadFSMState.idle
-                or context_data.get("post_capture")
             )
 
             lead_data = context_data.get("last_captured_lead") or context_data.get("lead_data", {}) or {}
+            raw_value = clean_message
+            existing_req = lead_data.get("requirement", "")
+
+            if not existing_req:
+                lead_data["requirement"] = raw_value
+            else:
+                if len(raw_value) > 5 and raw_value.lower() not in existing_req.lower():
+                    lead_data["requirement"] = f"{existing_req} | {raw_value}"
+
             requirement_context = str(lead_data.get("requirement") or context_data.get("lead_requirement") or "").strip()
-            retrieval_query = _build_retrieval_query(clean_message, requirement_context)
+            retrieval_query = _build_retrieval_query(clean_message, requirement_context, context_data)
 
             if not skip_retrieval:
                 try:

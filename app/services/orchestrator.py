@@ -1935,8 +1935,10 @@ async def process_chat_message(
                 if has_meaningful_signal:
                     if not previous_requirement:
                         should_update_requirement = True
-                    elif candidate_lower != previous_requirement.lower():
-                        if candidate_lower not in previous_requirement.lower():
+                    else:
+                        previous_words = previous_requirement.split()
+                        new_words = candidate.split()
+                        if len(new_words) > len(previous_words):
                             should_update_requirement = True
 
                 if should_update_requirement:
@@ -1952,7 +1954,7 @@ async def process_chat_message(
             context_data["lead_type"] = "HOT" if lead_score >= 80 else "WARM" if lead_score >= 50 else "COLD"
             context_data["last_intent"] = final_intent
 
-            if lead_score >= 60:
+            if lead_score >= 60 and _looks_like_requirement_or_buying_signal(scoring_message):
                 existing_partial = context_data.get("partial_lead")
                 partial_lead = dict(existing_partial) if isinstance(existing_partial, dict) else {}
                 lead_data_from_fsm = context_data.get("lead_data") if isinstance(context_data.get("lead_data"), dict) else {}
@@ -1988,7 +1990,7 @@ async def process_chat_message(
 
             threshold = getattr(client, "lead_score_threshold", 70)
             if session.lead_fsm_state == LeadFSMState.idle:
-                if lead_score >= threshold and final_intent == "product_inquiry":
+                if lead_score >= threshold:
                     final_intent = "lead_capture"
                 elif final_intent != "lead_capture" and _should_escalate_to_lead_capture(intent_history, final_intent):
                     final_intent = "lead_capture"
@@ -2009,12 +2011,6 @@ async def process_chat_message(
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
             context_data.setdefault("intent_history", [])
-            if (
-                not context_data.get("lead_requirement")
-                and len(message_tokens) > 2
-                and _looks_like_requirement_or_buying_signal(clean_message)
-            ):
-                context_data["lead_requirement"] = clean_message
 
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
                 lead_reply = _build_fsm_reply(session.lead_fsm_state, context_data, client_name)
@@ -2031,6 +2027,13 @@ async def process_chat_message(
                     suggestions=[],
                 )
 
+            if (
+                not context_data.get("lead_requirement")
+                and len(message_tokens) > 2
+                and _looks_like_requirement_or_buying_signal(clean_message)
+            ):
+                context_data["lead_requirement"] = clean_message
+
             skip_retrieval = final_intent in {"lead_capture"}
             if session.lead_fsm_state != LeadFSMState.idle:
                 skip_retrieval = True
@@ -2041,7 +2044,18 @@ async def process_chat_message(
             canonical_lead_data = context_data.get("last_captured_lead") or context_data.get("lead_data", {})
             lead_data = dict(canonical_lead_data)
             requirement_context = str(lead_data.get("requirement") or context_data.get("lead_requirement") or "").strip()
-            retrieval_query = f"{requirement_context} {clean_message}".strip() if requirement_context and requirement_context.lower() not in clean_message_lower else clean_message
+            if requirement_context:
+                dedup_tokens: list[str] = []
+                seen_tokens: set[str] = set()
+                for token in f"{requirement_context} {clean_message}".split():
+                    normalized_token = token.lower()
+                    if normalized_token in seen_tokens:
+                        continue
+                    seen_tokens.add(normalized_token)
+                    dedup_tokens.append(token)
+                retrieval_query = " ".join(dedup_tokens).strip()
+            else:
+                retrieval_query = clean_message
 
             if not skip_retrieval:
                 try:
@@ -2110,8 +2124,9 @@ async def process_chat_message(
                 assistant_text = fallback_message
 
             should_add_cta = (
-                (final_intent == "product_inquiry" and session.lead_fsm_state == LeadFSMState.idle and context_data.get("lead_score", 0) >= 60)
-                or context_data.get("lead_type") == "HOT"
+                session.lead_fsm_state == LeadFSMState.idle
+                and context_data.get("lead_score", 0) >= 70
+                and final_intent in {"product_inquiry", "pricing"}
             )
             if should_add_cta:
                 assistant_text += "\n\nWould you like me to arrange a quick call right now?"

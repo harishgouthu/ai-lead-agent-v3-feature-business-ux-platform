@@ -613,6 +613,7 @@ def _build_weak_retrieval_response(intent: str, client_name: str) -> tuple[str, 
         "Could you clarify what you need help with (services, pricing, or contact)?",
         None,
     )
+
 def _build_prompt(
     client,
     message,
@@ -625,23 +626,25 @@ def _build_prompt(
 ):
     safe_message = sanitize_text(str(message or ""), max_len=2000)
 
-    # 🌐 LANGUAGE + SCRIPT
+    # 🌐 LANGUAGE + SCRIPT (FINAL FIXED VERSION)
     language_instruction = """
-LANGUAGE + SCRIPT RULE (STRICT)
+LANGUAGE + SCRIPT RULE (STRICT BUT NATURAL)
 
-You MUST follow EXACTLY how the user speaks.
+You MUST follow how the user speaks.
 
-1. Detect language ONLY from the current user message
-2. Detect script style from the current user message
-3. Reply in exactly the same language and the same script
-4. NEVER translate
-5. NEVER switch language
-6. NEVER mix languages or scripts
+1. Detect language ONLY from the CURRENT user message
+2. Detect script style from the CURRENT user message
+3. Reply in the SAME language and SAME script as the CURRENT message
+4. If user mixes languages → reply naturally in the same mixed style
+5. If user switches language → switch immediately
+6. NEVER force previous language
+7. NEVER translate unnecessarily
+8. Keep response natural and conversational
 
-If language/script changes → response is WRONG
+If unsure → follow user's latest message style
 """
 
-    # 🧠 CORE BEHAVIOR (FIXED)
+    # 🧠 CORE BEHAVIOR
     assistant_behavior = f"""
 You are an AI assistant for {client.name}.
 
@@ -666,7 +669,7 @@ IMPORTANT BEHAVIOR RULES:
 - Ask only ONE question at a time
 """
 
-    # 🔥 FSM CONTROL (STRICT FIX)
+    # 🔥 FSM CONTROL
     flow_control = ""
 
     if fsm_state == "collecting":
@@ -701,7 +704,7 @@ User is interested.
 - DO NOT introduce unrelated topics
 """
 
-    # 🎯 INTENT RULES (FIXED)
+    # 🎯 INTENT RULES
     intent_rules = ""
 
     if intent == "general":
@@ -737,13 +740,11 @@ User has a requirement.
 
     # 📚 RETRIEVAL
     formatted_chunks = []
-
     for chunk in retrieved_chunks[:6]:
         text = (
             str(chunk.get("text", "")) if isinstance(chunk, dict)
             else str(chunk)
         ).strip()
-
         if text:
             formatted_chunks.append(text[:500])
 
@@ -787,6 +788,8 @@ Instruction: {intent_rules}
 """
 
     return prompt
+
+
 def _get_required_fields(client: Client) -> list[str]:
     """
     FINAL PRODUCTION VERSION

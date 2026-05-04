@@ -465,83 +465,28 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
     if not text:
         return False
 
-    # normalize
     compact = re.sub(r"\s+", " ", text)
     words = compact.split()
 
-    # ─────────────────────────────
-    # 🚫 HARD NEGATIVE (STOP WORDS)
-    # ─────────────────────────────
     if compact in {"hi", "hello", "hey", "ok", "okay", "fine", "yes", "no"}:
         return False
 
-    if len(words) < 3:
-        return False
+    # numeric + context
+    if re.search(r"\b\d+(?:[.,]\d+)?\b", compact):
+        if len(words) >= 2:
+            return True
 
-    # ─────────────────────────────
-    # 🔥 1. MULTILINGUAL INTENT WORDS (STRONG SIGNAL)
-    # ─────────────────────────────
-    multi_lang_intent_tokens = {
-        # English
-        "need", "want", "buy", "price", "cost",
-        # Hindi
-        "chahiye", "lena", "khareedna",
-        # Telugu
-        "kavali", "konali",
-        # Tamil
-        "venum",
-        # Kannada
-        "beku",
-    }
-
-    if any(token in multi_lang_intent_tokens for token in words):
+    # structured patterns (2bhk, 3 users)
+    if re.search(r"\b\d+\s*[a-zA-Z]{1,10}\b", compact):
         return True
 
-    # ─────────────────────────────
-    # 🔥 2. NUMERIC SIGNAL
-    # ─────────────────────────────
-    numeric = bool(re.search(r"\b\d+(?:[.,]\d+)?\b", compact))
-
-    # ─────────────────────────────
-    # 🔥 3. STRUCTURED PATTERN (VERY IMPORTANT)
-    # catches: 2bhk, 3 users, 5 seats, 2 plans, etc.
-    # ─────────────────────────────
-    structured_pattern = bool(
-        re.search(r"\b\d+\s*[a-zA-Z]{1,10}\b", compact)
-    )
-
-    # ─────────────────────────────
-    # 🔥 4. UNIT / MEASURE SIGNAL
-    # ─────────────────────────────
-    unit_or_measure = bool(
-        re.search(
-            r"\b\d+\s*(units?|items?|people|persons|users?|seats?|licenses?|plans?|days?|months?|years?|hrs?|hours?|mins?|minutes?)\b",
-            compact,
-        )
-    )
-
-    if numeric and (unit_or_measure or structured_pattern):
-        return True
-
-    # ─────────────────────────────
-    # 🔥 5. RANGE / CONSTRAINT SIGNAL
-    # ─────────────────────────────
+    # constraints
     if re.search(r"(<=?|>=?|between|under|within|above|below)\s*\d", compact):
         return True
 
-    # ─────────────────────────────
-    # 🔥 6. LIST / OPTION PATTERN
-    # ─────────────────────────────
-    if numeric and any(sep in compact for sep in ["/", "-", ",", " or "]):
+    # short structured
+    if len(words) <= 3 and re.search(r"\d", compact):
         return True
-
-    # ─────────────────────────────
-    # 🔥 7. SHORT STRUCTURED INPUT
-    # catches: "2bhk", "5 users", "3 seats"
-    # ─────────────────────────────
-    if len(words) <= 3 and numeric:
-        if not re.fullmatch(r"\d+(?:[.,]\d+)?", compact):
-            return True
 
     return False
 
@@ -1308,9 +1253,14 @@ async def _handle_lead_fsm(
                 and len(raw_value.split()) >= 3
             )
         )
-        if context_data.get("lead_data"):
-            if any(context_data["lead_data"].values()):
-                should_start_flow = False
+        existing_data = context_data.get("lead_data", {})
+
+        has_name = bool(existing_data.get("name"))
+        has_phone = bool(existing_data.get("phone"))
+
+        # Only block if lead is COMPLETE
+        if has_name and has_phone:
+            should_start_flow = False
 
         if should_start_flow:
             fsm_state, _ = await transition_fsm(
@@ -1936,7 +1886,7 @@ async def process_chat_message(
             context_data = _safe_context_ref(session)
 
             if not clean_message or not message_tokens:
-                return ChatResponse(session_id=session_id, message=SAFE_FALLBACK_MESSAGE, intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
+                return ChatResponse(session_id=session_id, message=context_data.get("last_bot_message") or SAFE_FALLBACK_MESSAGE, intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
 
             if clean_message_lower in {"hi", "hello", "hey"}:
                 return ChatResponse(session_id=session_id, message=f"Hello! How can {client_name} assist you today?", intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
@@ -1944,7 +1894,7 @@ async def process_chat_message(
             trivial_replies = {"ok", "okay", "thanks", "thank you", "thx", "hmm", "hmmm", "k", "fine", "cool", "👍", "👌", "🙂"}
             always_allow_short = {"yes", "no", "confirm", "edit"}
             if session.lead_fsm_state == LeadFSMState.idle and clean_message_lower in trivial_replies and clean_message_lower not in always_allow_short and not _looks_like_requirement_or_buying_signal(clean_message):
-                return ChatResponse(session_id=session_id, message=SAFE_FALLBACK_MESSAGE, intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
+                return ChatResponse(session_id=session_id, message=context_data.get("last_bot_message") or SAFE_FALLBACK_MESSAGE, intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
 
             context_data.setdefault("initial_query", clean_message)
             context_data["last_user_message"] = clean_message

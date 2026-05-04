@@ -475,16 +475,26 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
     if compact in {"hi", "hello", "hey", "ok", "okay", "fine", "yes", "no"}:
         return False
 
+    if len(words) < 3:
+        return False
+
     # ─────────────────────────────
-    # 🔥 1. INTENT WORDS (STRONG SIGNAL)
+    # 🔥 1. MULTILINGUAL INTENT WORDS (STRONG SIGNAL)
     # ─────────────────────────────
-    generic_intent_tokens = {
-        "need", "want", "looking", "searching", "find",
-        "require", "required", "interested", "buy", "book",
-        "price", "cost", "budget", "availability", "options",
+    multi_lang_intent_tokens = {
+        # English
+        "need", "want", "buy", "price", "cost",
+        # Hindi
+        "chahiye", "lena", "khareedna",
+        # Telugu
+        "kavali", "konali",
+        # Tamil
+        "venum",
+        # Kannada
+        "beku",
     }
 
-    if any(token in generic_intent_tokens for token in words) and len(words) >= 3:
+    if any(token in multi_lang_intent_tokens for token in words):
         return True
 
     # ─────────────────────────────
@@ -546,13 +556,20 @@ def _apply_intent_correction(intent: str, message: str) -> str:
     # 🔒 INFORMATIONAL (HARD OVERRIDE)
     # ─────────────────────────────
     informational_patterns = [
-        r"^what is\s+",
-        r"^who is\s+",
-        r"^tell me about\s+",
-        r"^about\s+",
-        r"^explain\s+",
-        r"^define\s+",
-        r"^what does\s+",
+        # English
+        r"^what",
+        r"^tell",
+        r"^about",
+        # Hindi
+        r"^kya",
+        r"^kaise",
+        # Telugu
+        r"^enti",
+        r"^cheppu",
+        # Tamil
+        r"^enna",
+        # Kannada
+        r"^enu",
     ]
 
     if any(re.search(pattern, normalized_message) for pattern in informational_patterns):
@@ -786,9 +803,9 @@ def _should_escalate_to_lead_capture(
     # 🔥 4. ESCALATION RULE
     # ─────────────────────────────
     return (
-        strong_count >= 3           # repeated interest
-        and is_current_strong       # current intent relevant
-        and has_signal              # real buying signal
+        strong_count >= 3
+        and is_current_strong
+        and has_signal
     )
 
 def _build_weak_retrieval_response(
@@ -1283,6 +1300,7 @@ async def _handle_lead_fsm(
             or (
                 intent == "product_inquiry"
                 and _looks_like_requirement_or_buying_signal(raw_value)
+                and len(raw_value.split()) >= 3
             )
         )
 
@@ -1963,10 +1981,16 @@ async def process_chat_message(
                 is_strong_intent = final_intent in {"contact", "lead_capture"}
                 is_escalatable = (
                     final_intent in {"product_inquiry", "pricing"}
+                    and len(clean_message.split()) >= 3
                     and _should_escalate_to_lead_capture(intent_history, final_intent, clean_message)
                 )
                 if is_strong_intent or is_escalatable:
                     final_intent = "lead_capture"
+
+            if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
+                if final_intent in {"general", "faq"} and not _looks_like_requirement_or_buying_signal(clean_message):
+                    session.lead_fsm_state = LeadFSMState.idle
+                    context_data.pop("next_field", None)
 
             new_state, new_context = await _handle_lead_fsm(
                 db=db,

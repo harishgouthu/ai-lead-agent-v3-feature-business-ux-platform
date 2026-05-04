@@ -147,6 +147,11 @@ def _normalize_phone(raw: str) -> str | None:
     return None
 
 
+def _is_valid_name(name: str) -> bool:
+    value = str(name or "").strip()
+    return value.isalpha() and len(value) >= 3
+
+
 def _sanitize_retrieved_chunks(chunks: list[str]) -> list[str]:
     sanitized: list[str] = []
     seen: set[str] = set()
@@ -1633,26 +1638,18 @@ async def process_chat_message(
                 return ChatResponse(session_id=session_id, message=SAFE_FALLBACK_MESSAGE, intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
             # 🔥 SMART SHORT MESSAGE GUARD (FIXED)
 
-            if session.lead_fsm_state == LeadFSMState.idle and is_short_trivial:
-                # allow meaningful short inputs
-                is_meaningful_short = (
-                        clean_message_lower in always_allow_short
-                        or _looks_like_requirement_or_buying_signal(clean_message)
-                )
-
-                # also allow if intent likely meaningful (basic lightweight check)
-                if not is_meaningful_short:
-                    # simple safe intent hints before full classification
-                    if not re.search(r"\d", clean_message_lower):  # numeric signals allowed
-                        return ChatResponse(
-                            session_id=session_id,
-                            message=SAFE_FALLBACK_MESSAGE,
-                            intent="general",
-                            lead_fsm_state=session.lead_fsm_state,
-                            retrieved_chunk_ids=[],
-                            retrieval_trace_id=None,
-                            suggestions=[],
-                        )
+            if session.lead_fsm_state == LeadFSMState.idle:
+                is_meaningful_short = clean_message_lower in always_allow_short
+                if is_short_trivial and not is_meaningful_short and not _looks_like_requirement_or_buying_signal(clean_message):
+                    return ChatResponse(
+                        session_id=session_id,
+                        message=SAFE_FALLBACK_MESSAGE,
+                        intent="general",
+                        lead_fsm_state=session.lead_fsm_state,
+                        retrieved_chunk_ids=[],
+                        retrieval_trace_id=None,
+                        suggestions=[],
+                    )
 
             # ─────────────────────────────
             # CONTEXT UPDATE
@@ -1698,7 +1695,7 @@ async def process_chat_message(
                 if not previous_requirement:
                     should_update_requirement = has_meaningful_signal
                 elif candidate_lower != previous_requirement.lower():
-                    if has_meaningful_signal and (not previous_meaningful or len(candidate) > len(previous_requirement)):
+                    if has_meaningful_signal and not previous_meaningful:
                         should_update_requirement = True
                 if should_update_requirement:
                     context_data["lead_requirement"] = candidate
@@ -1727,7 +1724,7 @@ async def process_chat_message(
                 fallback_phone = str(context_data.get("last_known_phone") or "").strip()
                 fallback_requirement = str(context_data.get("lead_requirement") or clean_message).strip()
 
-                name_value = fsm_name or fallback_name
+                name_value = fsm_name if _is_valid_name(fsm_name) else fallback_name
                 phone_value = _normalize_phone(fsm_phone) or _normalize_phone(fallback_phone)
                 requirement_value = fsm_requirement or fallback_requirement
 
@@ -1749,7 +1746,7 @@ async def process_chat_message(
                 context_data["partial_lead"] = partial_lead
 
             threshold = getattr(client, "lead_score_threshold", 70)
-            if lead_score >= threshold and final_intent not in {"contact", "pricing", "general"} and session.lead_fsm_state == LeadFSMState.idle:
+            if lead_score >= threshold and final_intent == "product_inquiry" and session.lead_fsm_state == LeadFSMState.idle:
                 final_intent = "lead_capture"
             elif final_intent != "lead_capture" and session.lead_fsm_state == LeadFSMState.idle and _should_escalate_to_lead_capture(intent_history, final_intent):
                 final_intent = "lead_capture"
@@ -1803,7 +1800,8 @@ async def process_chat_message(
                         if getattr(c, "id", None):
                             retrieved_chunk_ids.append(int(c.id))
                     filtered_chunks = _filter_chunks_by_intent(final_intent, retrieved_chunks)
-                    retrieved_chunks = filtered_chunks or retrieved_chunks
+                    if filtered_chunks:
+                        retrieved_chunks = filtered_chunks
                 except asyncio.TimeoutError:
                     logger.exception("retrieval_timeout", extra={"client_id": client_id, "session_id": session_id, "intent": final_intent})
                 except Exception:
@@ -1854,7 +1852,9 @@ async def process_chat_message(
             captured_lead_data = context_data.get("lead_data", {}).copy() if session.lead_fsm_state == LeadFSMState.captured else {}
             lead_just_captured = prev_fsm_state != LeadFSMState.captured and session.lead_fsm_state == LeadFSMState.captured
             phone = _normalize_phone(captured_lead_data.get("phone") or "") or _normalize_phone(context_data.get("last_known_phone") or "")
-            name = (captured_lead_data.get("name") or "").strip()
+            captured_name = str(captured_lead_data.get("name") or "").strip()
+            fallback_name = str(context_data.get("last_known_name") or "").strip()
+            name = captured_name if _is_valid_name(captured_name) else fallback_name
             requirement = (captured_lead_data.get("requirement") or "").strip() or context_data.get("lead_requirement") or context_data.get("initial_query") or "User inquiry"
 
             existing_lead = None
@@ -1874,6 +1874,7 @@ async def process_chat_message(
                 )
                 await db.execute(stmt)
                 context_data["lead_saved"] = True
+                context_data["post_capture"] = True
                 context_data.update({"last_known_phone": phone, "last_known_name": name, "last_captured_lead": captured_lead_data, "lead_data": {}})
                 context_data.pop("next_field", None)
                 context_data.pop("validation_error", None)

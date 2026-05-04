@@ -607,6 +607,7 @@ def _build_weak_retrieval_response(intent: str, client_name: str) -> tuple[str, 
         "Could you clarify what you need help with (services, pricing, or contact)?",
         None,
     )
+
 def _build_prompt(
     client,
     message,
@@ -618,37 +619,55 @@ def _build_prompt(
     context_data: dict | None = None,
 ):
     """
-    🔥 FINAL PRODUCTION PROMPT ENGINE (MULTILINGUAL + SALES AI)
+    🔥 FINAL PRODUCTION PROMPT ENGINE (LANGUAGE + SCRIPT AWARE)
 
     ✔ FSM safe
     ✔ RAG optimized
-    ✔ Multilingual (LLM-driven, NOT langdetect dependent)
-    ✔ Context-aware
+    ✔ Multilingual
+    ✔ Script-aware (native vs roman)
     ✔ Conversion-focused
     """
 
     # ─────────────────────────────
-    # 🌐 LANGUAGE CONTROL (🔥 FIXED)
+    # 🌐 LANGUAGE + SCRIPT CONTROL (🔥 FINAL FIX)
     # ─────────────────────────────
     language = (context_data or {}).get("user_language", "auto")
+    script_type = (context_data or {}).get("script_type", "auto")
 
     language_instruction = f"""
-CRITICAL LANGUAGE INSTRUCTION:
+CRITICAL LANGUAGE + SCRIPT INSTRUCTION:
 
-You MUST detect the user's language from the message.
+You MUST detect BOTH:
+1. User language
+2. User script style
 
-Reply ONLY in that language.
+Then STRICTLY follow:
 
-STRICT RULES:
-- Telugu (even in English script like "naku kavali") → reply in Telugu script
-- Hindi (including Hinglish) → reply in Hindi
-- Tamil → reply in Tamil
-- Kannada → reply in Kannada
-- Mixed → reply in dominant language
-- NEVER default to English unless the user clearly uses English
+SCRIPT RULE (MANDATORY):
+
+- If user writes in native script (Telugu, Tamil, Hindi, Kannada)
+  → Reply in the SAME native script
+
+- If user writes using English letters (Roman script)
+  → Reply using English letters (Roman style of that language)
+
+DO NOT CHANGE SCRIPT STYLE.
+
+Examples:
+- "నాకు ఇల్లు కావాలి" → Telugu script
+- "naku illu kavali" → Roman Telugu
+- "எனக்கு வீடு வேண்டும்" → Tamil script
+- "enaku veedu venum" → Roman Tamil
+
+LANGUAGE RULE:
+
+- Reply in same language as user
+- Do NOT translate unless explicitly asked
+- Do NOT switch to English unless user used English for meaning
 
 User language hint: {language}
-(This is only a hint. Actual message language has higher priority.)
+User script type: {script_type}
+(These are hints. Message content has highest priority.)
 """
 
     # ─────────────────────────────
@@ -816,7 +835,6 @@ Instruction: {intent_hint}
 """
 
     return prompt
-
 
 def _get_required_fields(client: Client) -> list[str]:
     """
@@ -2001,28 +2019,61 @@ async def process_chat_message(
 
             existing_lang = context_data.get("user_language")
 
-            # 🔥 SMART LANGUAGE HANDLING (LLM-FIRST APPROACH)
+            # ─────────────────────────────
+            # 🌐 LANGUAGE (LLM-FIRST)
+            # ─────────────────────────────
             detected_lang = None
 
-            # 1. Reuse existing language if conversation already started
+            # If we already have a language, keep it (stable conversations)
             if existing_lang:
                 detected_lang = existing_lang
-
-            # 2. Try detection ONLY as fallback (weak signal)
             else:
+                # 🔥 DO NOT TRUST langdetect strongly
                 try:
-                    detected_lang = detect(clean_message)
+                    _lang = detect(clean_message)
+                    detected_lang = _lang if _lang else "auto"
                 except Exception:
-                    detected_lang = "auto"  # let LLM decide
+                    detected_lang = "auto"
 
-            # 🔥 IMPORTANT: DO NOT FORCE ENGLISH
+            # 🔥 ALWAYS FALLBACK TO AUTO (never force English)
             if not detected_lang:
                 detected_lang = "auto"
 
-            # 🔥 STORE LANGUAGE (ONLY FIRST TIME)
+            # 🔥 STORE / UPDATE LOGIC
+            # If first time → set
             if "user_language" not in context_data:
                 context_data["user_language"] = detected_lang
 
+            # 🔥 OPTIONAL: update if user clearly changed language (safe heuristic)
+            elif len(clean_message.split()) > 3:
+                try:
+                    new_lang = detect(clean_message)
+                    if new_lang and new_lang != context_data.get("user_language"):
+                        context_data["user_language"] = new_lang
+                except Exception:
+                    pass
+
+            # ─────────────────────────────
+            # 🔥 SCRIPT DETECTION (NEW)
+            # ─────────────────────────────
+            import re
+
+            def detect_script_type(text: str) -> str:
+                if re.search(r'[\u0C00-\u0C7F]', text):  # Telugu
+                    return "native"
+                if re.search(r'[\u0B80-\u0BFF]', text):  # Tamil
+                    return "native"
+                if re.search(r'[\u0900-\u097F]', text):  # Hindi
+                    return "native"
+                if re.search(r'[\u0C80-\u0CFF]', text):  # Kannada
+                    return "native"
+                return "roman"
+
+            context_data["script_type"] = detect_script_type(clean_message)
+
+            # ─────────────────────────────
+            # 🔥 SAVE CONTEXT
+            # ─────────────────────────────
             session.context_data = context_data
 
             # ensure initial_query always exists
@@ -2030,7 +2081,6 @@ async def process_chat_message(
                 session.context_data.setdefault("initial_query", clean_message)
 
             prev_fsm_state = session.lead_fsm_state
-
 
             user_message = ChatMessage(
                 session_id=session_id,

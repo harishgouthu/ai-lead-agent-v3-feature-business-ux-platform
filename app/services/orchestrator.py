@@ -1634,13 +1634,31 @@ async def process_chat_message(
             trivial_replies = {"ok", "okay", "thanks", "thank you", "thx"}
             always_allow_short = {"yes", "no", "confirm", "edit"}
             is_short_trivial = clean_message_lower in trivial_replies and len(message_tokens) <= 2
-            if (not clean_message) or (len(message_tokens) == 0):
-                return ChatResponse(session_id=session_id, message=SAFE_FALLBACK_MESSAGE, intent="general", lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=[], retrieval_trace_id=None, suggestions=[])
-            # 🔥 SMART SHORT MESSAGE GUARD (FIXED)
+            # ─────────────────────────────
+            # EMPTY MESSAGE GUARD
+            # ─────────────────────────────
+            if not clean_message or not message_tokens:
+                return ChatResponse(
+                    session_id=session_id,
+                    message=SAFE_FALLBACK_MESSAGE,
+                    intent="general",
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
 
+            # ─────────────────────────────
+            # 🔥 SMART SHORT MESSAGE GUARD (FINAL)
+            # ─────────────────────────────
             if session.lead_fsm_state == LeadFSMState.idle:
-                is_meaningful_short = clean_message_lower in always_allow_short
-                if is_short_trivial and not is_meaningful_short and not _looks_like_requirement_or_buying_signal(clean_message):
+                is_trivial = clean_message_lower in trivial_replies
+
+                if (
+                        is_trivial
+                        and clean_message_lower not in always_allow_short
+                        and not _looks_like_requirement_or_buying_signal(clean_message)
+                ):
                     return ChatResponse(
                         session_id=session_id,
                         message=SAFE_FALLBACK_MESSAGE,
@@ -1657,7 +1675,6 @@ async def process_chat_message(
             context_data.setdefault("initial_query", clean_message)
             context_data["last_user_message"] = clean_message
 
-            # script detection (kept as-is, but safe)
             context_data["script_type"] = (
                 "native"
                 if re.search(r'[ऀ-ॿ஀-௿ఀ-౿ಀ-೿]', clean_message)
@@ -1686,19 +1703,28 @@ async def process_chat_message(
                     final_intent = "product_inquiry"
 
             previous_requirement = str(context_data.get("lead_requirement") or "").strip()
+
             if final_intent in {"product_inquiry", "lead_capture", "pricing"} and len(message_tokens) > 2:
                 candidate = clean_message.strip()
                 candidate_lower = candidate.lower()
+
                 has_meaningful_signal = _looks_like_requirement_or_buying_signal(candidate)
-                previous_meaningful = _looks_like_requirement_or_buying_signal(previous_requirement)
+
                 should_update_requirement = False
+
+                # First meaningful requirement
                 if not previous_requirement:
                     should_update_requirement = has_meaningful_signal
+
+                # Improved requirement
                 elif candidate_lower != previous_requirement.lower():
-                    if has_meaningful_signal and not previous_meaningful:
+                    if has_meaningful_signal and len(candidate) > len(previous_requirement):
                         should_update_requirement = True
+
                 if should_update_requirement:
                     context_data["lead_requirement"] = candidate
+
+
 
             intent_history = _update_intent_history(context_data, final_intent)
             scoring_message = context_data.get("lead_requirement") or clean_message

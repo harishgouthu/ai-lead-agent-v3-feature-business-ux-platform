@@ -2100,23 +2100,6 @@ async def process_chat_message(
                     },
                 )
 
-            EXPLICIT_LEAD_PHRASES = {
-                "call me",
-                "contact me",
-                "reach me",
-                "callback",
-                "call back",
-                "demo",
-                "need demo",
-                "book demo",
-                "consultation",
-                "talk to sales",
-            }
-
-            if any(phrase in clean_message_lower for phrase in EXPLICIT_LEAD_PHRASES):
-                final_intent = "lead_capture"
-                session.lead_fsm_state = LeadFSMState.collecting
-
             lead_keywords = getattr(client, "lead_keywords", None)
 
             if lead_keywords:
@@ -2471,14 +2454,8 @@ async def process_chat_message(
             phone = _normalize_phone(lead_data.get("phone", ""))
             name = (lead_data.get("name") or "").strip()
 
-            # FIX 1 + 2: Lead identity is always (client_id, phone), never session-bound.
-            # Critical fallback: if extraction misses phone, reuse persisted phone context
-            # or channel external id (Telegram/chat id) to keep cross-session continuity.
             if not phone:
-                phone = (
-                    context_data.get("last_known_phone")
-                    or session_external_id
-                )
+                phone = context_data.get("last_known_phone")
 
             existing_lead = None
             if phone:
@@ -2496,15 +2473,8 @@ async def process_chat_message(
             if not name:
                 name = context_data.get("last_known_name") or ""
 
-            is_meaningful = (
-                "call me" in clean_message_lower
-                or "contact me" in clean_message_lower
-                or "price" in clean_message_lower
-                or "cost" in clean_message_lower
-                or "interested" in clean_message_lower
-                or len(clean_message.split()) >= 3
-            )
-            should_notify = lead_just_captured or is_meaningful
+
+            should_notify = lead_just_captured
 
             new_requirement = (
                 clean_message if len(clean_message.split()) >= 3
@@ -2516,7 +2486,7 @@ async def process_chat_message(
                 context_data["last_known_phone"] = captured_lead_data.get("phone")
                 context_data["last_known_name"] = captured_lead_data.get("name")
 
-            if phone and name and (lead_just_captured or is_meaningful):
+            if phone and name and lead_just_captured:
                 stmt = insert(Lead).values(
                     client_id=client_id,
                     session_id=session_id,

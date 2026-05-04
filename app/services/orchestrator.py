@@ -1730,7 +1730,7 @@ async def process_chat_message(
                     if not previous_requirement:
                         should_update_requirement = True
                     elif candidate_lower != previous_requirement.lower():
-                        if len(candidate.split()) > len(previous_requirement.split()):
+                        if candidate_lower not in previous_requirement.lower():
                             should_update_requirement = True
 
                 if should_update_requirement:

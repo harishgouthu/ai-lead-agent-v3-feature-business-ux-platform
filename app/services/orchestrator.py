@@ -484,7 +484,7 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
         "price", "cost", "budget", "availability", "options",
     }
 
-    if any(token in generic_intent_tokens for token in words):
+    if any(token in generic_intent_tokens for token in words) and len(words) >= 3:
         return True
 
     # ─────────────────────────────
@@ -589,7 +589,7 @@ def _apply_intent_correction(intent: str, message: str) -> str:
     # ─────────────────────────────
     # 🔥 1. STRONG BUYING SIGNAL (HIGHEST PRIORITY)
     # ─────────────────────────────
-    if _looks_like_requirement_or_buying_signal(message):
+    if _looks_like_requirement_or_buying_signal(message) and len(normalized_message.split()) >= 3:
         return "product_inquiry"
 
     # ─────────────────────────────
@@ -1135,9 +1135,6 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
         return True
 
     # 🔥 2. STRUCTURAL BUYING SIGNAL (CRITICAL)
-    if _looks_like_requirement_or_buying_signal(normalized_message) and len(normalized_message.split()) > 2:
-        return True
-
     # 🔥 3. INFORMATIONAL FILTER
     informational_patterns = [
         r"^what is\s+",
@@ -1150,6 +1147,10 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
     ]
     if any(re.search(pattern, normalized_lower) for pattern in informational_patterns):
         return False
+
+    # 🔥 2. STRUCTURAL BUYING SIGNAL (CRITICAL)
+    if _looks_like_requirement_or_buying_signal(normalized_message) and len(normalized_message.split()) > 2:
+        return True
 
     # 🔥 4. SHORT MESSAGE GUARD (RELAXED)
     if len(normalized_message.split()) <= 2:
@@ -1958,11 +1959,14 @@ async def process_chat_message(
             context_data["last_intent"] = final_intent
 
             threshold = getattr(client, "lead_score_threshold", 70)
-            if session.lead_fsm_state == LeadFSMState.idle and (
-                final_intent in {"contact", "lead_capture"}
-                or _should_escalate_to_lead_capture(intent_history, final_intent, clean_message)
-            ):
-                final_intent = "lead_capture"
+            if session.lead_fsm_state == LeadFSMState.idle:
+                is_strong_intent = final_intent in {"contact", "lead_capture"}
+                is_escalatable = (
+                    final_intent in {"product_inquiry", "pricing"}
+                    and _should_escalate_to_lead_capture(intent_history, final_intent, clean_message)
+                )
+                if is_strong_intent or is_escalatable:
+                    final_intent = "lead_capture"
 
             new_state, new_context = await _handle_lead_fsm(
                 db=db,

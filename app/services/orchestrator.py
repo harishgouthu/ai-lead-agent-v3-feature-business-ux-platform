@@ -225,43 +225,7 @@ def _empty_result_response(intent: str, client_name: str) -> str:
     )
 
 
-def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, context_data: dict[str, Any]) -> str | None:
-    retry_count = int(context_data.get("retry_count", 0) or 0)
-    validation_error = str(context_data.get("validation_error") or "")
-    if fsm_state == LeadFSMState.collecting:
-        lead_data = dict(context_data.get("lead_data") or {})
-        has_name = bool(str(lead_data.get("name", "")).strip())
-        has_phone = bool(str(lead_data.get("phone", "")).strip())
 
-        if has_name and not has_phone:
-            return f"Thanks {lead_data['name']}, please share your phone number so {client_name} can contact you."
-        if has_phone and not has_name:
-            return "Thanks! Could you share your name so I can complete your request?"
-
-        next_field = str(context_data.get("next_field") or "name").lower()
-        if next_field == "phone":
-            if validation_error == "invalid_phone" and retry_count >= 2:
-                return "Please send a valid phone number with country code if applicable (digits only)."
-            return "Could you share your phone number?"
-        if next_field == "name":
-            if validation_error == "invalid_name" and retry_count >= 2:
-                return "Please share only your name (letters only)."
-            return "Could you share your name and phone number?"
-
-    if fsm_state == LeadFSMState.confirming:
-        lead_data = dict(context_data.get("lead_data") or {})
-        summary_bits = []
-        if lead_data.get("name"):
-            summary_bits.append(f"Name: {lead_data['name']}")
-        if lead_data.get("phone"):
-            summary_bits.append(f"Phone: {lead_data['phone']}")
-        details = "\n".join(f"- {bit}" for bit in summary_bits) or "- Name and phone captured"
-        suffix = "\nReply YES to confirm or NO to update."
-        if validation_error == "confirm_unclear" and retry_count >= 2:
-            suffix = "\nPlease reply only YES or NO."
-        return f"Please confirm these details:\n{details}{suffix}"
-
-    return None
 
 
 def _should_use_retrieval_first_answer(
@@ -619,148 +583,136 @@ def _build_prompt(
     context_data: dict | None = None,
 ):
     """
-    🔥 FINAL PRODUCTION PROMPT ENGINE (LANGUAGE + SCRIPT AWARE)
+    🌍 UNIVERSAL MULTI-TENANT PROMPT ENGINE
 
-    ✔ FSM safe
-    ✔ RAG optimized
-    ✔ Multilingual
+    ✔ Domain agnostic (real estate, hospital, education, etc.)
+    ✔ Fully multilingual (LLM-driven)
     ✔ Script-aware (native vs roman)
-    ✔ Conversion-focused
+    ✔ FSM aware (lead capture safe)
+    ✔ Retrieval grounded (no hallucination)
+    ✔ Conversion optimized
     """
 
-    # ─────────────────────────────
-    # 🌐 LANGUAGE + SCRIPT CONTROL (🔥 FINAL FIX)
-    # ─────────────────────────────
-    language = (context_data or {}).get("user_language", "auto")
-    script_type = (context_data or {}).get("script_type", "auto")
-
-    language_instruction = f"""
-CRITICAL LANGUAGE + SCRIPT INSTRUCTION:
-
-You MUST detect BOTH:
-1. User language
-2. User script style
-
-Then STRICTLY follow:
-
-SCRIPT RULE (MANDATORY):
-
-- If user writes in native script (Telugu, Tamil, Hindi, Kannada)
-  → Reply in the SAME native script
-
-- If user writes using English letters (Roman script)
-  → Reply using English letters (Roman style of that language)
-
-DO NOT CHANGE SCRIPT STYLE.
-
-Examples:
-- "నాకు ఇల్లు కావాలి" → Telugu script
-- "naku illu kavali" → Roman Telugu
-- "எனக்கு வீடு வேண்டும்" → Tamil script
-- "enaku veedu venum" → Roman Tamil
-
-LANGUAGE RULE:
-
-- Reply in same language as user
-- Do NOT translate unless explicitly asked
-- Do NOT switch to English unless user used English for meaning
-
-User language hint: {language}
-User script type: {script_type}
-(These are hints. Message content has highest priority.)
-"""
-
-    # ─────────────────────────────
-    # 🧠 SALES BEHAVIOR
-    # ─────────────────────────────
-    sales_instruction = """
-You are a smart sales assistant.
-
-Your goals:
-- Understand user intent clearly
-- Provide helpful, accurate information
-- Guide user toward next step (pricing, demo, contact)
-- Encourage action when user shows interest
-
-Rules:
-- Do NOT be pushy
-- Be conversational and helpful
-- If user shows strong interest → suggest next step naturally
-- If unclear → ask a short clarifying question
-"""
-
-    # ─────────────────────────────
-    # 🔴 NORMALIZE INPUT
-    # ─────────────────────────────
-    intent_hint = INTENT_PROMPT_HINTS.get(intent, INTENT_PROMPT_HINTS["general"])
     safe_message = sanitize_text(str(message or ""), max_len=2000)
 
     # ─────────────────────────────
-    # 🔥 FSM CONTROL
+    # 🌐 LANGUAGE + SCRIPT (STRICT CONTROL)
+    # ─────────────────────────────
+    language_instruction = """
+LANGUAGE + SCRIPT RULE (STRICT)
+
+You MUST follow EXACTLY how the user speaks.
+
+1. Detect language ONLY from the user message
+2. Detect script style:
+
+   - Native script → reply in SAME native script
+   - Roman (English letters) → reply in SAME Roman style
+
+3. NEVER:
+   - translate language
+   - switch language
+   - mix scripts
+
+4. Keep tone natural and human-like
+
+Examples:
+User: "naku 2bhk kavali"
+→ Reply: "meeru 2BHK kosam chustunnara?"
+
+User: "నాకు ఇల్లు కావాలి"
+→ Reply: "మీకు ఇల్లు కావాలా?"
+
+User: "I need a course"
+→ Reply: English
+
+STRICT RULE:
+If language/script changes → response is WRONG
+"""
+
+    # ─────────────────────────────
+    # 🧠 CORE BEHAVIOR (GENERIC)
+    # ─────────────────────────────
+    assistant_behavior = f"""
+You are an AI assistant for {client.name}.
+
+You support users across different services such as:
+- real estate
+- healthcare
+- education
+- general services
+
+Your role:
+- Understand user need clearly
+- Provide relevant information from context
+- Guide user to next step (info / pricing / contact)
+- Keep responses simple, helpful, and human-like
+
+IMPORTANT:
+- Do NOT assume domain
+- Use ONLY given context
+- If unsure → ask a short clarification
+"""
+
+    # ─────────────────────────────
+    # 🔥 FSM CONTROL (GENERIC)
     # ─────────────────────────────
     flow_control = ""
 
     if fsm_state == "collecting":
         flow_control = """
-You are in LEAD COLLECTION mode.
+You are collecting user contact details.
 
-STRICT RULES:
+RULES:
 - Ask ONLY for missing field
-- Do NOT provide extra information
-- Keep response very short
+- Keep it short
+- Do NOT give extra info
 """
 
     elif fsm_state == "confirming":
         flow_control = """
-You are in CONFIRMATION mode.
+You are confirming collected details.
 
-STRICT RULES:
-- Show collected details
-- Ask YES/NO
-- Do NOT add extra explanation
+RULES:
+- Show details clearly
+- Ask YES or NO
+- No extra explanation
 """
 
     elif intent == "lead_capture":
         flow_control = """
-You are in LEAD QUALIFICATION mode.
+User is interested.
 
-- Ask helpful questions
-- Understand requirement clearly
-- Do NOT push aggressively
+- Understand requirement
+- Ask helpful follow-up questions
+- Guide toward contact or next step
 """
 
     # ─────────────────────────────
-    # 🎯 INTENT FOCUS
+    # 🎯 INTENT GUIDANCE (GENERIC)
     # ─────────────────────────────
-    intent_focus = ""
+    intent_rules = ""
 
     if intent == "general":
-        intent_focus = "Give overview only. Avoid pricing/contact unless asked."
+        intent_rules = "Provide a clear general explanation."
 
     elif intent == "pricing":
-        intent_focus = "Provide clear pricing with numbers and bullet points."
+        intent_rules = "Explain pricing clearly with numbers if available."
 
     elif intent == "contact":
-        intent_focus = "Provide only contact details (phone, email, hours)."
+        intent_rules = "Provide contact-related guidance."
 
     elif intent == "product_inquiry":
         if requirement_context:
-            intent_focus = """
-Use requirement to suggest best options.
-Include pricing if available.
-Avoid repeating questions.
-"""
+            intent_rules = "Suggest relevant options based on requirement."
         else:
-            intent_focus = """
-Ask minimal clarifying questions.
-Help user explore options naturally.
-"""
+            intent_rules = "Ask a small clarification question."
 
     elif intent == "services":
-        intent_focus = "Explain services clearly."
+        intent_rules = "Explain available services clearly."
 
     elif intent == "documents":
-        intent_focus = "List required documents clearly."
+        intent_rules = "List required documents clearly."
 
     # ─────────────────────────────
     # 🧠 HISTORY
@@ -768,22 +720,20 @@ Help user explore options naturally.
     history_text = "\n".join(history[-5:]) if history else "No prior conversation."
 
     # ─────────────────────────────
-    # 📦 REQUIREMENT
+    # 📦 REQUIREMENT CONTEXT
     # ─────────────────────────────
     requirement_context = str(requirement_context or "").strip()
-    if len(requirement_context) > 200:
-        requirement_context = requirement_context[:200] + "..."
 
     # ─────────────────────────────
-    # 📚 CONTEXT CHUNKS
+    # 📚 RETRIEVAL CONTEXT
     # ─────────────────────────────
     formatted_chunks = []
 
     for chunk in retrieved_chunks[:6]:
-        if isinstance(chunk, dict):
-            text = str(chunk.get("text", "")).strip()
-        else:
-            text = str(chunk).strip()
+        text = (
+            str(chunk.get("text", "")) if isinstance(chunk, dict)
+            else str(chunk)
+        ).strip()
 
         if text:
             formatted_chunks.append(text[:500])
@@ -793,28 +743,26 @@ Help user explore options naturally.
     # ─────────────────────────────
     # ⚠️ RULES
     # ─────────────────────────────
-    rules = """
-- Use only provided context
+    safety_rules = """
+RULES:
+- Use ONLY provided context
 - Do NOT hallucinate
-- If info missing → say "I don't have that information"
-- Keep response clear and structured
-- Prefer bullet points when useful
+- If info missing → say you don’t have it
+- Keep answer structured and clean
 """
 
     # ─────────────────────────────
     # 🔥 FINAL PROMPT
     # ─────────────────────────────
     prompt = f"""
-You are an AI assistant for {client.name}.
+{assistant_behavior}
 
 {language_instruction}
 
-{sales_instruction}
-
 {flow_control}
 
-Instruction: {intent_hint}
-{intent_focus}
+Intent: {intent}
+Instruction: {intent_rules}
 
 ===== CONTEXT =====
 {chunks_text}
@@ -822,11 +770,11 @@ Instruction: {intent_hint}
 ===== HISTORY =====
 {history_text}
 
-===== REQUIREMENT =====
+===== USER REQUIREMENT =====
 {requirement_context or "None"}
 
 ===== RULES =====
-{rules}
+{safety_rules}
 
 ===== USER MESSAGE =====
 {safe_message}
@@ -835,6 +783,7 @@ Instruction: {intent_hint}
 """
 
     return prompt
+
 
 def _get_required_fields(client: Client) -> list[str]:
     """
@@ -2017,42 +1966,6 @@ async def process_chat_message(
             # 🔥 SINGLE SOURCE OF TRUTH
             context_data = dict(session.context_data or {})
 
-            existing_lang = context_data.get("user_language")
-
-            # ─────────────────────────────
-            # 🌐 LANGUAGE (LLM-FIRST)
-            # ─────────────────────────────
-            detected_lang = None
-
-            # If we already have a language, keep it (stable conversations)
-            if existing_lang:
-                detected_lang = existing_lang
-            else:
-                # 🔥 DO NOT TRUST langdetect strongly
-                try:
-                    _lang = detect(clean_message)
-                    detected_lang = _lang if _lang else "auto"
-                except Exception:
-                    detected_lang = "auto"
-
-            # 🔥 ALWAYS FALLBACK TO AUTO (never force English)
-            if not detected_lang:
-                detected_lang = "auto"
-
-            # 🔥 STORE / UPDATE LOGIC
-            # If first time → set
-            if "user_language" not in context_data:
-                context_data["user_language"] = detected_lang
-
-            # 🔥 OPTIONAL: update if user clearly changed language (safe heuristic)
-            # 🔥 FIX: avoid unnecessary language flip
-            elif len(clean_message.split()) > 5:
-                try:
-                    new_lang = detect(clean_message)
-                    if new_lang and new_lang != context_data.get("user_language"):
-                        context_data["user_language"] = new_lang
-                except Exception:
-                    pass
 
             # ─────────────────────────────
             # 🔥 SCRIPT DETECTION (NEW)
@@ -2070,7 +1983,29 @@ async def process_chat_message(
                     return "native"
                 return "roman"
 
+            # 🔥 SINGLE SOURCE OF TRUTH
+            context_data = dict(session.context_data or {})
+
+            # ─────────────────────────────
+            # 🔥 SCRIPT DETECTION ONLY (KEEP THIS)
+            # ─────────────────────────────
+            import re
+
+            def detect_script_type(text: str) -> str:
+                if re.search(r'[\u0C00-\u0C7F]', text):  # Telugu
+                    return "native"
+                if re.search(r'[\u0B80-\u0BFF]', text):  # Tamil
+                    return "native"
+                if re.search(r'[\u0900-\u097F]', text):  # Hindi
+                    return "native"
+                if re.search(r'[\u0C80-\u0CFF]', text):  # Kannada
+                    return "native"
+                return "roman"
+
             context_data["script_type"] = detect_script_type(clean_message)
+
+            # Optional: store last message (useful for debugging / analytics)
+            context_data["last_user_message"] = clean_message
 
             # ─────────────────────────────
             # 🔥 SAVE CONTEXT
@@ -2225,13 +2160,27 @@ async def process_chat_message(
 
             session.context_data = context_data
             await db.flush()
-            # ---------------- FSM PRIORITY GUARD ----------------
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
-                assistant_text = _build_fsm_assistant_response(
-                    client_name,
-                    session.lead_fsm_state,
-                    context_data,
-                ) or "Please share your name and phone number."
+                prompt = _build_prompt(
+                    client,
+                    clean_message,
+                    history=formatted_history,
+                    retrieved_chunks=[],
+                    intent=final_intent,
+                    fsm_state=session.lead_fsm_state.value,
+                    requirement_context="",
+                    context_data=context_data,
+                )
+
+                try:
+                    assistant_text = await complete(
+                        prompt,
+                        fallback_message="Please share your details.",
+                    )
+                except Exception:
+                    logger.exception("fsm_llm_failed")
+                    assistant_text = "Please share your details."
+
                 db.add(
                     ChatMessage(
                         session_id=session_id,
@@ -2240,7 +2189,9 @@ async def process_chat_message(
                         tokens_used=token_count(assistant_text),
                     )
                 )
+
                 await db.commit()
+
                 return ChatResponse(
                     session_id=session_id,
                     message=assistant_text,
@@ -2252,7 +2203,6 @@ async def process_chat_message(
                     is_lead_captured=False,
                     lead_data=context_data.get("lead_data", {}),
                 )
-
             # ---------------- RESPONSE INIT ----------------
             assistant_text = ""
             llm_skipped = False

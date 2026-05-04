@@ -1902,8 +1902,18 @@ async def process_chat_message(
 
             previous_requirement = str(context_data.get("lead_requirement") or "").strip()
             if final_intent in {"product_inquiry", "lead_capture", "pricing"} and len(message_tokens) > 2:
-                if (not previous_requirement) or (len(clean_message.split()) > len(previous_requirement.split()) and clean_message_lower != previous_requirement.lower()):
-                    context_data["lead_requirement"] = clean_message
+                candidate = clean_message.strip()
+                candidate_lower = candidate.lower()
+                has_meaningful_signal = _looks_like_requirement_or_buying_signal(candidate) or len(candidate) >= 20
+                previous_meaningful = _looks_like_requirement_or_buying_signal(previous_requirement) or len(previous_requirement) >= 20
+                should_update_requirement = False
+                if not previous_requirement:
+                    should_update_requirement = has_meaningful_signal
+                elif candidate_lower != previous_requirement.lower():
+                    if has_meaningful_signal and (not previous_meaningful or len(candidate) > len(previous_requirement)):
+                        should_update_requirement = True
+                if should_update_requirement:
+                    context_data["lead_requirement"] = candidate
 
             intent_history = _update_intent_history(context_data, final_intent)
             scoring_message = context_data.get("lead_requirement") or clean_message
@@ -1917,13 +1927,38 @@ async def process_chat_message(
             context_data["last_intent"] = final_intent
 
             if lead_score >= 60:
-                partial_lead = context_data.setdefault("partial_lead", {})
-                lead_data_from_fsm = context_data.setdefault("lead_data", {}) if isinstance(context_data.get("lead_data"), dict) else {}
-                partial_lead.update({k: v for k, v in lead_data_from_fsm.items() if str(v or "").strip()})
-                partial_lead.setdefault("name", str(context_data.get("last_known_name") or "").strip())
-                partial_lead.setdefault("phone", str(context_data.get("last_known_phone") or "").strip())
-                partial_lead.setdefault("requirement", str(context_data.get("lead_requirement") or clean_message).strip())
-                partial_lead.update({"score": lead_score, "intent": final_intent})
+                existing_partial = context_data.get("partial_lead")
+                partial_lead = dict(existing_partial) if isinstance(existing_partial, dict) else {}
+                lead_data_from_fsm = context_data.get("lead_data") if isinstance(context_data.get("lead_data"), dict) else {}
+
+                fsm_name = str(lead_data_from_fsm.get("name") or "").strip()
+                fsm_phone = str(lead_data_from_fsm.get("phone") or "").strip()
+                fsm_requirement = str(lead_data_from_fsm.get("requirement") or "").strip()
+
+                fallback_name = str(context_data.get("last_known_name") or "").strip()
+                fallback_phone = str(context_data.get("last_known_phone") or "").strip()
+                fallback_requirement = str(context_data.get("lead_requirement") or clean_message).strip()
+
+                name_value = fsm_name or fallback_name
+                phone_value = fsm_phone or fallback_phone
+                requirement_value = fsm_requirement or fallback_requirement
+
+                if name_value:
+                    partial_lead["name"] = name_value
+                else:
+                    partial_lead.pop("name", None)
+                if phone_value:
+                    partial_lead["phone"] = phone_value
+                else:
+                    partial_lead.pop("phone", None)
+                if requirement_value:
+                    partial_lead["requirement"] = requirement_value
+                else:
+                    partial_lead.pop("requirement", None)
+
+                partial_lead["score"] = lead_score
+                partial_lead["intent"] = final_intent
+                context_data["partial_lead"] = partial_lead
 
             threshold = getattr(client, "lead_score_threshold", 70)
             if lead_score >= threshold and final_intent not in {"contact", "pricing", "general"} and session.lead_fsm_state == LeadFSMState.idle:
@@ -1979,7 +2014,8 @@ async def process_chat_message(
                             retrieved_chunks.append({"text": c.content, "type": getattr(c, "content_type", None)})
                         if getattr(c, "id", None):
                             retrieved_chunk_ids.append(int(c.id))
-                    retrieved_chunks = _filter_chunks_by_intent(final_intent, retrieved_chunks)
+                    filtered_chunks = _filter_chunks_by_intent(final_intent, retrieved_chunks)
+                    retrieved_chunks = filtered_chunks or retrieved_chunks
                 except asyncio.TimeoutError:
                     logger.exception("retrieval_timeout", extra={"client_id": client_id, "session_id": session_id, "intent": final_intent})
                 except Exception:
@@ -2082,7 +2118,6 @@ async def process_chat_message(
                         await telegram.send_text(chat_id=owner_chat_id, text=text)
                         context_data["last_notified_phone"] = phone
                         session.context_data = context_data
-                        await db.commit()
                 except Exception:
                     logger.exception("telegram_notification_failed")
 
@@ -2093,7 +2128,10 @@ async def process_chat_message(
                 lead_fsm_state=session.lead_fsm_state,
                 retrieved_chunk_ids=retrieved_chunk_ids,
                 retrieval_trace_id=retrieval_trace_id,
-                suggestions=_generate_suggestions_from_chunks([c.get("text", "") for c in retrieved_chunks]),
+                suggestions=_generate_suggestions_from_chunks([
+                    str(c.get("text") if isinstance(c, dict) else c)
+                    for c in retrieved_chunks
+                ]),
                 is_lead_captured=lead_just_captured,
                 lead_data=context_data.get("lead_data", {}),
             )

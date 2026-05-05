@@ -1390,6 +1390,11 @@ async def _handle_lead_fsm(
     context_data.setdefault("lead_data", {})
     lead_data = context_data["lead_data"]
 
+    INVALID_NAMES = {"yes", "ok", "okay", "no", "confirm"}
+
+    if str(lead_data.get("name", "")).lower() in INVALID_NAMES:
+        lead_data.pop("name", None)
+
     required_fields = _get_required_fields(client)
 
     lead_score_threshold = getattr(client, "lead_score_threshold", lead_score_threshold)
@@ -1408,9 +1413,8 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     BLOCK_INTENTS = {"general", "faq", "about", "services", "pricing", "contact_info"}
 
-    if fsm_state == LeadFSMState.idle:
-        if intent in BLOCK_INTENTS:
-            return LeadFSMState.idle, context_data
+    if fsm_state == LeadFSMState.idle and intent in BLOCK_INTENTS:
+        return LeadFSMState.idle, context_data
 
     # ─────────────────────────────
     # ❌ IGNORE CONFIRMATION WORDS IN COLLECTION
@@ -1422,30 +1426,8 @@ async def _handle_lead_fsm(
     # 📞 PHONE EXTRACTION (FIXED)
     # ─────────────────────────────
     phone_match = _normalize_phone(raw_lower)
-    if phone_match:
+    if phone_match and lead_data.get("name"):
         lead_data["phone"] = phone_match
-
-        missing_fields = [
-            f for f in required_fields
-            if not str(lead_data.get(f, "")).strip()
-        ]
-
-        if missing_fields:
-            context_data["next_field"] = missing_fields[0]
-            return fsm_state, context_data
-
-        fsm_state, _ = await transition_fsm(
-            db,
-            FSMTransitionRequest(
-                session=session,
-                from_state=LeadFSMState.collecting,
-                to_state=LeadFSMState.confirming,
-                event_type="all_fields_collected",
-            ),
-        )
-
-        context_data["next_field"] = "confirm"
-        return fsm_state, context_data
 
     # ─────────────────────────────
     # 📧 EMAIL EXTRACTION
@@ -1461,7 +1443,11 @@ async def _handle_lead_fsm(
     # 👤 NAME EXTRACTION (STRICT FIX)
     # ─────────────────────────────
     if not lead_data.get("name"):
-        if _is_valid_name(raw_value) and raw_lower not in {"yes", "ok", "okay"}:
+        if (
+            _is_valid_name(raw_value)
+            and raw_lower not in INVALID_NAMES
+            and len(raw_value.strip()) >= 3
+        ):
             lead_data["name"] = raw_value.title()
 
     # ─────────────────────────────
@@ -1525,14 +1511,16 @@ async def _handle_lead_fsm(
     # 🧩 COLLECTING (FIXED FLOW)
     # ─────────────────────────────
     if fsm_state == LeadFSMState.collecting:
+        if not lead_data.get("name"):
+            context_data["next_field"] = "name"
+            return fsm_state, context_data
 
-        missing_fields = [
-            f for f in required_fields
-            if not str(lead_data.get(f, "")).strip()
-        ]
+        required_fields = ["name", "phone"]
 
-        if missing_fields:
-            context_data["next_field"] = missing_fields[0]
+        if any(not lead_data.get(f) for f in required_fields):
+            context_data["next_field"] = next(
+                f for f in required_fields if not lead_data.get(f)
+            )
             return fsm_state, context_data
 
         # 🔥 move to confirming when complete

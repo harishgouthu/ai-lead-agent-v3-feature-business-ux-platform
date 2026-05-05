@@ -596,6 +596,9 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
     #   "5 users crm"
     #   "3 seats plan"
     # ─────────────────────────────
+    if re.search(r"^\d+\s*(bhk|users?|seats?|people|members?)$", text):
+        return True
+
     if re.search(r"\b\d+\s*(bhk|users?|seats?|people|members?)\b", text):
         if len(words) >= 3:
             return True
@@ -626,6 +629,14 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
     # ❌ DEFAULT: NO SIGNAL
     # ─────────────────────────────
     return False
+def _is_weak_requirement_text(message: str) -> bool:
+    text = str(message or "").strip().lower()
+    if not text:
+        return True
+    return text in {
+        "price", "pricing", "budget", "cost", "quote", "quotation", "charges", "fees",
+    }
+
 def _apply_intent_correction(intent: str, message: str) -> str:
     import re
 
@@ -744,8 +755,8 @@ def _build_retrieval_query(
             flags=re.IGNORECASE,
         ).strip()
 
-    combined = f"{lead_requirement} {clean_message}".strip()
-    combined = re.sub(r"\s+", " ", combined)
+    query_source = lead_requirement if lead_requirement else clean_message
+    combined = re.sub(r"\s+", " ", query_source).strip()
 
     tokens: list[str] = []
     seen: set[str] = set()
@@ -1275,7 +1286,8 @@ def _build_fsm_reply(
 def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> bool:
     return all(str(lead_data.get(f, "")).strip() for f in required_fields)
 async def should_trigger_lead_flow(message: str, intent: str) -> bool:
-    return str(intent or "").strip().lower() == "lead_capture"
+    """Deprecated shim: FSM is the only authority for starting lead flow."""
+    return False
 
 # ── FSM handler ────────────────────────────────────────────────────────────────
 
@@ -1306,7 +1318,7 @@ async def _handle_lead_fsm(
         return fsm_state, context_data
 
     is_info_query = bool(
-        re.search(r"\b(what|tell|about|explain|define|why|how)\b", raw_lower)
+        re.match(r"^(what|who|tell|about|explain|define|why|how|how\s+can\s+i\s+contact)\b", raw_lower)
     )
 
     if is_info_query:
@@ -1339,7 +1351,7 @@ async def _handle_lead_fsm(
     if (
         intent in {"product_inquiry", "lead_capture"}
         and _looks_like_requirement_or_buying_signal(raw_value)
-        and len(raw_value.split()) >= 3
+        and not _is_weak_requirement_text(raw_value)
     ):
         existing = str(lead_data.get("requirement") or "").strip()
         if not existing:

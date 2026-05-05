@@ -737,13 +737,8 @@ def _build_retrieval_query(
     clean_message = str(message or "").strip().lower()
     requirement_text = str(requirement or "").strip().lower()
 
-    # fallback requirement from context
     if not requirement_text:
-        requirement_text = str(
-            context_data.get("lead_requirement")
-            or context_data.get("lead_data", {}).get("requirement")
-            or ""
-        ).strip().lower()
+        requirement_text = str(context_data.get("lead_data", {}).get("requirement") or "").strip().lower()
 
     # ─────────────────────────────
     # 🔥 REMOVE NAME SAFELY
@@ -919,38 +914,6 @@ def _compute_lead_score(message: str, intent: str, intent_history: list[str]) ->
     # ─────────────────────────────
     return max(0, min(int(score), 100))
 
-def _should_escalate_to_lead_capture(
-    intent_history: list[str],
-    current_intent: str,
-    message: str = "",
-) -> bool:
-    recent = [str(i or "").strip().lower() for i in intent_history[-4:]]
-
-    # ─────────────────────────────
-    # 🔥 1. STRONG INTENT GROUP
-    # ─────────────────────────────
-    strong_intents = {"product_inquiry", "pricing", "contact"}
-
-    strong_count = sum(1 for i in recent if i in strong_intents)
-
-    # ─────────────────────────────
-    # 🔥 2. CURRENT INTENT VALIDATION
-    # ─────────────────────────────
-    is_current_strong = current_intent in strong_intents
-
-    # ─────────────────────────────
-    # 🔥 3. REQUIREMENT SIGNAL (MANDATORY)
-    # ─────────────────────────────
-    has_signal = _looks_like_requirement_or_buying_signal(message)
-
-    # ─────────────────────────────
-    # 🔥 4. ESCALATION RULE
-    # ─────────────────────────────
-    return (
-        strong_count >= 3
-        and is_current_strong
-        and has_signal
-    )
 def _build_weak_retrieval_response(
     intent: str,
     client_name: str,
@@ -960,11 +923,7 @@ def _build_weak_retrieval_response(
     normalized = str(intent or "").strip().lower()
     context_data = context_data or {}
 
-    requirement = str(
-        context_data.get("lead_requirement")
-        or context_data.get("lead_data", {}).get("requirement")
-        or ""
-    ).strip()
+    requirement = str(context_data.get("lead_data", {}).get("requirement") or "").strip()
 
     # ─────────────────────────────
     # 🔥 PRICING
@@ -1341,9 +1300,7 @@ def _build_fsm_reply(
         name = str(lead_data.get("name") or "N/A").strip()
         phone = str(lead_data.get("phone") or "N/A").strip()
         requirement = str(
-            lead_data.get("requirement")
-            or context_data.get("lead_requirement")
-            or "N/A"
+            lead_data.get("requirement") or "N/A"
         ).strip()
 
         return (
@@ -1426,6 +1383,10 @@ async def _handle_lead_fsm(
 
     raw_value = str(message or "").strip()
     raw_lower = raw_value.lower()
+    word_count = len(raw_value.split())
+
+    if intent == "general":
+        return fsm_state, context_data
 
     context_data.setdefault("lead_data", {})
     lead_data = context_data["lead_data"]
@@ -1450,10 +1411,10 @@ async def _handle_lead_fsm(
     # 🔥 NAME EXTRACTION
     # ─────────────────────────────
     if "name" not in lead_data:
-        name_match = re.search(r"(my name is|i am)\s+([a-zA-Z\s]{3,})", raw_lower)
+        name_match = re.search(r"(?:my name is|i am)\s+([a-zA-Z\s]{3,})", raw_value)
         if name_match:
-            extracted_name = " ".join(name_match.group(2).split())
-            if _is_valid_name(extracted_name):
+            extracted_name = " ".join(name_match.group(1).split())
+            if len(extracted_name.split()) <= 3 and _is_valid_name(extracted_name):
                 lead_data["name"] = extracted_name.title()
         elif len(raw_value.split()) == 1:
             if _is_valid_name(raw_value):
@@ -1486,18 +1447,26 @@ async def _handle_lead_fsm(
     # 🔥 START FSM ONLY IF VALID SIGNAL
     # ─────────────────────────────
     if fsm_state == LeadFSMState.idle:
-
-        is_contact_action = any(keyword in raw_lower for keyword in EXPLICIT_LEAD_PHRASES)
+        is_contact_action = any(
+            re.search(rf"\b{re.escape(k)}\b", raw_lower)
+            for k in EXPLICIT_LEAD_PHRASES
+        )
+        is_informational_contact = bool(
+            re.search(r"\bcontact\b", raw_lower)
+            and not is_contact_action
+        )
+        is_informational_query = bool(re.search(r"\b(contact details|what is price|what'?s price)\b", raw_lower))
         should_start = (
             intent == "lead_capture"
             or is_contact_action
             or (
                 intent == "product_inquiry"
                 and _looks_like_requirement_or_buying_signal(raw_value)
+                and word_count >= 3
             )
         )
 
-        if should_start and missing_fields:
+        if should_start and not is_informational_contact and not is_informational_query and missing_fields:
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(

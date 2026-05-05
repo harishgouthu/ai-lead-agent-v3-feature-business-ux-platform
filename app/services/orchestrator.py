@@ -1432,7 +1432,7 @@ async def _handle_lead_fsm(
             should_start = True
 
         elif client.lead_capture_mode == LeadCaptureMode.intent:
-            if intent == "lead_capture" and lead_score >= lead_score_threshold:
+            if lead_score >= lead_score_threshold:
                 should_start = True
 
         if should_start:
@@ -2099,10 +2099,6 @@ async def process_chat_message(
             if re.match(INFO_PATTERN, clean_message_lower):
                 final_intent = "general"
 
-            lead_keywords = [str(k).strip().lower() for k in (getattr(client, "lead_keywords", None) or []) if str(k).strip()]
-            if lead_keywords and final_intent not in {"lead_capture", "contact"}:
-                _ = any(re.search(rf"\b{re.escape(k)}\b", clean_message_lower) for k in lead_keywords)
-
             intent_history = _update_intent_history(context_data, final_intent)
             scoring_message = (
                 context_data.get("lead_data", {}).get("requirement")
@@ -2117,13 +2113,8 @@ async def process_chat_message(
 
             # 🔥 NEW: decide whether to skip FSM
             skip_fsm = content_type in {
-                ContentTypeEnum.product_detail,
-                ContentTypeEnum.pricing,
                 ContentTypeEnum.faq,
                 ContentTypeEnum.about,
-                ContentTypeEnum.onboarding,
-                ContentTypeEnum.troubleshooting,
-                ContentTypeEnum.use_cases,
                 ContentTypeEnum.documents,
             }
 
@@ -2297,11 +2288,12 @@ async def process_chat_message(
                 else context_data.get("last_known_name", "")
             )
             requirement = str(captured_lead_data.get("requirement") or "").strip() or str(context_data.get("initial_query") or "User inquiry")
+            email = str(captured_lead_data.get("email") or "").strip()
 
             existing_lead = None
             if lead_just_captured and phone and name and not context_data.get("lead_saved"):
                 existing_lead = (await db.execute(select(Lead).where(Lead.client_id == client_id, Lead.phone == phone))).scalars().first()
-                stmt = insert(Lead).values(client_id=client_id, session_id=session_id, name=name, phone=phone, requirement=requirement, source=channel, is_repeat=bool(existing_lead), last_message=requirement, lead_type=context_data.get("lead_type"), lead_score=context_data.get("lead_score")).on_conflict_do_update(index_elements=["client_id", "phone"], set_={"name": func.coalesce(insert(Lead).excluded.name, Lead.name), "requirement": func.coalesce(insert(Lead).excluded.requirement, Lead.requirement), "last_message": func.coalesce(insert(Lead).excluded.last_message, Lead.last_message), "is_repeat": True, "updated_at": func.now(), "lead_type": func.coalesce(insert(Lead).excluded.lead_type, Lead.lead_type), "lead_score": func.coalesce(insert(Lead).excluded.lead_score, Lead.lead_score)})
+                stmt = insert(Lead).values(client_id=client_id, session_id=session_id, name=name, phone=phone, requirement=requirement, source=channel, is_repeat=bool(existing_lead), last_message=requirement, lead_type=context_data.get("lead_type"), lead_score=context_data.get("lead_score"), email=email or None).on_conflict_do_update(index_elements=["client_id", "phone"], set_={"name": func.coalesce(insert(Lead).excluded.name, Lead.name), "requirement": func.coalesce(insert(Lead).excluded.requirement, Lead.requirement), "last_message": func.coalesce(insert(Lead).excluded.last_message, Lead.last_message), "is_repeat": True, "updated_at": func.now(), "lead_type": func.coalesce(insert(Lead).excluded.lead_type, Lead.lead_type), "lead_score": func.coalesce(insert(Lead).excluded.lead_score, Lead.lead_score)})
                 await db.execute(stmt)
                 db.add(LeadFlowEvent(
                     session_id=session_id,
@@ -2352,7 +2344,7 @@ async def process_chat_message(
                             client_id=client_id,
                             lead_id=existing_lead.id if existing_lead else None,
                             session_id=session_id,
-                            channel=NotificationChannel.whatsapp,
+                            channel=NotificationChannel.telegram,
                             recipient=str(owner_chat_id),
                             template_id="telegram_lead_alert",
                             status=NotificationStatus.pending,

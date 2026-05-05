@@ -151,6 +151,7 @@ class RetrievalRequest:
     intent:     str
     fsm_state:  str | None
     requirement_context: str | None = None
+    content_type: str | None = None
     top_k:      int = 5
 
 
@@ -1113,6 +1114,11 @@ async def retrieve_with_trace(
     # 🔥 INTENT FILTER (FINAL FIXED)
     # ─────────────────────────────────────
     intent_filters = INTENT_FILTER_MAP.get(normalized_intent, [])
+    if request.content_type:
+        try:
+            intent_filters = [ContentTypeEnum(request.content_type)]
+        except ValueError:
+            logger.warning("invalid_content_type_filter", extra={"content_type": request.content_type})
     preferred_types = set(intent_filters)
     strict_intent_applied = bool(intent_filters)
     is_about_query = _is_about_query(query)

@@ -21,6 +21,10 @@ from app.db.models import (
     LeadFSMState,
     MessageRole,
    TelegramIntegration,
+   LeadFlowEvent,
+   NotificationDelivery,
+   NotificationChannel,
+   NotificationStatus,
 )
 from app.db.session import AsyncSessionLocal
 from app.schemas.chat import ChatResponse
@@ -2032,9 +2036,22 @@ async def process_chat_message(
             if len(clean_message.split()) <= 2 and _is_valid_name(clean_message):
                 context_data["last_known_name"] = clean_message.strip()
 
-            user_message = ChatMessage(session_id=session_id, role=MessageRole.user, content=clean_message, tokens_used=token_count(clean_message))
-            db.add(user_message)
-            await db.flush()
+            user_idempotency_key = f"{session_id}:{hash(clean_message)}"
+            user_message = (
+                await db.execute(
+                    select(ChatMessage).where(ChatMessage.idempotency_key == user_idempotency_key)
+                )
+            ).scalar_one_or_none()
+            if user_message is None:
+                user_message = ChatMessage(
+                    session_id=session_id,
+                    role=MessageRole.user,
+                    content=clean_message,
+                    tokens_used=token_count(clean_message),
+                    idempotency_key=user_idempotency_key,
+                )
+                db.add(user_message)
+                await db.flush()
 
             raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
             final_intent = _apply_intent_correction(_normalize_intent(raw_intent), clean_message)
@@ -2075,6 +2092,7 @@ async def process_chat_message(
             }
 
             if not skip_fsm:
+                prev_fsm_state = session.lead_fsm_state
                 _, new_context = await _handle_lead_fsm(
                     db=db,
                     session=session,
@@ -2086,8 +2104,19 @@ async def process_chat_message(
                     is_low_intent=False,
                     skip_llm_trigger=False,
                 )
+                await db.refresh(session)
                 session.context_data = new_context
                 context_data = new_context
+                if prev_fsm_state != session.lead_fsm_state:
+                    db.add(LeadFlowEvent(
+                        session_id=session_id,
+                        client_id=client_id,
+                        event_type="fsm_transition",
+                        from_state=str(prev_fsm_state.value if prev_fsm_state else "idle"),
+                        to_state=str(session.lead_fsm_state.value if session.lead_fsm_state else "idle"),
+                        message_snapshot=clean_message[:2000],
+                        payload={},
+                    ))
 
             # Hard FSM priority: active FSM must reply and return before retrieval/LLM.
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
@@ -2146,7 +2175,7 @@ async def process_chat_message(
 
             if not skip_retrieval:
                 try:
-                    retrieval = await asyncio.wait_for(retrieve_with_trace(db, RetrievalRequest(query=retrieval_query, client_id=client_id, session_id=session_id, message_id=int(user_message.id), intent=final_intent, fsm_state=session.lead_fsm_state.value, requirement_context=requirement_context)), timeout=5)
+                    retrieval = await asyncio.wait_for(retrieve_with_trace(db, RetrievalRequest(query=retrieval_query, client_id=client_id, session_id=session_id, message_id=int(user_message.id), intent=final_intent, fsm_state=session.lead_fsm_state.value, requirement_context=requirement_context, content_type=context_data.get("content_type"))), timeout=5)
                     retrieval_trace_id = retrieval.trace_id if retrieval else None
                     for c in (retrieval.chunks if retrieval else []):
                         text = str(getattr(c, "content", "") or "").strip()
@@ -2206,7 +2235,20 @@ async def process_chat_message(
                 await db.commit()
                 return ChatResponse(session_id=session_id, message=context_data.get("last_bot_message") or SAFE_FALLBACK_MESSAGE, intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=retrieved_chunk_ids, retrieval_trace_id=retrieval_trace_id, suggestions=_generate_suggestions_from_chunks([c.get("text", "") for c in retrieved_chunks]), is_lead_captured=False, lead_data=context_data.get("lead_data", {}))
 
-            db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=prepared_assistant, tokens_used=token_count(prepared_assistant)))
+            assistant_idempotency_key = f"{session_id}:{hash(prepared_assistant)}"
+            existing_assistant_msg = (
+                await db.execute(
+                    select(ChatMessage).where(ChatMessage.idempotency_key == assistant_idempotency_key)
+                )
+            ).scalar_one_or_none()
+            if existing_assistant_msg is None:
+                db.add(ChatMessage(
+                    session_id=session_id,
+                    role=MessageRole.assistant,
+                    content=prepared_assistant,
+                    tokens_used=token_count(prepared_assistant),
+                    idempotency_key=assistant_idempotency_key,
+                ))
 
             captured_lead_data = context_data.get("lead_data", {}) if session.lead_fsm_state == LeadFSMState.captured else {}
             lead_just_captured = session.lead_fsm_state == LeadFSMState.captured
@@ -2225,6 +2267,15 @@ async def process_chat_message(
                 existing_lead = (await db.execute(select(Lead).where(Lead.client_id == client_id, Lead.phone == phone))).scalars().first()
                 stmt = insert(Lead).values(client_id=client_id, session_id=session_id, name=name, phone=phone, requirement=requirement, source=channel, is_repeat=bool(existing_lead), last_message=requirement, lead_type=context_data.get("lead_type"), lead_score=context_data.get("lead_score")).on_conflict_do_update(index_elements=["client_id", "phone"], set_={"name": func.coalesce(insert(Lead).excluded.name, Lead.name), "requirement": func.coalesce(insert(Lead).excluded.requirement, Lead.requirement), "last_message": func.coalesce(insert(Lead).excluded.last_message, Lead.last_message), "is_repeat": True, "updated_at": func.now(), "lead_type": func.coalesce(insert(Lead).excluded.lead_type, Lead.lead_type), "lead_score": func.coalesce(insert(Lead).excluded.lead_score, Lead.lead_score)})
                 await db.execute(stmt)
+                db.add(LeadFlowEvent(
+                    session_id=session_id,
+                    client_id=client_id,
+                    event_type="lead_captured",
+                    from_state="collecting",
+                    to_state="captured",
+                    message_snapshot=clean_message[:2000],
+                    payload={"phone": phone, "name": name},
+                ))
                 context_data["lead_saved"] = True
                 context_data["post_capture"] = True
                 if phone:
@@ -2236,6 +2287,19 @@ async def process_chat_message(
                 context_data.pop("validation_error", None)
 
             session.context_data = context_data
+            if isinstance(context_data.get("intent_history"), list):
+                context_data["intent_history"] = context_data["intent_history"][-10:]
+            if isinstance(context_data.get("retrieved_chunks"), list):
+                context_data["retrieved_chunks"] = context_data["retrieved_chunks"][-5:]
+            if retrieved_chunks:
+                context_data["retrieved_chunks"] = [
+                    {"id": c.get("id"), "type": c.get("type"), "text": str(c.get("text", ""))[:500]}
+                    for c in retrieved_chunks[-5:]
+                ]
+            context_data["retrieval_trace"] = {
+                "trace_id": retrieval_trace_id,
+                "scores": [float(s) for s in getattr(retrieval, "scores", [])[:5]] if 'retrieval' in locals() and retrieval else [],
+            }
             await db.commit()
 
             already_notified = context_data.get("last_notified_phone") == phone
@@ -2248,6 +2312,18 @@ async def process_chat_message(
                     owner_chat_id = integration.owner_chat_id if integration else None
                     token = decrypt_token(integration.encrypted_bot_token) if integration and integration.encrypted_bot_token else None
                     if owner_chat_id and token:
+                        delivery = NotificationDelivery(
+                            client_id=client_id,
+                            lead_id=existing_lead.id if existing_lead else None,
+                            session_id=session_id,
+                            channel=NotificationChannel.whatsapp,
+                            recipient=str(owner_chat_id),
+                            template_id="telegram_lead_alert",
+                            status=NotificationStatus.pending,
+                            attempt=0,
+                        )
+                        db.add(delivery)
+                        await db.flush()
                         telegram = get_telegram_service(token)
                         lead_message = captured_lead_data.get("requirement") or context_data.get("initial_query") or "User inquiry"
                         tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
@@ -2260,10 +2336,17 @@ async def process_chat_message(
                             f"📊 Score: {context_data.get('lead_score')}\n"
                         )
                         await telegram.send_text(chat_id=owner_chat_id, text=text)
+                        delivery.status = NotificationStatus.sent
+                        delivery.attempt = (delivery.attempt or 0) + 1
                         context_data["last_notified_phone"] = phone
                         session.context_data = context_data
                         await db.commit()
                 except Exception:
+                    if 'delivery' in locals() and delivery is not None:
+                        delivery.status = NotificationStatus.failed
+                        delivery.attempt = (delivery.attempt or 0) + 1
+                        delivery.last_error = "telegram_notification_failed"
+                        await db.commit()
                     logger.exception("telegram_notification_failed")
 
             return ChatResponse(session_id=session_id, message=prepared_assistant, intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=retrieved_chunk_ids, retrieval_trace_id=retrieval_trace_id, suggestions=_generate_suggestions_from_chunks([c.get("text", "") for c in retrieved_chunks]), is_lead_captured=lead_just_captured, lead_data=context_data.get("lead_data", {}))

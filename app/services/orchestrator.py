@@ -360,9 +360,10 @@ def _filter_chunks_by_intent(intent: str, chunks: list[Any]) -> list[Any]:
     """
     Filters retrieved chunks based on intent → content_type mapping.
 
+    ✔ Supports both dict and ORM/object chunks
     ✔ Uses INTENT_ALLOWED_CHUNK_TYPES
-    ✔ Gracefully falls back if no match (CRITICAL FIX)
-    ✔ Prevents empty retrieval → avoids bad LLM answers
+    ✔ Safe fallback (never returns empty unless input is empty)
+    ✔ Prevents silent filtering failures
     """
 
     normalized_intent = str(intent or "").strip().lower()
@@ -375,19 +376,22 @@ def _filter_chunks_by_intent(intent: str, chunks: list[Any]) -> list[Any]:
     filtered: list[Any] = []
 
     for chunk in chunks:
-        chunk_type = str(
-            getattr(chunk, "content_type", "") or ""
-        ).strip().lower()
+        # Handle dict chunks
+        if isinstance(chunk, dict):
+            chunk_type = str(
+                chunk.get("type") or chunk.get("content_type") or ""
+            ).strip().lower()
+        else:
+            # Handle ORM / object chunks
+            chunk_type = str(
+                getattr(chunk, "content_type", "") or ""
+            ).strip().lower()
 
         if chunk_type in allowed:
             filtered.append(chunk)
 
-    # 🔥 CRITICAL FIX: fallback instead of returning empty list
-    if not filtered:
-        return chunks
-
-    return filtered
-
+    # 🔥 Safe fallback — never return empty unless input itself is empty
+    return filtered if filtered else chunks
 
 def _empty_result_response(intent: str, client_name: str) -> str:
     normalized_intent = str(intent or "").strip().lower()

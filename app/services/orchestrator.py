@@ -2363,12 +2363,13 @@ async def process_chat_message(
                 ]
             context_data["retrieval_trace"] = {
                 "trace_id": retrieval_trace_id,
-                "scores": [float(s) for s in getattr(retrieval, "scores", [])[:5]] if 'retrieval' in locals() and retrieval else [],
+                "scores": [float(s) for s in getattr(retrieval, "scores", [])[:5]] if retrieval else [],
             }
             await db.commit()
 
             already_notified = context_data.get("last_notified_phone") == phone
             if lead_just_captured and phone and name and not already_notified:
+                delivery_id = None
                 try:
                     from app.services.telegram import get_telegram_service
                     from app.core.encryption import decrypt_token
@@ -2389,6 +2390,8 @@ async def process_chat_message(
                         )
                         async with AsyncSessionLocal() as notify_db:
                             notify_db.add(delivery)
+                            await notify_db.flush()
+                            delivery_id = delivery.id
                             await notify_db.commit()
                         telegram = get_telegram_service(token)
                         lead_message = captured_lead_data.get("requirement") or context_data.get("initial_query") or "User inquiry"
@@ -2403,7 +2406,7 @@ async def process_chat_message(
                         )
                         await telegram.send_text(chat_id=owner_chat_id, text=text)
                         async with AsyncSessionLocal() as notify_db:
-                            persisted = await notify_db.get(NotificationDelivery, delivery.id)
+                            persisted = await notify_db.get(NotificationDelivery, delivery_id)
                             if persisted is not None:
                                 persisted.status = NotificationStatus.sent
                                 persisted.attempt = (persisted.attempt or 0) + 1
@@ -2412,9 +2415,9 @@ async def process_chat_message(
                         session.context_data = context_data
                         await db.commit()
                 except Exception:
-                    if 'delivery' in locals() and delivery is not None:
+                    if delivery_id:
                         async with AsyncSessionLocal() as notify_db:
-                            persisted = await notify_db.get(NotificationDelivery, delivery.id)
+                            persisted = await notify_db.get(NotificationDelivery, delivery_id)
                             if persisted is not None:
                                 persisted.status = NotificationStatus.failed
                                 persisted.attempt = (persisted.attempt or 0) + 1

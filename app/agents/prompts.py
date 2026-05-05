@@ -8,8 +8,8 @@ and updated without touching business logic.
 
 Consumers:
   SYSTEM_PROMPT            → services/llm.py (injected as system turn)
-  RAG_USER_PROMPT_TEMPLATE → agents/orchestrator.py (_handle_info_flow)
-  LEAD_QUESTIONS           → agents/orchestrator.py (_handle_lead_flow)
+  RAG_USER_PROMPT_TEMPLATE → agents/orchestrator.py(new) (_handle_info_flow)
+  LEAD_QUESTIONS           → agents/orchestrator.py(new) (_handle_lead_flow)
   LEAD_COMPLETE_MESSAGE    → agents/lead_fsm.py (transition_and_persist)
 
 Removed:

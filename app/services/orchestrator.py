@@ -44,15 +44,16 @@ _INTENT_MAP: dict[str, str] = {
 }
 
 INTENT_PROMPT_HINTS = {
-    "general": "Provide helpful and clear information.",
-    "pricing": "Focus on pricing details clearly.",
-    "contact": "Provide contact details clearly.",
-    "services": "Explain services clearly.",
+    "general": "Provide helpful, clear, and concise information.",
+    "pricing": "Provide clear pricing details. Be specific and structured.",
+    "contact": "Provide exact contact details (phone, email, address) clearly.",
+    "services": "Explain services clearly with relevant examples or use cases.",
 }
+
 INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
     "pricing": {"pricing"},
     "contact": {"contact"},
-    "services": {"product_detail", "use_cases"}
+    "services": {"services", "product_detail", "use_cases", "features"},
 }
 
 EXPLICIT_LEAD_PHRASES = {
@@ -61,44 +62,45 @@ EXPLICIT_LEAD_PHRASES = {
     "reach me",
     "callback",
     "call back",
-    "demo",
+    "book demo",
+    "schedule demo",
     "need demo",
     "want demo",
-    "book demo",
-    "consultation",
     "talk to sales",
     "speak with sales",
-    "speak with advisor",
     "talk to advisor",
+    "speak with advisor",
 }
-
 
 def intent_based_fallback(intent: str) -> list[str]:
     normalized_intent = str(intent or "").strip().lower()
+
     if normalized_intent == "pricing":
         return [
             "What is the price range?",
-            "Are there any additional charges?",
-            "Can someone explain pricing?",
+            "Do you have different plans?",
+            "Can someone explain pricing options?",
         ]
+
     if normalized_intent == "services":
         return [
-            "Which service is best for me?",
+            "Which service is best for my needs?",
             "Do you offer customization?",
-            "Can I get a consultation?",
+            "Can I speak with an expert?",
         ]
+
     if normalized_intent == "contact":
         return [
             "Can someone call me?",
+            "What are your contact details?",
             "What are your working hours?",
-            "How do I reach your team?",
         ]
+
     return [
         "What services do you offer?",
-        "What are your pricing details?",
+        "Can you explain pricing?",
         "Can someone contact me?",
     ]
-
 
 def _normalize_suggestions(items: list[str]) -> list[str]:
     seen: set[str] = set()
@@ -205,27 +207,66 @@ def _is_valid_name(name: str) -> bool:
 
     return True
 
-
 def _sanitize_retrieved_chunks(chunks: list[str]) -> list[str]:
+    import re
+
+    if not chunks:
+        return []
+
     sanitized: list[str] = []
     seen: set[str] = set()
 
     for chunk in chunks:
-        text = " ".join(str(chunk or "").split()).strip()
+        text = str(chunk or "").strip()
         if not text:
             continue
+
+        # ─────────────────────────────
+        # 🔥 NORMALIZE WHITESPACE
+        # ─────────────────────────────
+        text = re.sub(r"\s+", " ", text).strip()
+
+        # ─────────────────────────────
+        # 🔥 REMOVE HTML TAGS
+        # ─────────────────────────────
+        text = re.sub(r"<[^>]+>", " ", text)
+
+        # ─────────────────────────────
+        # 🔥 REMOVE INJECTION / JUNK PATTERNS
+        # ─────────────────────────────
         for pattern in _INJECTION_PATTERNS:
             text = re.sub(pattern, "", text, flags=re.IGNORECASE)
-        text = text[:1000].strip()
-        if len(text) < 3:
+
+        text = re.sub(r"\s+", " ", text).strip()
+
+        # ─────────────────────────────
+        # 🔥 FILTER VERY SHORT / LOW-QUALITY TEXT
+        # ─────────────────────────────
+        if len(text) < 20:
             continue
+
+        if len(text.split()) < 5:
+            continue
+
+        # ─────────────────────────────
+        # 🔥 LIMIT LENGTH (avoid token waste)
+        # ─────────────────────────────
+        text = text[:800].strip()
+
+        # ─────────────────────────────
+        # 🔥 DEDUPLICATION (CASE-INSENSITIVE)
+        # ─────────────────────────────
         key = text.lower()
         if key in seen:
             continue
+
         seen.add(key)
         sanitized.append(text)
-    return sanitized
 
+    # ─────────────────────────────
+    # 🔥 LIMIT TOP CHUNKS (IMPORTANT)
+    # ─────────────────────────────
+    return sanitized[:3]
 
 def _generate_suggestions_from_chunks(chunks: list[str]) -> list[str]:
     candidates: list[str] = []
@@ -247,28 +288,67 @@ def _generate_suggestions_from_chunks(chunks: list[str]) -> list[str]:
 
     return _normalize_suggestions(candidates)
 
-
 def _is_weak_retrieval(
     chunks: list[str],
     intent: str = "general"
 ) -> bool:
+
     if not chunks:
         return True
 
     normalized_intent = str(intent or "").strip().lower()
 
-    # For contact/pricing queries,
-    # even one short chunk is usually enough
+    # ─────────────────────────────
+    # 🔥 TRUST SHORT ANSWERS FOR SPECIFIC INTENTS
+    # ─────────────────────────────
     if normalized_intent in {"contact", "pricing"}:
         return False
 
-    # General informational queries need stronger context
-    if len(chunks) == 0:
+    # ─────────────────────────────
+    # 🔥 NORMALIZE TEXTS
+    # ─────────────────────────────
+    texts = []
+    for c in chunks:
+        text = c.get("text") if isinstance(c, dict) else str(c)
+        text = str(text or "").strip()
+        if text:
+            texts.append(text)
+
+    if not texts:
         return True
 
-    avg_len = sum(len((c.get("text", "") if isinstance(c, dict) else str(c)) or "") for c in chunks) / len(chunks)
-    return avg_len < 40
+    # ─────────────────────────────
+    # 🔥 QUALITY CHECK (NOT LENGTH ONLY)
+    # ─────────────────────────────
+    valid_chunks = 0
 
+    for text in texts[:3]:  # only check top chunks
+
+        # ignore very short junk
+        if len(text) < 20:
+            continue
+
+        # must have enough meaningful words
+        words = text.split()
+        if len(words) < 5:
+            continue
+
+        # basic signal words (optional but useful)
+        if any(token in text.lower() for token in [
+            "price", "cost", "service", "offer", "contact",
+            "details", "plan", "features"
+        ]):
+            valid_chunks += 1
+            continue
+
+        # otherwise still count if decent length
+        if len(text) > 40:
+            valid_chunks += 1
+
+    # ─────────────────────────────
+    # 🔥 FINAL DECISION
+    # ─────────────────────────────
+    return valid_chunks == 0
 
 def _filter_chunks_by_intent(intent: str, chunks: list[Any]) -> list[Any]:
     allowed = INTENT_ALLOWED_CHUNK_TYPES.get(str(intent or "").strip().lower())
@@ -461,58 +541,111 @@ def _normalize_intent(raw_intent: str) -> str:
     # 🔄 Fallback to predefined mapping
     return _INTENT_MAP.get(raw_intent.upper(), "general")
 def _looks_like_requirement_or_buying_signal(message: str) -> bool:
+    import re
+
     text = str(message or "").strip().lower()
     if not text:
         return False
 
-    compact = re.sub(r"\s+", " ", text)
-    if re.match(r"^(what|who|tell|about|explain|define)\b", compact):
-        return False
-    words = compact.split()
-
-    if compact in {"hi", "hello", "hey", "ok", "okay", "fine", "yes", "no"}:
+    # ─────────────────────────────
+    # 🔴 HARD BLOCK: informational queries
+    # ─────────────────────────────
+    if re.match(r"^(what|who|tell|about|explain|define|why|how)\b", text):
         return False
 
-    # numeric + context
-    if re.search(r"\b\d+(?:[.,]\d+)?\b", compact):
-        if len(words) >= 2:
+    # ─────────────────────────────
+    # 🔴 IGNORE trivial / filler messages
+    # ─────────────────────────────
+    if text in {
+        "hi", "hello", "hey", "ok", "okay", "fine",
+        "yes", "no", "thanks", "thank you"
+    }:
+        return False
+
+    words = text.split()
+
+    # ─────────────────────────────
+    # 🔥 STRONG BUYING KEYWORDS (PRIMARY SIGNAL)
+    # ─────────────────────────────
+    strong_keywords = {
+        "need", "want", "looking", "looking for",
+        "buy", "purchase", "book", "interested",
+        "require", "requirement"
+    }
+
+    if any(k in text for k in strong_keywords):
+        return True
+
+    # ─────────────────────────────
+    # 🔥 COMMERCIAL / PRICING INTENT
+    # ─────────────────────────────
+    pricing_keywords = {
+        "price", "pricing", "cost", "budget",
+        "quote", "quotation", "charges", "fees"
+    }
+
+    if any(k in text for k in pricing_keywords):
+        # must have some context, avoid "what is pricing"
+        if len(words) >= 3:
             return True
 
-    # structured patterns (2bhk, 3 users)
-    if re.search(r"\b\d+\s*[a-zA-Z]{1,10}\b", compact):
-        return True
+    # ─────────────────────────────
+    # 🔥 STRUCTURED DOMAIN SIGNALS (STRICT)
+    # Examples:
+    #   "2bhk in hyderabad"
+    #   "5 users crm"
+    #   "3 seats plan"
+    # ─────────────────────────────
+    if re.search(r"\b\d+\s*(bhk|users?|seats?|people|members?)\b", text):
+        if len(words) >= 3:
+            return True
 
-    # constraints
-    if re.search(r"(<=?|>=?|between|under|within|above|below)\s*\d", compact):
-        return True
+    # ─────────────────────────────
+    # 🔥 CONSTRAINT EXPRESSIONS (STRICT)
+    # Examples:
+    #   "under 50L budget"
+    #   "below 10k price"
+    # ─────────────────────────────
+    if re.search(r"(under|below|within|above|between)\s*\d", text):
+        if any(k in text for k in {"budget", "price", "cost"}):
+            return True
 
-    # short structured
-    if len(words) <= 3 and re.search(r"\d", compact):
-        return True
+    # ─────────────────────────────
+    # 🔥 NUMERIC + DOMAIN CONTEXT (VERY STRICT)
+    # Avoid false triggers like "what is acme corp"
+    # ─────────────────────────────
+    if re.search(r"\b\d+\b", text):
+        domain_words = {
+            "bhk", "budget", "price", "cost",
+            "users", "seats", "plan", "package"
+        }
+        if any(dw in text for dw in domain_words):
+            return True
 
+    # ─────────────────────────────
+    # ❌ DEFAULT: NO SIGNAL
+    # ─────────────────────────────
     return False
-
-
 def _apply_intent_correction(intent: str, message: str) -> str:
+    import re
+
     normalized_message = str(message or "").strip().lower()
 
     if not normalized_message:
         return "general"
+
+    normalized_intent = str(intent or "").strip().lower()
 
     # ─────────────────────────────
     # 🔒 INFORMATIONAL (HARD OVERRIDE)
     # ─────────────────────────────
     informational_patterns = [
         # English
-        r"^what",
-        r"^tell",
-        r"^about",
+        r"^what", r"^tell", r"^about", r"^explain", r"^define",
         # Hindi
-        r"^kya",
-        r"^kaise",
+        r"^kya", r"^kaise",
         # Telugu
-        r"^enti",
-        r"^cheppu",
+        r"^enti", r"^cheppu",
         # Tamil
         r"^enna",
         # Kannada
@@ -521,8 +654,6 @@ def _apply_intent_correction(intent: str, message: str) -> str:
 
     if any(re.search(pattern, normalized_message) for pattern in informational_patterns):
         return "general"
-
-    normalized = str(intent or "").strip().lower()
 
     # ─────────────────────────────
     # 🔥 KEYWORD SETS
@@ -537,192 +668,250 @@ def _apply_intent_correction(intent: str, message: str) -> str:
         "contact info", "how to contact",
     }
 
-    pricing_keywords = {
+    PRICING_KEYWORDS = {
         "pricing", "price", "cost", "fees",
         "charges", "quote", "quotation",
         "plan cost", "plans",
     }
 
     def keyword_match(keywords: set[str]) -> bool:
-        for keyword in keywords:
-            pattern = rf"\b{re.escape(keyword.lower())}\b"
-            if re.search(pattern, normalized_message):
-                return True
-        return False
+        return any(
+            re.search(rf"\b{re.escape(k)}\b", normalized_message)
+            for k in keywords
+        )
 
     # ─────────────────────────────
-    # 🔥 1. STRONG BUYING SIGNAL (HIGHEST PRIORITY)
-    # ─────────────────────────────
-    if _looks_like_requirement_or_buying_signal(message) and len(normalized_message.split()) >= 3:
-        return "product_inquiry"
-
-    # ─────────────────────────────
-    # 🔥 2. DIRECT LEAD ACTION
+    # 🔥 1. DIRECT LEAD ACTION (HIGHEST PRIORITY)
     # ─────────────────────────────
     if keyword_match(LEAD_ACTION_KEYWORDS):
         return "lead_capture"
 
     # ─────────────────────────────
-    # 🔥 3. CONTACT REQUEST
+    # 🔥 2. CONTACT REQUEST
     # ─────────────────────────────
     if keyword_match(CONTACT_INFO_KEYWORDS):
         return "contact"
 
     # ─────────────────────────────
-    # 🔥 4. PRICING
+    # 🔥 3. PRICING INTENT
     # ─────────────────────────────
-    if keyword_match(pricing_keywords):
+    if keyword_match(PRICING_KEYWORDS):
         return "pricing"
 
     # ─────────────────────────────
-    # 🔁 5. PRESERVE VALID NON-GENERAL INTENT
-    # (only AFTER strong signals checked)
+    # 🔥 4. SMART UPGRADE TO PRODUCT_INQUIRY (FIXED)
+    # ONLY upgrade when:
+    # - original intent is weak (general)
+    # - AND strong buying signal exists
     # ─────────────────────────────
-    if normalized != "general":
-        return normalized
+    if (
+        normalized_intent == "general"
+        and _looks_like_requirement_or_buying_signal(message)
+        and len(normalized_message.split()) >= 3
+    ):
+        return "product_inquiry"
+
+    # ─────────────────────────────
+    # 🔁 5. PRESERVE VALID NON-GENERAL INTENT
+    # ─────────────────────────────
+    if normalized_intent != "general":
+        return normalized_intent
 
     # ─────────────────────────────
     # 🟢 DEFAULT
     # ─────────────────────────────
     return "general"
 
+def _build_retrieval_query(
+    message: str,
+    requirement: str | None,
+    context_data: dict[str, Any] | None = None
+) -> str:
+    import re
 
-def _build_retrieval_query(message: str, requirement: str | None, context_data: dict[str, Any] | None = None) -> str:
+    context_data = context_data or {}
+
+    # ─────────────────────────────
+    # 🔥 NORMALIZE INPUTS
+    # ─────────────────────────────
     clean_message = str(message or "").strip().lower()
     requirement_text = str(requirement or "").strip().lower()
 
+    # fallback requirement from context
+    if not requirement_text:
+        requirement_text = str(
+            context_data.get("lead_requirement")
+            or context_data.get("lead_data", {}).get("requirement")
+            or ""
+        ).strip().lower()
+
     # ─────────────────────────────
-    # 🔥 MERGE WITHOUT NOISE
+    # 🔥 REMOVE NAME SAFELY
     # ─────────────────────────────
-    if requirement_text:
-        combined = f"{requirement_text} {clean_message}".strip()
+    name = str(context_data.get("last_known_name") or "").strip()
+    if name:
+        clean_message = re.sub(
+            rf"\b{re.escape(name.lower())}\b",
+            "",
+            clean_message,
+            flags=re.IGNORECASE,
+        ).strip()
 
-        # remove duplicate tokens but preserve order
-        tokens = []
-        seen = set()
-        for token in combined.split():
-            if token not in seen:
-                seen.add(token)
-                tokens.append(token)
+    # ─────────────────────────────
+    # 🔥 COMBINE MESSAGE + REQUIREMENT
+    # ─────────────────────────────
+    combined = f"{requirement_text} {clean_message}".strip()
 
-        # avoid overly long noisy queries
-        return " ".join(tokens[:25])
+    # normalize whitespace
+    combined = re.sub(r"\s+", " ", combined)
 
-    # remove captured name before query
-    clean_message = re.sub(
-        r"\b(" + re.escape((context_data or {}).get("last_known_name", "")) + r")\b",
-        "",
-        clean_message,
-        flags=re.IGNORECASE,
-    ).strip()
+    # ─────────────────────────────
+    # 🔥 DEDUP TOKENS (ORDER PRESERVED)
+    # ─────────────────────────────
+    tokens = []
+    seen = set()
 
-    # fallback
-    return clean_message[:300]
+    for token in combined.split():
+        token_clean = token.strip()
+        if token_clean and token_clean not in seen:
+            seen.add(token_clean)
+            tokens.append(token_clean)
 
+    # ─────────────────────────────
+    # 🔥 LIMIT LENGTH (SAFE)
+    # ─────────────────────────────
+    if len(tokens) > 25:
+        tokens = tokens[:25]
+
+    final_query = " ".join(tokens)
+
+    # ─────────────────────────────
+    # 🔥 FINAL SAFETY FALLBACK
+    # ─────────────────────────────
+    if not final_query:
+        return clean_message[:300]
+
+    return final_query
 def _update_intent_history(
     context_data: dict[str, Any],
     intent: str,
     limit: int = 5,
 ) -> list[str]:
+
     normalized_intent = str(intent or "general").strip().lower()
 
-    history = list(context_data.get("intent_history") or [])
+    # ─────────────────────────────
+    # 🔥 SAFE FETCH
+    # ─────────────────────────────
+    history = context_data.get("intent_history")
+    if not isinstance(history, list):
+        history = []
+
+    # normalize existing history
+    history = [
+        str(i or "general").strip().lower()
+        for i in history
+        if str(i or "").strip()
+    ]
 
     # ─────────────────────────────
-    # 🔥 NOISE REDUCTION
+    # 🔥 REDUCE NOISE (GENERAL SPAM)
+    # ─────────────────────────────
+    if normalized_intent == "general":
+        # only keep if last intent is different and history is empty or meaningful
+        if history and history[-1] == "general":
+            context_data["intent_history"] = history[-limit:]
+            return context_data["intent_history"]
+
+    # ─────────────────────────────
+    # 🔥 AVOID DUPLICATE APPENDS
     # ─────────────────────────────
     if not history or history[-1] != normalized_intent:
         history.append(normalized_intent)
 
     # ─────────────────────────────
-    # 🔥 KEEP ONLY RECENT SIGNALS
+    # 🔥 TRIM TO LIMIT
     # ─────────────────────────────
     history = history[-limit:]
 
     # ─────────────────────────────
-    # 🔥 FINAL NORMALIZATION SAFETY
+    # 🔥 FINAL SAVE
     # ─────────────────────────────
-    cleaned_history = []
-    for i in history:
-        val = str(i or "general").strip().lower()
-        if val:  # avoid empty noise
-            cleaned_history.append(val)
+    context_data["intent_history"] = history
 
-    context_data["intent_history"] = cleaned_history
-    return cleaned_history
+    return history
+
 
 def _compute_lead_score(message: str, intent: str, intent_history: list[str]) -> int:
+    import re
+
     text = str(message or "").strip().lower()
-    words = text.split()
     normalized_intent = str(intent or "general").strip().lower()
 
     score = 0
 
     # ─────────────────────────────
-    # 🔥 1. INTENT WEIGHT (PRIMARY DRIVER)
+    # 🔥 1. INTENT WEIGHT (PRIMARY SIGNAL)
     # ─────────────────────────────
     if normalized_intent in {"lead_capture", "contact"}:
         score += 60
     elif normalized_intent == "product_inquiry":
-        score += 25
+        score += 30
     elif normalized_intent == "pricing":
-        score += 25
+        score += 20
     elif normalized_intent in {"services", "onboarding"}:
         score += 10
 
     # ─────────────────────────────
-    # 🔥 2. STRONG REQUIREMENT SIGNAL (MOST IMPORTANT)
+    # 🔥 2. STRONG REQUIREMENT SIGNAL
     # ─────────────────────────────
-    has_requirement_signal = _looks_like_requirement_or_buying_signal(text)
-    if has_requirement_signal:
+    if _looks_like_requirement_or_buying_signal(text):
         score += 15
 
     # ─────────────────────────────
-    # 🔥 3. MESSAGE RICHNESS
-    # ─────────────────────────────
-    if len(words) >= 6:
-        score += 10
-
-    # ─────────────────────────────
-    # 🔥 4. INTENT PERSISTENCE (SESSION BEHAVIOR)
+    # 🔥 3. INTENT PERSISTENCE (SESSION BEHAVIOR)
     # ─────────────────────────────
     recent = [str(i or "").strip().lower() for i in intent_history[-3:]]
 
     if recent.count("product_inquiry") >= 2:
-        score += 15
+        score += 10
 
     if (
         len(recent) >= 2
         and recent[-1] == recent[-2]
         and recent[-1] in {"lead_capture", "contact", "product_inquiry"}
     ):
-        score += 10
+        score += 5
 
     # ─────────────────────────────
-    # 🔥 5. STRUCTURED NUMERIC SIGNAL (BOOST)
-    # catches: "2bhk", "5 users", "3 seats", "under 50L"
+    # 🔥 4. STRUCTURED DOMAIN SIGNAL (STRICT)
     # ─────────────────────────────
-    if re.search(r"\b\d+(?:[.,]\d+)?\b", text):
-        if re.search(r"\b\d+\s*[a-zA-Z]{1,10}\b", text):
+    if re.search(r"\b\d+\s*(bhk|users?|seats?|people|members?)\b", text):
+        score += 10
+
+    if re.search(r"(under|below|within|above|between)\s*\d", text):
+        if any(k in text for k in {"budget", "price", "cost"}):
             score += 10
 
     # ─────────────────────────────
-    # 🔥 6. SOFT KEYWORD SIGNAL (LIMITED IMPACT)
+    # 🔥 5. SOFT KEYWORDS (LIMITED IMPACT)
     # ─────────────────────────────
-    weak_keyword_hits = 0
-    for token in (
+    weak_keywords = {
         "price", "pricing", "cost", "quote", "budget",
         "demo", "book", "call", "contact", "interested"
-    ):
-        if re.search(rf"\b{re.escape(token)}\b", text):
-            weak_keyword_hits += 1
+    }
 
-    score += min(weak_keyword_hits, 2) * 3  # cap effect
+    weak_hits = sum(
+        1 for token in weak_keywords
+        if re.search(rf"\b{re.escape(token)}\b", text)
+    )
+
+    score += min(weak_hits, 1) * 3  # reduced influence
 
     # ─────────────────────────────
-    # 🔥 7. NEGATIVE ADJUSTMENT (AVOID FALSE POSITIVES)
+    # 🔥 6. NEGATIVE ADJUSTMENT (NOISE FILTER)
     # ─────────────────────────────
-    if text in {"hi", "hello", "hey", "ok", "okay", "fine"}:
+    if text in {"hi", "hello", "hey", "ok", "okay", "fine", "thanks"}:
         score = 0
 
     # ─────────────────────────────
@@ -762,7 +951,6 @@ def _should_escalate_to_lead_capture(
         and is_current_strong
         and has_signal
     )
-
 def _build_weak_retrieval_response(
     intent: str,
     client_name: str,
@@ -772,25 +960,35 @@ def _build_weak_retrieval_response(
     normalized = str(intent or "").strip().lower()
     context_data = context_data or {}
 
-    requirement = str(context_data.get("lead_requirement") or "").strip()
+    requirement = str(
+        context_data.get("lead_requirement")
+        or context_data.get("lead_data", {}).get("requirement")
+        or ""
+    ).strip()
 
+    # ─────────────────────────────
     # 🔥 PRICING
+    # ─────────────────────────────
     if normalized == "pricing":
         if requirement:
             return (
-                f"I don’t have exact pricing details yet, but based on your requirement, {client_name} can provide accurate options. Would you like me to arrange a quick call?",
+                f"I don’t have exact pricing details yet, but based on your requirement, {client_name} can suggest suitable options. "
+                "Would you like me to arrange a quick call?",
                 "lead_capture",
             )
         return (
-            f"I don’t have exact pricing details yet. Could you share your requirement and budget so {client_name} can suggest suitable options?",
+            f"I don’t have exact pricing details yet. Could you share your requirement and budget so {client_name} can guide you better?",
             None,
         )
 
+    # ─────────────────────────────
     # 🔥 SERVICES
+    # ─────────────────────────────
     if normalized == "services":
         if requirement:
             return (
-                f"Based on your requirement, {client_name} offers relevant services. Would you like me to connect you with the team for more details?",
+                f"Based on your requirement, {client_name} offers relevant services. "
+                "Would you like me to connect you with the team?",
                 "lead_capture",
             )
         return (
@@ -798,30 +996,54 @@ def _build_weak_retrieval_response(
             None,
         )
 
+    # ─────────────────────────────
     # 🔥 CONTACT
+    # ─────────────────────────────
     if normalized == "contact":
         return (
             f"I don’t have contact details right now. Would you like me to arrange a call from {client_name}?",
             "lead_capture",
         )
 
-    # 🔥 PRODUCT / REQUIREMENT CASE
+    # ─────────────────────────────
+    # 🔥 PRODUCT / REQUIREMENT
+    # ─────────────────────────────
     if normalized == "product_inquiry":
         if requirement:
             return (
-                f"I don’t have enough details yet, but your requirement looks clear. Would you like me to connect you with {client_name}?",
+                f"I don’t have enough details yet, but your requirement looks clear. "
+                f"{client_name} can guide you better. Would you like me to connect you?",
                 "lead_capture",
             )
         return (
-            "Could you share a bit more about what you’re looking for so I can help better?",
+            "Could you share a bit more about what you’re looking for so I can assist you better?",
             None,
         )
 
-    # 🔥 DEFAULT
+    # ─────────────────────────────
+    # 🔥 GENERAL (SAFE FALLBACK)
+    # ─────────────────────────────
+    if normalized == "general":
+        if requirement:
+            return (
+                f"I don’t have exact details right now, but based on your requirement, {client_name} can help further. "
+                "Would you like me to connect you?",
+                "lead_capture",
+            )
+        return (
+            "I may need a bit more detail to help you better. Are you looking for services, pricing, or something specific?",
+            None,
+        )
+
+    # ─────────────────────────────
+    # 🔥 DEFAULT (FINAL SAFETY)
+    # ─────────────────────────────
     return (
-        "Could you tell me what you’re looking for—services, pricing, or something else? I’ll guide you.",
+        "Could you share a bit more detail about your requirement so I can assist you better?",
         None,
     )
+
+
 def _build_prompt(
     client,
     message,
@@ -1077,98 +1299,104 @@ def _get_required_fields(client: Client) -> list[str]:
 
     return filtered
 
+def _build_fsm_reply(
+    fsm_state: LeadFSMState,
+    context_data: dict[str, Any],
+    client_name: str
+) -> str:
 
-def _build_fsm_reply(fsm_state: LeadFSMState, context_data: dict[str, Any], client_name: str) -> str:
-    lead_data = context_data.get("lead_data") if isinstance(context_data.get("lead_data"), dict) else {}
+    lead_data = context_data.get("lead_data")
+    if not isinstance(lead_data, dict):
+        lead_data = {}
+
+    next_field = str(context_data.get("next_field") or "").strip().lower()
+
+    # ─────────────────────────────
+    # 🟡 COLLECTING
+    # ─────────────────────────────
     if fsm_state == LeadFSMState.collecting:
-        next_field = str(context_data.get("next_field") or "").strip().lower()
+
+        # ✅ ALWAYS respect next_field first
+        if next_field == "name":
+            return "Great 👍 Could you share your name?"
+
         if next_field == "phone":
             return "Thanks. Could you share your phone number?"
-        if lead_data.get("name") and not lead_data.get("phone"):
-            return "Thanks. Could you share your phone number?"
-        if lead_data.get("name"):
-            return "Thanks. Could you share your phone number?"
-        return "Great 👍 Could you share your name?"
-    if fsm_state == LeadFSMState.confirming:
-        name = str(lead_data.get("name") or "").strip() or "N/A"
-        phone = str(lead_data.get("phone") or "").strip() or "N/A"
-        requirement = str(lead_data.get("requirement") or context_data.get("lead_requirement") or "").strip() or "N/A"
-        return f"Please confirm your details:\nName: {name}\nPhone: {phone}\nRequirement: {requirement}\nReply YES to confirm or NO to edit."
-    return f"{client_name} can assist you further."
 
+        # 🟡 fallback (in case next_field missing)
+        if not lead_data.get("name"):
+            return "Great 👍 Could you share your name?"
+
+        if not lead_data.get("phone"):
+            return "Thanks. Could you share your phone number?"
+
+        # safety fallback
+        return "Could you share your details?"
+
+    # ─────────────────────────────
+    # 🔵 CONFIRMING
+    # ─────────────────────────────
+    if fsm_state == LeadFSMState.confirming:
+
+        name = str(lead_data.get("name") or "N/A").strip()
+        phone = str(lead_data.get("phone") or "N/A").strip()
+        requirement = str(
+            lead_data.get("requirement")
+            or context_data.get("lead_requirement")
+            or "N/A"
+        ).strip()
+
+        return (
+            "Please confirm your details:\n"
+            f"Name: {name}\n"
+            f"Phone: {phone}\n"
+            f"Requirement: {requirement}\n"
+            "Reply YES to confirm or NO to edit."
+        )
+
+    # ─────────────────────────────
+    # 🟢 DEFAULT
+    # ─────────────────────────────
+    return f"{client_name} can assist you further."
 
 
 def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> bool:
     return all(str(lead_data.get(f, "")).strip() for f in required_fields)
-
 async def should_trigger_lead_flow(message: str, intent: str) -> bool:
-    normalized_intent = str(intent or "").strip().lower()
-    normalized_message = str(message or "").strip()
-    normalized_lower = normalized_message.lower()
+    """
+    STRICT, DETERMINISTIC VERSION
 
-    # 🔥 1. STRONG INTENT SHORT-CIRCUIT
+    ✔ No LLM
+    ✔ No duplicate logic
+    ✔ No random triggers
+    ✔ Works with FSM + intent + signal
+    """
+
+    normalized_intent = str(intent or "").strip().lower()
+    text = str(message or "").strip()
+
+    if not text:
+        return False
+
+    # ─────────────────────────────
+    # 🔥 1. STRONG INTENT → ALWAYS TRIGGER
+    # ─────────────────────────────
     if normalized_intent in {"lead_capture", "contact"}:
         return True
 
-    # 🔥 2. STRUCTURAL BUYING SIGNAL (CRITICAL)
-    # 🔥 3. INFORMATIONAL FILTER
-    informational_patterns = [
-        r"^what is\s+",
-        r"^who is\s+",
-        r"^tell me about\s+",
-        r"^about\s+",
-        r"^explain\s+",
-        r"^define\s+",
-        r"^what does\s+",
-    ]
-    if any(re.search(pattern, normalized_lower) for pattern in informational_patterns):
-        return False
-
-    # 🔥 2. STRUCTURAL BUYING SIGNAL (CRITICAL)
-    if _looks_like_requirement_or_buying_signal(normalized_message) and len(normalized_message.split()) > 2:
+    # ─────────────────────────────
+    # 🔥 2. PRODUCT INQUIRY + STRONG SIGNAL
+    # ─────────────────────────────
+    if (
+        normalized_intent == "product_inquiry"
+        and _looks_like_requirement_or_buying_signal(text)
+    ):
         return True
 
-    # 🔥 4. SHORT MESSAGE GUARD (RELAXED)
-    if len(normalized_message.split()) <= 2:
-        # allow if numeric or meaningful short intent
-        if re.search(r"\d", normalized_message):
-            return True
-        return False
-
-    # 🔥 5. LLM DECISION (FINAL FALLBACK)
-    prompt = f"""
-You are an intent analyzer.
-
-User message:
-"{normalized_message}"
-
-Intent detected:
-"{normalized_intent}"
-
-Question:
-Is the user showing interest in buying, booking, contacting, or requiring assistance from a human?
-
-Respond ONLY with:
-YES or NO
-"""
-
-    try:
-        result = await asyncio.wait_for(
-            complete(
-                prompt,
-                fallback_message="NO",
-            ),
-            timeout=8,
-        )
-        answer = str(result or "").strip().upper()
-        return answer.startswith("YES")
-
-    except Exception:
-        logger.exception(
-            "lead_trigger_decision_failed",
-            extra={"intent": normalized_intent},
-        )
-        return False
+    # ─────────────────────────────
+    # ❌ EVERYTHING ELSE → NO TRIGGER
+    # ─────────────────────────────
+    return False
 # ── FSM handler ────────────────────────────────────────────────────────────────
 
 async def _handle_lead_fsm(
@@ -1185,11 +1413,14 @@ async def _handle_lead_fsm(
 
     fsm_state = session.lead_fsm_state
     context_data = session.context_data or {}
+
     if not isinstance(context_data, dict):
         context_data = {}
         session.context_data = context_data
 
-    required_fields = _get_required_fields(client)
+    # 🔴 HARD GUARD: NEVER start FSM for general queries
+    if intent == "general":
+        return fsm_state, context_data
 
     if client.lead_capture_mode == LeadCaptureMode.disabled:
         return fsm_state, context_data
@@ -1200,82 +1431,70 @@ async def _handle_lead_fsm(
     raw_value = str(message or "").strip()
     raw_lower = raw_value.lower()
 
-    # ─────────────────────────────
-    # INIT
-    # ─────────────────────────────
     context_data.setdefault("lead_data", {})
     lead_data = context_data["lead_data"]
 
-    # 🔥 CLEAN BAD NAME (CRITICAL FIX)
+    required_fields = _get_required_fields(client)
+
+    # ─────────────────────────────
+    # 🔥 CLEAN BAD NAME
+    # ─────────────────────────────
     BLOCKED_NAMES = {"yes", "no", "ok", "okay", "hi", "hello", "hey", "fine", "sure"}
     if str(lead_data.get("name", "")).lower() in BLOCKED_NAMES:
         lead_data.pop("name", None)
 
     # ─────────────────────────────
-    # 🔥 ALWAYS CAPTURE PHONE (FIXED)
+    # 🔥 PHONE EXTRACTION
     # ─────────────────────────────
     phone_match = _normalize_phone(raw_lower)
     if phone_match:
         lead_data["phone"] = phone_match
 
     # ─────────────────────────────
-    # 🔥 BETTER NAME EXTRACTION (FIXED)
+    # 🔥 NAME EXTRACTION
     # ─────────────────────────────
-    extracted_name: str | None = None
     if "name" not in lead_data:
-        # pattern: "my name is harish"
         name_match = re.search(r"(my name is|i am)\s+([a-zA-Z]{3,})", raw_lower)
         if name_match:
-            extracted_name = name_match.group(2).title()
-        else:
-            words = raw_value.split()
-            if len(words) == 1:
-                possible_name = words[0]
-                if _is_valid_name(possible_name):
-                    extracted_name = possible_name.title()
-    if extracted_name:
-        lead_data["name"] = extracted_name
+            lead_data["name"] = name_match.group(2).title()
+        elif len(raw_value.split()) == 1:
+            if _is_valid_name(raw_value):
+                lead_data["name"] = raw_value.title()
 
     # ─────────────────────────────
-    # 🔥 REQUIREMENT CAPTURE
+    # 🔥 REQUIREMENT (STRICT)
     # ─────────────────────────────
     if (
-        len(raw_value) > 5
-        and (
-            intent in {"product_inquiry", "lead_capture", "pricing"}
-            or _looks_like_requirement_or_buying_signal(raw_value)
-        )
+        intent in {"product_inquiry", "lead_capture"}
+        and _looks_like_requirement_or_buying_signal(raw_value)
     ):
-        existing_req = lead_data.get("requirement", "")
-        if not existing_req:
+        if not lead_data.get("requirement"):
             lead_data["requirement"] = raw_value
 
     context_data["lead_data"] = lead_data
 
     # ─────────────────────────────
-    # 🔥 START FLOW
+    # 🔥 DETERMINE MISSING FIELDS (CORE FIX)
+    # ─────────────────────────────
+    missing_fields = [
+        f for f in ["name", "phone"]
+        if not str(lead_data.get(f, "")).strip()
+    ]
+
+    # ─────────────────────────────
+    # 🔥 START FSM ONLY IF VALID SIGNAL
     # ─────────────────────────────
     if fsm_state == LeadFSMState.idle:
 
-        should_start_flow = (
+        should_start = (
             intent in {"lead_capture", "contact"}
             or (
                 intent == "product_inquiry"
                 and _looks_like_requirement_or_buying_signal(raw_value)
-                and len(raw_value.split()) >= 3
             )
         )
-        existing_data = context_data.get("lead_data", {})
 
-        has_name = bool(existing_data.get("name"))
-        has_phone = bool(existing_data.get("phone"))
-        has_requirement = bool(existing_data.get("requirement"))
-
-        # Only block if lead is COMPLETE
-        if has_name and has_phone and has_requirement:
-            should_start_flow = False
-
-        if should_start_flow:
+        if should_start and missing_fields:
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
@@ -1286,48 +1505,37 @@ async def _handle_lead_fsm(
                     payload={"intent": intent},
                 ),
             )
-            existing = context_data.get("lead_data", {})
-            context_data["lead_data"] = {k: v for k, v in existing.items() if v}
-            context_data["next_field"] = required_fields[0]
+
+            context_data["next_field"] = missing_fields[0]
             return fsm_state, context_data
 
     # ─────────────────────────────
-    # 🟡 COLLECTING
+    # 🟡 COLLECTING (DATA-DRIVEN)
     # ─────────────────────────────
     if fsm_state == LeadFSMState.collecting:
 
-        has_name = bool(lead_data.get("name"))
-        has_phone = bool(lead_data.get("phone"))
+        missing_fields = [
+            f for f in ["name", "phone"]
+            if not str(lead_data.get(f, "")).strip()
+        ]
 
-        # 🔥 FLOW CONTROL (FIXED)
-        if has_name and not has_phone:
-            context_data["next_field"] = "phone"
+        if missing_fields:
+            context_data["next_field"] = missing_fields[0]
             return fsm_state, context_data
 
-        if has_phone and not has_name:
-            context_data["next_field"] = "name"
-            return fsm_state, context_data
+        # ✅ ALL REQUIRED CONTACT INFO COLLECTED
+        fsm_state, _ = await transition_fsm(
+            db,
+            FSMTransitionRequest(
+                session=session,
+                from_state=LeadFSMState.collecting,
+                to_state=LeadFSMState.confirming,
+                event_type="all_fields_collected",
+                payload={"lead_keys": list(lead_data.keys())},
+            ),
+        )
 
-        if has_name and has_phone and not lead_data.get("requirement"):
-            context_data["next_field"] = "requirement"
-            return fsm_state, context_data
-
-        if has_name and has_phone:
-            context_data["next_field"] = "confirm"
-
-            fsm_state, _ = await transition_fsm(
-                db,
-                FSMTransitionRequest(
-                    session=session,
-                    from_state=LeadFSMState.collecting,
-                    to_state=LeadFSMState.confirming,
-                    event_type="all_fields_collected",
-                    payload={"lead_keys": list(lead_data.keys())},
-                ),
-            )
-
-            return fsm_state, context_data
-
+        context_data["next_field"] = "confirm"
         return fsm_state, context_data
 
     # ─────────────────────────────
@@ -1366,6 +1574,7 @@ async def _handle_lead_fsm(
         return fsm_state, context_data
 
     return fsm_state, context_data
+
 
 async def _update_analytics(
     db: AsyncSession,
@@ -1491,6 +1700,7 @@ async def _update_analytics(
             extra={"client_id": client_id, "error": str(exc)},
         )
         raise
+
 
 async def enqueue_analytics_event(
     client_id: str,

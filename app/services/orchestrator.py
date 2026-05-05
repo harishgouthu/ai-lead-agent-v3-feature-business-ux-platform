@@ -1364,6 +1364,12 @@ async def _handle_lead_fsm(
                 "email",
                 "email address",
                 "how to contact",
+                "how can i contact",
+                "where can i contact",
+                "how to reach",
+                "how can i reach",
+                "where to call",
+                "how do i reach",
             ]
         )
         should_start = (

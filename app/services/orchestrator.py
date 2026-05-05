@@ -2313,6 +2313,7 @@ async def process_chat_message(
                         "name": func.coalesce(insert(Lead).excluded.name, Lead.name),
                         "requirement": func.coalesce(insert(Lead).excluded.requirement, Lead.requirement),
                         "last_message": func.coalesce(insert(Lead).excluded.last_message, Lead.last_message),
+                        "email": func.coalesce(insert(Lead).excluded.email, Lead.email),
                         "is_repeat": True,
                         "updated_at": func.now(),
                         "lead_type": func.coalesce(insert(Lead).excluded.lead_type, Lead.lead_type),

@@ -57,7 +57,7 @@ INTENT_PROMPT_HINTS = {
 INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
     "pricing": {"pricing"},
     "contact": {"contact"},
-    "services": {"services", "product_detail", "use_cases", "features"},
+    "services": {"product_detail", "use_cases"},
 }
 
 INFO_PATTERN = r"^(what|who|tell|about|explain|define|why|how|can you|i want to know)"
@@ -357,17 +357,35 @@ def _is_weak_retrieval(
     return valid_chunks == 0
 
 def _filter_chunks_by_intent(intent: str, chunks: list[Any]) -> list[Any]:
-    allowed = INTENT_ALLOWED_CHUNK_TYPES.get(str(intent or "").strip().lower())
+    """
+    Filters retrieved chunks based on intent → content_type mapping.
+
+    ✔ Uses INTENT_ALLOWED_CHUNK_TYPES
+    ✔ Gracefully falls back if no match (CRITICAL FIX)
+    ✔ Prevents empty retrieval → avoids bad LLM answers
+    """
+
+    normalized_intent = str(intent or "").strip().lower()
+    allowed = INTENT_ALLOWED_CHUNK_TYPES.get(normalized_intent)
+
+    # 🟢 No restriction → return all chunks
     if not allowed:
         return chunks
 
     filtered: list[Any] = []
+
     for chunk in chunks:
-        chunk_type = str(getattr(chunk, "content_type", "") or "").strip().lower()
+        chunk_type = str(
+            getattr(chunk, "content_type", "") or ""
+        ).strip().lower()
+
         if chunk_type in allowed:
             filtered.append(chunk)
+
+    # 🔥 CRITICAL FIX: fallback instead of returning empty list
     if not filtered:
-        return []
+        return chunks
+
     return filtered
 
 
@@ -1304,6 +1322,8 @@ def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> 
 async def should_trigger_lead_flow(message: str, intent: str) -> bool:
     """Deprecated shim: FSM is the only authority for starting lead flow."""
     return False
+
+
 async def _handle_lead_fsm(
     db: AsyncSession,
     session: ChatSession,
@@ -1315,6 +1335,8 @@ async def _handle_lead_fsm(
     is_low_intent: bool = False,
     skip_llm_trigger: bool = False,
 ) -> tuple[LeadFSMState, dict[str, Any]]:
+
+    import re
 
     fsm_state = session.lead_fsm_state
     context_data = session.context_data or {}
@@ -1331,6 +1353,9 @@ async def _handle_lead_fsm(
 
     required_fields = _get_required_fields(client)
 
+    # 🔥 DB-driven threshold (FIX)
+    lead_score_threshold = getattr(client, "lead_score_threshold", lead_score_threshold)
+
     # ─────────────────────────────
     # 🔒 GLOBAL HARD EXIT
     # ─────────────────────────────
@@ -1341,18 +1366,22 @@ async def _handle_lead_fsm(
         return fsm_state, context_data
 
     # ─────────────────────────────
-    # 🔒 INFORMATIONAL / CHAT EXIT
+    # 🔒 INFORMATIONAL EXIT (SAFE)
     # ─────────────────────────────
+    NON_CONVERSION_INTENTS = {"general", "faq", "about"}
     is_info_query = bool(re.match(INFO_PATTERN, raw_lower))
 
-    if is_info_query or intent in {"general", "faq", "pricing", "about", "services"}:
-        # 🔥 EXIT FSM completely
-        if fsm_state != LeadFSMState.idle:
-            session.lead_fsm_state = LeadFSMState.idle
-            context_data.pop("lead_data", None)
-            context_data.pop("next_field", None)
+    if client.lead_capture_mode != LeadCaptureMode.always:
+        if is_info_query or intent in NON_CONVERSION_INTENTS:
 
-        return LeadFSMState.idle, context_data
+            if fsm_state != LeadFSMState.idle:
+                # ✅ safer reset (no data loss)
+                if not context_data.get("lead_data"):
+                    session.lead_fsm_state = LeadFSMState.idle
+                    context_data.pop("lead_data", None)
+                    context_data.pop("next_field", None)
+
+            return LeadFSMState.idle, context_data
 
     # ─────────────────────────────
     # 📞 PHONE EXTRACTION
@@ -1363,14 +1392,22 @@ async def _handle_lead_fsm(
         context_data.pop("next_field", None)
 
     # ─────────────────────────────
-    # 👤 NAME EXTRACTION (SAFE)
+    # 📧 EMAIL EXTRACTION (NEW FIX)
+    # ─────────────────────────────
+    EMAIL_REGEX = r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-z]{2,}"
+    email_match = re.search(EMAIL_REGEX, raw_value)
+    if email_match:
+        lead_data["email"] = email_match.group()
+
+    # ─────────────────────────────
+    # 👤 NAME EXTRACTION
     # ─────────────────────────────
     if not lead_data.get("name"):
         if len(raw_value.split()) <= 3 and _is_valid_name(raw_value):
             lead_data["name"] = raw_value.title()
 
     # ─────────────────────────────
-    # 📌 REQUIREMENT (STRICT — NO HEURISTIC TRIGGER)
+    # 📌 REQUIREMENT
     # ─────────────────────────────
     if (
         intent in {"product_inquiry", "lead_capture"}
@@ -1385,7 +1422,7 @@ async def _handle_lead_fsm(
     context_data["lead_data"] = lead_data
 
     # ─────────────────────────────
-    # 🚀 FSM START (STRICT CONTROL)
+    # 🚀 FSM START
     # ─────────────────────────────
     if fsm_state == LeadFSMState.idle:
 
@@ -1400,7 +1437,8 @@ async def _handle_lead_fsm(
 
         if should_start:
             missing_fields = [
-                f for f in required_fields if not str(lead_data.get(f, "")).strip()
+                f for f in required_fields
+                if not str(lead_data.get(f, "")).strip()
             ]
 
             if missing_fields:
@@ -1419,12 +1457,13 @@ async def _handle_lead_fsm(
                 return fsm_state, context_data
 
     # ─────────────────────────────
-    # 🧩 COLLECTING STATE
+    # 🧩 COLLECTING
     # ─────────────────────────────
     if fsm_state == LeadFSMState.collecting:
 
         missing_fields = [
-            f for f in required_fields if not str(lead_data.get(f, "")).strip()
+            f for f in required_fields
+            if not str(lead_data.get(f, "")).strip()
         ]
 
         if missing_fields:
@@ -1446,11 +1485,12 @@ async def _handle_lead_fsm(
         return fsm_state, context_data
 
     # ─────────────────────────────
-    # ✅ CONFIRMING STATE
+    # ✅ CONFIRMING
     # ─────────────────────────────
     if fsm_state == LeadFSMState.confirming:
 
-        if any(w in raw_lower for w in ["yes", "confirm", "ok", "sure"]):
+        # ✅ SAFE YES detection (FIXED)
+        if re.search(r"\b(yes|confirm|ok|sure)\b", raw_lower):
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
@@ -1463,7 +1503,8 @@ async def _handle_lead_fsm(
             )
             return fsm_state, context_data
 
-        if any(w in raw_lower for w in ["no", "edit", "change"]):
+        # ✅ SAFE NO detection (FIXED)
+        if re.search(r"\b(no|edit|change)\b", raw_lower):
             context_data["lead_data"] = {}
             context_data["next_field"] = required_fields[0]
 
@@ -1479,6 +1520,7 @@ async def _handle_lead_fsm(
             return fsm_state, context_data
 
     return fsm_state, context_data
+
 async def _update_analytics(
     db: AsyncSession,
     client_id: str,
@@ -1489,40 +1531,31 @@ async def _update_analytics(
     event_id: str | None = None,
 ) -> None:
     """
-    🔥 FINAL PRODUCTION-GRADE (10/10)
-
-    ✔ Atomic UPSERT (no race conditions)
-    ✔ True Redis idempotency (NX)
-    ✔ Safe JSON increment
-    ✔ Division-safe weighted average
-    ✔ Defensive sanitization
-    ✔ Timeout + rollback safe
-    ✔ Observability logs
-    ✔ Production-stable
+    ✔ Atomic UPSERT
+    ✔ Redis idempotency
+    ✔ JSONB-safe increment (FIXED)
+    ✔ Weighted average safe
+    ✔ Production stable
     """
 
     today = date.today()
 
     # ─────────────────────────────────────
-    # 🔴 TRUE ATOMIC IDEMPOTENCY
+    # 🔴 IDEMPOTENCY (SAFE)
     # ─────────────────────────────────────
     try:
         if event_id:
             redis = await get_redis_pool()
-
-            # 🔥 increased TTL (important)
             was_set = await redis.set(event_id, "1", ex=86400, nx=True)
-
             if not was_set:
-                return  # duplicate event → skip safely
-
+                return
     except Exception:
         logger.exception("analytics_idempotency_failed")
 
     # ─────────────────────────────────────
-    # 🔴 Sanitize inputs
+    # 🔴 SANITIZE
     # ─────────────────────────────────────
-    intent = intent if isinstance(intent, str) else "general"
+    intent = str(intent or "general").strip().lower()
     tokens = max(int(total_tokens or 0), 0)
     retrieval = max(int(retrieval_ms or 0), 0)
     leads = 1 if lead_captured else 0
@@ -1542,12 +1575,12 @@ async def _update_analytics(
             index_elements=["client_id", "date"],
             set_={
 
-                # 🔢 atomic counters
+                # 🔢 COUNTERS
                 "total_chats": Analytics.total_chats + 1,
                 "total_tokens": Analytics.total_tokens + tokens,
                 "leads_captured": Analytics.leads_captured + leads,
 
-                # ⚖️ safe weighted average
+                # ⚖️ WEIGHTED AVG (SAFE)
                 "avg_retrieval_ms": func.round(
                     (
                         (func.coalesce(Analytics.avg_retrieval_ms, 0)
@@ -1557,10 +1590,15 @@ async def _update_analytics(
                     / func.greatest(Analytics.total_chats + 1, 1)
                 ),
 
-                # 🧠 SAFE JSON increment
+                # 🧠 FIXED JSONB INCREMENT (CRITICAL)
                 "intent_breakdowns": func.jsonb_set(
-                    func.coalesce(Analytics.intent_breakdowns, cast("{}", JSONB)),
+                    func.coalesce(
+                        Analytics.intent_breakdowns,
+                        cast("{}", JSONB)
+                    ),
                     f'{{{intent}}}',
+
+                    # 🔥 CORRECT CAST CHAIN
                     cast(
                         (
                             func.coalesce(
@@ -1573,15 +1611,14 @@ async def _update_analytics(
                         ),
                         JSONB
                     ),
+
                     True
                 ),
             },
         )
 
-        # 🔴 execute with timeout
         await asyncio.wait_for(db.execute(stmt), timeout=3)
 
-        # 📊 observability (important)
         logger.info(
             "analytics_updated",
             extra={
@@ -1603,7 +1640,6 @@ async def _update_analytics(
             extra={"client_id": client_id, "error": str(exc)},
         )
         raise
-
 
 async def enqueue_analytics_event(
     client_id: str,

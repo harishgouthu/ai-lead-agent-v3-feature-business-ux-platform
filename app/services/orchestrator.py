@@ -2293,7 +2293,30 @@ async def process_chat_message(
             existing_lead = None
             if lead_just_captured and phone and name and not context_data.get("lead_saved"):
                 existing_lead = (await db.execute(select(Lead).where(Lead.client_id == client_id, Lead.phone == phone))).scalars().first()
-                stmt = insert(Lead).values(client_id=client_id, session_id=session_id, name=name, phone=phone, requirement=requirement, source=channel, is_repeat=bool(existing_lead), last_message=requirement, lead_type=context_data.get("lead_type"), lead_score=context_data.get("lead_score"), email=email or None).on_conflict_do_update(index_elements=["client_id", "phone"], set_={"name": func.coalesce(insert(Lead).excluded.name, Lead.name), "requirement": func.coalesce(insert(Lead).excluded.requirement, Lead.requirement), "last_message": func.coalesce(insert(Lead).excluded.last_message, Lead.last_message), "is_repeat": True, "updated_at": func.now(), "lead_type": func.coalesce(insert(Lead).excluded.lead_type, Lead.lead_type), "lead_score": func.coalesce(insert(Lead).excluded.lead_score, Lead.lead_score)})
+                stmt = insert(Lead).values(
+                    client_id=client_id,
+                    session_id=session_id,
+                    name=name,
+                    phone=phone,
+                    requirement=requirement,
+                    source=channel,
+                    is_repeat=bool(existing_lead),
+                    last_message=requirement,
+                    lead_type=context_data.get("lead_type"),
+                    lead_score=context_data.get("lead_score"),
+                    email=email or None,
+                ).on_conflict_do_update(
+                    index_elements=["client_id", "phone"],
+                    set_={
+                        "name": func.coalesce(insert(Lead).excluded.name, Lead.name),
+                        "requirement": func.coalesce(insert(Lead).excluded.requirement, Lead.requirement),
+                        "last_message": func.coalesce(insert(Lead).excluded.last_message, Lead.last_message),
+                        "is_repeat": True,
+                        "updated_at": func.now(),
+                        "lead_type": func.coalesce(insert(Lead).excluded.lead_type, Lead.lead_type),
+                        "lead_score": func.coalesce(insert(Lead).excluded.lead_score, Lead.lead_score),
+                    },
+                )
                 await db.execute(stmt)
                 db.add(LeadFlowEvent(
                     session_id=session_id,

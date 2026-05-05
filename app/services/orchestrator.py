@@ -57,6 +57,7 @@ INTENT_PROMPT_HINTS = {
 INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
     "pricing": {"pricing"},
     "contact": {"contact"},
+    "contact_info": {"contact"},
     "services": {"product_detail", "use_cases"},
 }
 
@@ -303,6 +304,22 @@ def _is_weak_retrieval(
         return True
 
     normalized_intent = str(intent or "").strip().lower()
+
+    INFO_CONTACT_PATTERNS = [
+        r"(contact details|phone number|email id|address|office location)",
+    ]
+
+    LEAD_CONTACT_PATTERNS = [
+        r"(call me|contact me|reach me|schedule call|book call)",
+    ]
+
+    msg = normalized_message
+
+    if any(re.search(p, msg) for p in INFO_CONTACT_PATTERNS):
+        return "contact_info"
+
+    if any(re.search(p, msg) for p in LEAD_CONTACT_PATTERNS):
+        return "lead_capture"
 
     # ─────────────────────────────
     # 🔥 TRUST SHORT ANSWERS FOR SPECIFIC INTENTS
@@ -673,6 +690,22 @@ def _apply_intent_correction(intent: str, message: str) -> str:
 
     normalized_intent = str(intent or "").strip().lower()
 
+    INFO_CONTACT_PATTERNS = [
+        r"(contact details|phone number|email id|address|office location)",
+    ]
+
+    LEAD_CONTACT_PATTERNS = [
+        r"(call me|contact me|reach me|schedule call|book call)",
+    ]
+
+    msg = normalized_message
+
+    if any(re.search(p, msg) for p in INFO_CONTACT_PATTERNS):
+        return "contact_info"
+
+    if any(re.search(p, msg) for p in LEAD_CONTACT_PATTERNS):
+        return "lead_capture"
+
     # ─────────────────────────────
     # 🔒 INFORMATIONAL (HARD OVERRIDE)
     # ─────────────────────────────
@@ -926,6 +959,9 @@ def detect_content_type(intent: str, message: str) -> ContentTypeEnum:
 
     if intent == "faq":
         return ContentTypeEnum.faq
+
+    if intent == "contact_info":
+        return ContentTypeEnum.contact
 
     if intent == "contact":
         return ContentTypeEnum.contact
@@ -1283,7 +1319,7 @@ def _build_fsm_reply(
         if next_field == "name":
             return "Great 👍 Could you share your name?"
 
-        if next_field == "phone":
+        if next_field == "phone" and not lead_data.get("phone"):
             return "Thanks. Could you share your phone number?"
 
         # 🟡 fallback (in case next_field missing)
@@ -1370,7 +1406,7 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     # 🔒 BLOCK NORMAL QUERIES (CRITICAL FIX)
     # ─────────────────────────────
-    BLOCK_INTENTS = {"general", "faq", "about", "services", "pricing"}
+    BLOCK_INTENTS = {"general", "faq", "about", "services", "pricing", "contact_info"}
 
     if fsm_state == LeadFSMState.idle:
         if intent in BLOCK_INTENTS:
@@ -1388,6 +1424,28 @@ async def _handle_lead_fsm(
     phone_match = _normalize_phone(raw_lower)
     if phone_match:
         lead_data["phone"] = phone_match
+
+        missing_fields = [
+            f for f in required_fields
+            if not str(lead_data.get(f, "")).strip()
+        ]
+
+        if missing_fields:
+            context_data["next_field"] = missing_fields[0]
+            return fsm_state, context_data
+
+        fsm_state, _ = await transition_fsm(
+            db,
+            FSMTransitionRequest(
+                session=session,
+                from_state=LeadFSMState.collecting,
+                to_state=LeadFSMState.confirming,
+                event_type="all_fields_collected",
+            ),
+        )
+
+        context_data["next_field"] = "confirm"
+        return fsm_state, context_data
 
     # ─────────────────────────────
     # 📧 EMAIL EXTRACTION
@@ -2124,7 +2182,26 @@ async def process_chat_message(
                 ContentTypeEnum.documents,
             }
 
-            if not skip_fsm:
+            if session.lead_fsm_state == LeadFSMState.idle and clean_message_lower in {"yes", "ok", "okay"}:
+                return ChatResponse(
+                    session_id=session_id,
+                    message=context_data.get("last_bot_message") or SAFE_FALLBACK_MESSAGE,
+                    intent="general",
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
+
+            should_run_fsm = (
+                not skip_fsm
+                and (
+                    session.lead_fsm_state != LeadFSMState.idle
+                    or lead_score >= threshold
+                )
+            )
+
+            if should_run_fsm:
                 prev_fsm_state = session.lead_fsm_state
                 _, new_context = await _handle_lead_fsm(
                     db=db,
@@ -2194,6 +2271,17 @@ async def process_chat_message(
                     is_lead_captured=False,
                     lead_data=context_data.get("lead_data", {}),
                 )
+            if final_intent == "contact_info":
+                return ChatResponse(
+                    session_id=session_id,
+                    message=_get_contact_details_response(client),
+                    intent="contact",
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
+
             retrieved_chunks: list[dict[str, Any]] = []
             retrieved_chunk_ids: list[int] = []
             retrieval_trace_id: int | None = None

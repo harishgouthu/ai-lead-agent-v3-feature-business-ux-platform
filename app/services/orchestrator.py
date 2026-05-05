@@ -56,6 +56,8 @@ INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
     "services": {"services", "product_detail", "use_cases", "features"},
 }
 
+INFO_PATTERN = r"^(what|who|tell|about|explain|define|why|how|can you|i want to know)"
+
 EXPLICIT_LEAD_PHRASES = {
     "call me",
     "contact me",
@@ -550,7 +552,7 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
     # ─────────────────────────────
     # 🔴 HARD BLOCK: informational queries
     # ─────────────────────────────
-    if re.match(r"^(what|who|tell|about|explain|define|why|how)\b", text):
+    if re.match(INFO_PATTERN, text):
         return False
 
     # ─────────────────────────────
@@ -649,7 +651,7 @@ def _apply_intent_correction(intent: str, message: str) -> str:
     # 🔒 INFORMATIONAL (HARD OVERRIDE)
     # ─────────────────────────────
     INFORMATIONAL_PATTERNS = [
-        r"^(what|who|tell|about|explain|define|why|how)\b",
+        INFO_PATTERN,
         r"^(can you|could you|i want to know|do you know)\b",
 
         # Hindi
@@ -734,39 +736,14 @@ def _build_retrieval_query(
     requirement: str | None,
     context_data: dict[str, Any] | None = None
 ) -> str:
-    import re
 
-    context_data = context_data or {}
     clean_message = str(message or "").strip().lower()
-    lead_requirement = str(
-        context_data.get("lead_data", {}).get("requirement") or requirement or ""
-    ).strip().lower()
+    requirement_text = str(requirement or "").strip().lower()
 
-    name = str(context_data.get("last_known_name") or "").strip()
-    if name:
-        clean_message = re.sub(
-            rf"\b{re.escape(name.lower())}\b",
-            "",
-            clean_message,
-            flags=re.IGNORECASE,
-        ).strip()
+    if requirement_text:
+        return requirement_text[:300]
 
-    query_source = lead_requirement if lead_requirement else clean_message
-    combined = re.sub(r"\s+", " ", query_source).strip()
-
-    tokens: list[str] = []
-    seen: set[str] = set()
-    for token in combined.split():
-        token_clean = token.strip()
-        if token_clean and token_clean not in seen:
-            seen.add(token_clean)
-            tokens.append(token_clean)
-
-    if len(tokens) > 25:
-        tokens = tokens[:25]
-
-    final_query = " ".join(tokens)
-    return final_query or clean_message[:300]
+    return clean_message[:300]
 
 def _update_intent_history(
     context_data: dict[str, Any],
@@ -1319,7 +1296,7 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     is_info_query = bool(
         re.match(
-            r"^(what|who|tell|about|explain|define|why|how|can you|could you|i want to know)",
+            INFO_PATTERN,
             raw_lower,
         )
     )
@@ -2080,8 +2057,10 @@ async def process_chat_message(
 
             raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
             final_intent = _apply_intent_correction(_normalize_intent(raw_intent), clean_message)
+            if context_data.get("post_capture"):
+                final_intent = "general"
             # 🔒 HARD INFORMATIONAL SAFETY (CRITICAL)
-            if re.match(r"^(what|who|tell|about|explain|define|why|how|can you|i want to know)\b", clean_message_lower):
+            if re.match(INFO_PATTERN, clean_message_lower):
                 final_intent = "general"
 
             lead_keywords = [str(k).strip().lower() for k in (getattr(client, "lead_keywords", None) or []) if str(k).strip()]
@@ -2089,7 +2068,10 @@ async def process_chat_message(
                 _ = any(re.search(rf"\b{re.escape(k)}\b", clean_message_lower) for k in lead_keywords)
 
             intent_history = _update_intent_history(context_data, final_intent)
-            scoring_message = str(context_data.get("lead_data", {}).get("requirement") or "").strip() or clean_message
+            scoring_message = (
+                context_data.get("lead_data", {}).get("requirement")
+                or clean_message
+            )
             lead_score = _compute_lead_score(scoring_message, final_intent, intent_history)
             context_data["lead_score"] = lead_score
             context_data["lead_type"] = "HOT" if lead_score >= 80 else "WARM" if lead_score >= 50 else "COLD"
@@ -2097,7 +2079,7 @@ async def process_chat_message(
 
             threshold = getattr(client, "lead_score_threshold", 70)
 
-            new_state, new_context = await _handle_lead_fsm(
+            _, new_context = await _handle_lead_fsm(
                 db=db,
                 session=session,
                 message=clean_message,
@@ -2108,7 +2090,6 @@ async def process_chat_message(
                 is_low_intent=False,
                 skip_llm_trigger=False,
             )
-            session.lead_fsm_state = new_state
             session.context_data = new_context
             context_data = new_context
 
@@ -2217,7 +2198,8 @@ async def process_chat_message(
                     and context_data.get("lead_score", 0) >= 80
                     and "arrange a quick call" not in assistant_text.lower()
                     and final_intent not in {"general", "contact"}
-                    and not re.match(r"^(what|who|tell|about|explain|define|why|how)", clean_message_lower)
+                    and not re.match(INFO_PATTERN, clean_message_lower)
+                    and not context_data.get("post_capture")
             )
             if should_add_cta:
                 assistant_text += "\n\nWould you like me to arrange a quick call right now?"
@@ -2249,7 +2231,6 @@ async def process_chat_message(
                 await db.execute(stmt)
                 context_data["lead_saved"] = True
                 context_data["post_capture"] = True
-                _safe_update_lead_values(context_data.setdefault("last_captured_lead", {}), captured_lead_data)
                 if phone:
                     context_data["last_known_phone"] = phone
                 if name:
@@ -2257,9 +2238,6 @@ async def process_chat_message(
                 context_data["lead_data"] = {}
                 context_data.pop("next_field", None)
                 context_data.pop("validation_error", None)
-
-            if lead_just_captured:
-                session.lead_fsm_state = LeadFSMState.idle
 
             session.context_data = context_data
             await db.commit()

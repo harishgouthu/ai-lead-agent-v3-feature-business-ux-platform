@@ -1410,7 +1410,7 @@ async def _handle_lead_fsm(
     # 📌 REQUIREMENT
     # ─────────────────────────────
     if (
-        intent in {"product_inquiry", "lead_capture"}
+        lead_score >= 50
         and len(raw_value.split()) >= 3
         and not _is_weak_requirement_text(raw_value)
     ):

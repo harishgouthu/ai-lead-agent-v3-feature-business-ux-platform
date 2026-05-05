@@ -1327,7 +1327,6 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
     """Deprecated shim: FSM is the only authority for starting lead flow."""
     return False
 
-
 async def _handle_lead_fsm(
     db: AsyncSession,
     session: ChatSession,
@@ -1357,11 +1356,10 @@ async def _handle_lead_fsm(
 
     required_fields = _get_required_fields(client)
 
-    # 🔥 DB-driven threshold (FIX)
     lead_score_threshold = getattr(client, "lead_score_threshold", lead_score_threshold)
 
     # ─────────────────────────────
-    # 🔒 GLOBAL HARD EXIT
+    # 🔒 GLOBAL EXIT
     # ─────────────────────────────
     if client.lead_capture_mode == LeadCaptureMode.disabled:
         return LeadFSMState.idle, context_data
@@ -1370,33 +1368,29 @@ async def _handle_lead_fsm(
         return fsm_state, context_data
 
     # ─────────────────────────────
-    # 🔒 INFORMATIONAL EXIT (SAFE)
+    # 🔒 BLOCK NORMAL QUERIES (CRITICAL FIX)
     # ─────────────────────────────
-    NON_CONVERSION_INTENTS = {"general", "faq", "about"}
-    is_info_query = bool(re.match(INFO_PATTERN, raw_lower))
+    BLOCK_INTENTS = {"general", "faq", "about", "services", "pricing"}
 
-    if client.lead_capture_mode != LeadCaptureMode.always:
-        if is_info_query or intent in NON_CONVERSION_INTENTS:
-
-            if fsm_state != LeadFSMState.idle:
-                # ✅ safer reset (no data loss)
-                if not context_data.get("lead_data"):
-                    session.lead_fsm_state = LeadFSMState.idle
-                    context_data.pop("lead_data", None)
-                    context_data.pop("next_field", None)
-
+    if fsm_state == LeadFSMState.idle:
+        if intent in BLOCK_INTENTS:
             return LeadFSMState.idle, context_data
 
     # ─────────────────────────────
-    # 📞 PHONE EXTRACTION
+    # ❌ IGNORE CONFIRMATION WORDS IN COLLECTION
+    # ─────────────────────────────
+    if raw_lower in {"yes", "ok", "okay"} and fsm_state == LeadFSMState.collecting:
+        return fsm_state, context_data
+
+    # ─────────────────────────────
+    # 📞 PHONE EXTRACTION (FIXED)
     # ─────────────────────────────
     phone_match = _normalize_phone(raw_lower)
     if phone_match:
         lead_data["phone"] = phone_match
-        context_data.pop("next_field", None)
 
     # ─────────────────────────────
-    # 📧 EMAIL EXTRACTION (NEW FIX)
+    # 📧 EMAIL EXTRACTION
     # ─────────────────────────────
     EMAIL_REGEX = r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-z]{2,}"
     email_match = re.search(EMAIL_REGEX, raw_value)
@@ -1406,10 +1400,10 @@ async def _handle_lead_fsm(
             lead_data["email"] = email
 
     # ─────────────────────────────
-    # 👤 NAME EXTRACTION
+    # 👤 NAME EXTRACTION (STRICT FIX)
     # ─────────────────────────────
     if not lead_data.get("name"):
-        if len(raw_value.split()) <= 3 and _is_valid_name(raw_value):
+        if _is_valid_name(raw_value) and raw_lower not in {"yes", "ok", "okay"}:
             lead_data["name"] = raw_value.title()
 
     # ─────────────────────────────
@@ -1428,7 +1422,7 @@ async def _handle_lead_fsm(
     context_data["lead_data"] = lead_data
 
     # ─────────────────────────────
-    # 🚀 FSM START
+    # 🚀 FSM START (FIXED LOGIC)
     # ─────────────────────────────
     if fsm_state == LeadFSMState.idle:
 
@@ -1438,7 +1432,14 @@ async def _handle_lead_fsm(
             should_start = True
 
         elif client.lead_capture_mode == LeadCaptureMode.intent:
-            if lead_score >= lead_score_threshold:
+            STRONG_INTENTS = {"contact", "lead_capture"}
+
+            if intent in STRONG_INTENTS:
+                should_start = True
+            elif (
+                lead_score >= lead_score_threshold
+                and _looks_like_requirement_or_buying_signal(raw_lower)
+            ):
                 should_start = True
 
         if should_start:
@@ -1463,7 +1464,7 @@ async def _handle_lead_fsm(
                 return fsm_state, context_data
 
     # ─────────────────────────────
-    # 🧩 COLLECTING
+    # 🧩 COLLECTING (FIXED FLOW)
     # ─────────────────────────────
     if fsm_state == LeadFSMState.collecting:
 
@@ -1476,6 +1477,7 @@ async def _handle_lead_fsm(
             context_data["next_field"] = missing_fields[0]
             return fsm_state, context_data
 
+        # 🔥 move to confirming when complete
         fsm_state, _ = await transition_fsm(
             db,
             FSMTransitionRequest(
@@ -1495,7 +1497,6 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     if fsm_state == LeadFSMState.confirming:
 
-        # ✅ SAFE YES detection (FIXED)
         if re.search(r"\b(yes|confirm|ok|sure)\b", raw_lower):
             fsm_state, _ = await transition_fsm(
                 db,
@@ -1509,7 +1510,6 @@ async def _handle_lead_fsm(
             )
             return fsm_state, context_data
 
-        # ✅ SAFE NO detection (FIXED)
         if re.search(r"\b(no|edit|change)\b", raw_lower):
             context_data["lead_data"] = {}
             context_data["next_field"] = required_fields[0]

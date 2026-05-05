@@ -872,6 +872,45 @@ def _compute_lead_score(message: str, intent: str, intent_history: list[str]) ->
     # ─────────────────────────────
     return max(0, min(int(score), 100))
 
+
+from app.db.models import ContentTypeEnum
+
+def detect_content_type(intent: str, message: str) -> ContentTypeEnum:
+    text = message.lower()
+
+    # 🔥 Advanced semantic detection
+    if any(w in text for w in ["how to start", "process", "steps", "register"]):
+        return ContentTypeEnum.onboarding
+
+    if any(w in text for w in ["issue", "error", "not working", "problem", "failed"]):
+        return ContentTypeEnum.troubleshooting
+
+    if any(w in text for w in ["example", "case", "use case", "scenario"]):
+        return ContentTypeEnum.use_cases
+
+    if any(w in text for w in ["pdf", "doc", "document", "brochure"]):
+        return ContentTypeEnum.documents
+
+    # 🔽 Standard mapping
+    if intent in {"services", "product_inquiry"}:
+        return ContentTypeEnum.product_detail
+
+    if intent == "pricing":
+        return ContentTypeEnum.pricing
+
+    if intent == "faq":
+        return ContentTypeEnum.faq
+
+    if intent == "contact":
+        return ContentTypeEnum.contact
+
+    if intent == "about":
+        return ContentTypeEnum.about
+
+    return ContentTypeEnum.general
+
+
+
 def _build_weak_retrieval_response(
     intent: str,
     client_name: str,
@@ -1261,8 +1300,6 @@ def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> 
 async def should_trigger_lead_flow(message: str, intent: str) -> bool:
     """Deprecated shim: FSM is the only authority for starting lead flow."""
     return False
-
-# ── FSM handler ────────────────────────────────────────────────────────────────
 async def _handle_lead_fsm(
     db: AsyncSession,
     session: ChatSession,
@@ -1282,136 +1319,80 @@ async def _handle_lead_fsm(
         context_data = {}
         session.context_data = context_data
 
-    # ─────────────────────────────
-    # 🔒 HARD EXIT CONDITIONS
-    # ─────────────────────────────
-    if client.lead_capture_mode == LeadCaptureMode.disabled or fsm_state == LeadFSMState.captured:
-        return fsm_state, context_data
-
     raw_value = str(message or "").strip()
     raw_lower = raw_value.lower()
 
-    # ─────────────────────────────
-    # 🔒 INFORMATIONAL GUARD (FIRST — DO NOT TRUST INTENT)
-    # ─────────────────────────────
-    is_info_query = bool(
-        re.match(
-            INFO_PATTERN,
-            raw_lower,
-        )
-    )
-
-    if is_info_query:
-        return fsm_state, context_data
-
-    # ─────────────────────────────
-    # 🔒 GENERAL INTENT SAFE EXIT
-    # ─────────────────────────────
-    if intent == "general":
-        return fsm_state, context_data
-
-    # ─────────────────────────────
-    # 🧾 INIT LEAD DATA
-    # ─────────────────────────────
     context_data.setdefault("lead_data", {})
     lead_data = context_data["lead_data"]
 
     required_fields = _get_required_fields(client)
 
     # ─────────────────────────────
-    # 🧠 CLEAN INVALID NAME
+    # 🔒 GLOBAL HARD EXIT
     # ─────────────────────────────
-    BLOCKED_NAMES = {"yes", "no", "ok", "okay", "hi", "hello", "hey", "fine", "sure"}
-    if str(lead_data.get("name", "")).lower() in BLOCKED_NAMES:
-        lead_data.pop("name", None)
+    if client.lead_capture_mode == LeadCaptureMode.disabled:
+        return LeadFSMState.idle, context_data
+
+    if fsm_state == LeadFSMState.captured:
+        return fsm_state, context_data
 
     # ─────────────────────────────
-    # 📞 PHONE EXTRACTION + LOOP FIX
+    # 🔒 INFORMATIONAL / CHAT EXIT
+    # ─────────────────────────────
+    is_info_query = bool(re.match(INFO_PATTERN, raw_lower))
+
+    if is_info_query or intent in {"general", "faq", "pricing", "about", "services"}:
+        # 🔥 EXIT FSM completely
+        if fsm_state != LeadFSMState.idle:
+            session.lead_fsm_state = LeadFSMState.idle
+            context_data.pop("lead_data", None)
+            context_data.pop("next_field", None)
+
+        return LeadFSMState.idle, context_data
+
+    # ─────────────────────────────
+    # 📞 PHONE EXTRACTION
     # ─────────────────────────────
     phone_match = _normalize_phone(raw_lower)
     if phone_match:
         lead_data["phone"] = phone_match
-
-        # 🔥 FIX: prevent repeated phone ask
-        if context_data.get("next_field") == "phone":
-            context_data.pop("next_field", None)
+        context_data.pop("next_field", None)
 
     # ─────────────────────────────
-    # 👤 NAME EXTRACTION
+    # 👤 NAME EXTRACTION (SAFE)
     # ─────────────────────────────
-    name_match = re.search(r"(?:my name is|i am)\s+([a-zA-Z\s]{3,})", raw_value, flags=re.IGNORECASE)
-
-    if name_match and not lead_data.get("name"):
-        extracted = " ".join(name_match.group(1).split())
-        lowered = extracted.lower()
-
-        if (
-            len(extracted.split()) <= 3
-            and _is_valid_name(extracted)
-            and not any(w in lowered for w in ["looking", "need", "want"])
-        ):
-            lead_data["name"] = extracted.title()
-
-    elif len(raw_value.split()) <= 3 and not lead_data.get("name"):
-        extracted = " ".join(raw_value.split())
-        lowered = extracted.lower()
-
-        if _is_valid_name(extracted) and not any(w in lowered for w in ["looking", "need", "want"]):
-            lead_data["name"] = extracted.title()
+    if not lead_data.get("name"):
+        if len(raw_value.split()) <= 3 and _is_valid_name(raw_value):
+            lead_data["name"] = raw_value.title()
 
     # ─────────────────────────────
-    # 📌 REQUIREMENT CAPTURE (STRICT)
+    # 📌 REQUIREMENT (STRICT — NO HEURISTIC TRIGGER)
     # ─────────────────────────────
     if (
         intent in {"product_inquiry", "lead_capture"}
-        and _looks_like_requirement_or_buying_signal(raw_value)
+        and len(raw_value.split()) >= 3
         and not _is_weak_requirement_text(raw_value)
-        and (
-            len(raw_value.split()) >= 3
-            or re.match(r"^\d+\s*(bhk|users?|seats?)$", raw_lower)
-        )
     ):
         existing = str(lead_data.get("requirement") or "").strip()
 
-        if not existing:
-            lead_data["requirement"] = raw_value
-
-        elif len(raw_value.split()) > len(existing.split()):
+        if not existing or len(raw_value.split()) > len(existing.split()):
             lead_data["requirement"] = raw_value
 
     context_data["lead_data"] = lead_data
 
     # ─────────────────────────────
-    # 🚀 FSM START LOGIC (STRICT)
+    # 🚀 FSM START (STRICT CONTROL)
     # ─────────────────────────────
     if fsm_state == LeadFSMState.idle:
 
-        is_contact_action = any(
-            re.search(rf"\b{re.escape(k)}\b", raw_lower)
-            for k in EXPLICIT_LEAD_PHRASES
-        )
+        should_start = False
 
-        is_informational_contact = bool(
-            re.search(
-                r"(contact|reach|call|email).*(how|where)|"
-                r"(how|where).*(contact|reach|call|email)",
-                raw_lower,
-            )
-        )
+        if client.lead_capture_mode == LeadCaptureMode.always:
+            should_start = True
 
-        should_start = (
-            not is_info_query
-            and not is_informational_contact
-            and (
-                intent == "lead_capture"
-                or is_contact_action
-                or (
-                    intent == "product_inquiry"
-                    and _looks_like_requirement_or_buying_signal(raw_value)
-                    and len(raw_value.split()) >= 3
-                )
-            )
-        )
+        elif client.lead_capture_mode == LeadCaptureMode.intent:
+            if intent == "lead_capture" and lead_score >= lead_score_threshold:
+                should_start = True
 
         if should_start:
             missing_fields = [
@@ -1437,6 +1418,7 @@ async def _handle_lead_fsm(
     # 🧩 COLLECTING STATE
     # ─────────────────────────────
     if fsm_state == LeadFSMState.collecting:
+
         missing_fields = [
             f for f in required_fields if not str(lead_data.get(f, "")).strip()
         ]
@@ -1493,7 +1475,6 @@ async def _handle_lead_fsm(
             return fsm_state, context_data
 
     return fsm_state, context_data
-
 async def _update_analytics(
     db: AsyncSession,
     client_id: str,
@@ -2057,6 +2038,8 @@ async def process_chat_message(
 
             raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
             final_intent = _apply_intent_correction(_normalize_intent(raw_intent), clean_message)
+            content_type = detect_content_type(final_intent, message)
+            context_data["content_type"] = content_type
             if context_data.get("post_capture"):
                 final_intent = "general"
             # 🔒 HARD INFORMATIONAL SAFETY (CRITICAL)
@@ -2079,19 +2062,32 @@ async def process_chat_message(
 
             threshold = getattr(client, "lead_score_threshold", 70)
 
-            _, new_context = await _handle_lead_fsm(
-                db=db,
-                session=session,
-                message=clean_message,
-                intent=final_intent,
-                client=client,
-                lead_score=lead_score,
-                lead_score_threshold=threshold,
-                is_low_intent=False,
-                skip_llm_trigger=False,
-            )
-            session.context_data = new_context
-            context_data = new_context
+            # 🔥 NEW: decide whether to skip FSM
+            skip_fsm = content_type in {
+                ContentTypeEnum.product_detail,
+                ContentTypeEnum.pricing,
+                ContentTypeEnum.faq,
+                ContentTypeEnum.about,
+                ContentTypeEnum.onboarding,
+                ContentTypeEnum.troubleshooting,
+                ContentTypeEnum.use_cases,
+                ContentTypeEnum.documents,
+            }
+
+            if not skip_fsm:
+                _, new_context = await _handle_lead_fsm(
+                    db=db,
+                    session=session,
+                    message=clean_message,
+                    intent=final_intent,
+                    client=client,
+                    lead_score=lead_score,
+                    lead_score_threshold=threshold,
+                    is_low_intent=False,
+                    skip_llm_trigger=False,
+                )
+                session.context_data = new_context
+                context_data = new_context
 
             # Hard FSM priority: active FSM must reply and return before retrieval/LLM.
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:

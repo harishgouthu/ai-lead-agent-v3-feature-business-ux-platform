@@ -191,3 +191,44 @@ async def complete(prompt: str, fallback_message: str) -> str:
     if response is None:
         logger.info("LLM falling back to client fallback_message.")
     return response or fallback_message
+
+
+import json
+
+
+
+async def extract_signals_llm(message: str) -> dict:
+    prompt = f"""
+You are an AI that extracts structured data from user messages.
+
+Return JSON only.
+
+Message: "{message}"
+
+Extract:
+- intent (general, product_inquiry, pricing, contact, lead)
+- lead_score (0 to 1)
+- language (en, hi, te, etc.)
+- entities:
+    - property_type (e.g., 2bhk)
+    - location (if any)
+    - budget (if any)
+
+Rules:
+- If user shows buying intent → lead_score > 0.6
+- If just asking info → lead_score < 0.4
+
+Output JSON only.
+"""
+
+    response = await complete(prompt)
+
+    try:
+        return json.loads(response)
+    except:
+        return {
+            "intent": "general",
+            "lead_score": 0.0,
+            "language": "en",
+            "entities": {}
+        }

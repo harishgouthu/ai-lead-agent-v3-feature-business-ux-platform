@@ -1305,6 +1305,13 @@ async def _handle_lead_fsm(
     if intent == "general":
         return fsm_state, context_data
 
+    is_info_query = bool(
+        re.search(r"\b(what|tell|about|explain|define|why|how)\b", raw_lower)
+    )
+
+    if is_info_query:
+        return fsm_state, context_data
+
     context_data.setdefault("lead_data", {})
     lead_data = context_data["lead_data"]
 
@@ -1329,7 +1336,11 @@ async def _handle_lead_fsm(
         if _is_valid_name(extracted) and not any(w in lowered for w in ["looking", "need", "want"]):
             lead_data["name"] = extracted.title()
 
-    if intent in {"product_inquiry", "lead_capture"} and _looks_like_requirement_or_buying_signal(raw_value):
+    if (
+        intent in {"product_inquiry", "lead_capture"}
+        and _looks_like_requirement_or_buying_signal(raw_value)
+        and len(raw_value.split()) >= 3
+    ):
         existing = str(lead_data.get("requirement") or "").strip()
         if not existing:
             lead_data["requirement"] = raw_value
@@ -1346,8 +1357,13 @@ async def _handle_lead_fsm(
         is_informational_contact = any(
             re.search(rf"\b{kw}\b", raw_lower)
             for kw in [
-                "contact details", "contact number", "contact info",
-                "phone number", "email", "email address"
+                "contact details",
+                "contact number",
+                "contact info",
+                "phone number",
+                "email",
+                "email address",
+                "how to contact",
             ]
         )
         should_start = (

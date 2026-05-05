@@ -1397,7 +1397,9 @@ async def _handle_lead_fsm(
     EMAIL_REGEX = r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-z]{2,}"
     email_match = re.search(EMAIL_REGEX, raw_value)
     if email_match:
-        lead_data["email"] = email_match.group()
+        email = email_match.group()
+        if len(email) <= 254:
+            lead_data["email"] = email
 
     # ─────────────────────────────
     # 👤 NAME EXTRACTION

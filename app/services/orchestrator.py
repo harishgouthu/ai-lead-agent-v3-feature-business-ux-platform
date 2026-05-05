@@ -1418,10 +1418,6 @@ async def _handle_lead_fsm(
         context_data = {}
         session.context_data = context_data
 
-    # 🔴 HARD GUARD: NEVER start FSM for general queries
-    if intent == "general":
-        return fsm_state, context_data
-
     if client.lead_capture_mode == LeadCaptureMode.disabled:
         return fsm_state, context_data
 
@@ -1454,21 +1450,26 @@ async def _handle_lead_fsm(
     # 🔥 NAME EXTRACTION
     # ─────────────────────────────
     if "name" not in lead_data:
-        name_match = re.search(r"(my name is|i am)\s+([a-zA-Z]{3,})", raw_lower)
+        name_match = re.search(r"(my name is|i am)\s+([a-zA-Z\s]{3,})", raw_lower)
         if name_match:
-            lead_data["name"] = name_match.group(2).title()
+            extracted_name = " ".join(name_match.group(2).split())
+            if _is_valid_name(extracted_name):
+                lead_data["name"] = extracted_name.title()
         elif len(raw_value.split()) == 1:
             if _is_valid_name(raw_value):
                 lead_data["name"] = raw_value.title()
 
     # ─────────────────────────────
-    # 🔥 REQUIREMENT (STRICT)
+    # 🔥 REQUIREMENT (FSM-OWNED, REPLACE-ONLY)
     # ─────────────────────────────
     if (
         intent in {"product_inquiry", "lead_capture"}
         and _looks_like_requirement_or_buying_signal(raw_value)
     ):
-        if not lead_data.get("requirement"):
+        existing_requirement = str(lead_data.get("requirement") or "").strip()
+        if not existing_requirement:
+            lead_data["requirement"] = raw_value
+        elif len(raw_value.split()) > len(existing_requirement.split()):
             lead_data["requirement"] = raw_value
 
     context_data["lead_data"] = lead_data
@@ -1486,8 +1487,10 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     if fsm_state == LeadFSMState.idle:
 
+        is_contact_action = any(keyword in raw_lower for keyword in EXPLICIT_LEAD_PHRASES)
         should_start = (
-            intent in {"lead_capture", "contact"}
+            intent == "lead_capture"
+            or is_contact_action
             or (
                 intent == "product_inquiry"
                 and _looks_like_requirement_or_buying_signal(raw_value)
@@ -1543,7 +1546,7 @@ async def _handle_lead_fsm(
     # ─────────────────────────────
     if fsm_state == LeadFSMState.confirming:
 
-        if raw_lower in {"yes", "y", "confirm", "ok", "sure"}:
+        if any(word in raw_lower for word in ["yes", "confirm", "ok", "sure"]):
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
@@ -1556,7 +1559,7 @@ async def _handle_lead_fsm(
             )
             return fsm_state, context_data
 
-        elif raw_lower in {"no", "n", "edit", "change"}:
+        elif any(word in raw_lower for word in ["no", "edit", "change"]):
             context_data["lead_data"] = {}
             context_data["next_field"] = required_fields[0]
 
@@ -2109,7 +2112,6 @@ async def process_chat_message(
                 await db.flush()
 
             session_id = str(session.id)
-            prev_fsm_state = session.lead_fsm_state
             context_data = _safe_context_ref(session)
 
             if not clean_message or not message_tokens:
@@ -2147,31 +2149,17 @@ async def process_chat_message(
             final_intent = _apply_intent_correction(_normalize_intent(raw_intent), clean_message)
 
             lead_keywords = [str(k).strip().lower() for k in (getattr(client, "lead_keywords", None) or []) if str(k).strip()]
-            if lead_keywords and final_intent not in {"lead_capture", "contact"} and any(re.search(rf"\b{re.escape(k)}\b", clean_message_lower) for k in lead_keywords):
+            if lead_keywords and final_intent != "lead_capture" and any(re.search(rf"\b{re.escape(k)}\b", clean_message_lower) for k in lead_keywords):
                 final_intent = "product_inquiry"
 
-            previous_requirement = str(context_data.get("lead_requirement") or "").strip()
-            if final_intent in {"product_inquiry", "lead_capture", "pricing"} and len(message_tokens) > 2 and _looks_like_requirement_or_buying_signal(clean_message):
-                if not previous_requirement or len(clean_message.split()) > len(previous_requirement.split()):
-                    context_data["lead_requirement"] = clean_message.strip()
-
             intent_history = _update_intent_history(context_data, final_intent)
-            scoring_message = context_data.get("lead_requirement") or clean_message
+            scoring_message = str(context_data.get("lead_data", {}).get("requirement") or "").strip() or clean_message
             lead_score = _compute_lead_score(scoring_message, final_intent, intent_history)
             context_data["lead_score"] = lead_score
             context_data["lead_type"] = "HOT" if lead_score >= 80 else "WARM" if lead_score >= 50 else "COLD"
             context_data["last_intent"] = final_intent
 
             threshold = getattr(client, "lead_score_threshold", 70)
-            if session.lead_fsm_state == LeadFSMState.idle:
-                is_strong_intent = final_intent in {"contact", "lead_capture"}
-                is_escalatable = (
-                    final_intent in {"product_inquiry", "pricing"}
-                    and len(clean_message.split()) >= 3
-                    and _should_escalate_to_lead_capture(intent_history, final_intent, clean_message)
-                )
-                if is_strong_intent or is_escalatable:
-                    final_intent = "lead_capture"
 
             new_state, new_context = await _handle_lead_fsm(
                 db=db,
@@ -2235,22 +2223,12 @@ async def process_chat_message(
             retrieved_chunk_ids: list[int] = []
             retrieval_trace_id: int | None = None
             skip_retrieval = (
-                final_intent in {"lead_capture"}
-                or prev_fsm_state != LeadFSMState.idle
-                or session.lead_fsm_state != LeadFSMState.idle
+                session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}
+                or final_intent == "lead_capture"
             )
 
             lead_data = context_data.get("last_captured_lead") or context_data.get("lead_data", {}) or {}
-            raw_value = clean_message
-            existing_req = lead_data.get("requirement", "")
-
-            if not existing_req:
-                lead_data["requirement"] = raw_value
-            else:
-                if len(raw_value) > 5 and raw_value.lower() not in existing_req.lower():
-                    lead_data["requirement"] = f"{existing_req} | {raw_value}"
-
-            requirement_context = str(lead_data.get("requirement") or context_data.get("lead_requirement") or "").strip()
+            requirement_context = str(lead_data.get("requirement") or "").strip()
             retrieval_query = _build_retrieval_query(clean_message, requirement_context, context_data)
 
             if not skip_retrieval:
@@ -2297,7 +2275,12 @@ async def process_chat_message(
                 if not assistant_text:
                     assistant_text = fallback_message
 
-            should_add_cta = session.lead_fsm_state == LeadFSMState.idle and not context_data.get("lead_data") and context_data.get("lead_score", 0) >= 70 and final_intent in {"product_inquiry", "pricing"} and "arrange a quick call" not in assistant_text.lower()
+            should_add_cta = (
+                session.lead_fsm_state == LeadFSMState.idle
+                and not context_data.get("lead_data")
+                and context_data.get("lead_score", 0) >= 80
+                and "arrange a quick call" not in assistant_text.lower()
+            )
             if should_add_cta:
                 assistant_text += "\n\nWould you like me to arrange a quick call right now?"
 
@@ -2310,7 +2293,7 @@ async def process_chat_message(
             db.add(ChatMessage(session_id=session_id, role=MessageRole.assistant, content=prepared_assistant, tokens_used=token_count(prepared_assistant)))
 
             captured_lead_data = context_data.get("lead_data", {}) if session.lead_fsm_state == LeadFSMState.captured else {}
-            lead_just_captured = prev_fsm_state != LeadFSMState.captured and session.lead_fsm_state == LeadFSMState.captured
+            lead_just_captured = session.lead_fsm_state == LeadFSMState.captured
             phone = _normalize_phone(captured_lead_data.get("phone") or "") or _normalize_phone(context_data.get("last_known_phone") or "")
             captured_name = str(captured_lead_data.get("name") or "").strip()
             fallback_name = str(context_data.get("last_known_name") or "").strip()
@@ -2319,7 +2302,7 @@ async def process_chat_message(
                 else fallback_name if _is_valid_name(fallback_name)
                 else context_data.get("last_known_name", "")
             )
-            requirement = str(captured_lead_data.get("requirement") or "").strip() or str(context_data.get("lead_requirement") or context_data.get("initial_query") or "User inquiry")
+            requirement = str(captured_lead_data.get("requirement") or "").strip() or str(context_data.get("initial_query") or "User inquiry")
 
             existing_lead = None
             if lead_just_captured and phone and name and not context_data.get("lead_saved"):
@@ -2354,7 +2337,7 @@ async def process_chat_message(
                     token = decrypt_token(integration.encrypted_bot_token) if integration and integration.encrypted_bot_token else None
                     if owner_chat_id and token:
                         telegram = get_telegram_service(token)
-                        lead_message = captured_lead_data.get("requirement") or context_data.get("lead_requirement") or context_data.get("initial_query") or "User inquiry"
+                        lead_message = captured_lead_data.get("requirement") or context_data.get("initial_query") or "User inquiry"
                         tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
                         text = (
                             f"{tag} ({str(context_data.get('lead_type', 'UNKNOWN')).upper()})\n\n"

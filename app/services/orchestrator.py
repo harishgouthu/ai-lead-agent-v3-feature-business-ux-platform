@@ -636,12 +636,10 @@ def _is_weak_requirement_text(message: str) -> bool:
     return text in {
         "price", "pricing", "budget", "cost", "quote", "quotation", "charges", "fees",
     }
-
 def _apply_intent_correction(intent: str, message: str) -> str:
     import re
 
     normalized_message = str(message or "").strip().lower()
-
     if not normalized_message:
         return "general"
 
@@ -650,41 +648,26 @@ def _apply_intent_correction(intent: str, message: str) -> str:
     # ─────────────────────────────
     # 🔒 INFORMATIONAL (HARD OVERRIDE)
     # ─────────────────────────────
-    informational_patterns = [
-        # English
-        r"^what", r"^tell", r"^about", r"^explain", r"^define",
+    INFORMATIONAL_PATTERNS = [
+        r"^(what|who|tell|about|explain|define|why|how)\b",
+        r"^(can you|could you|i want to know|do you know)\b",
+
         # Hindi
-        r"^kya", r"^kaise",
+        r"^(kya|kaise)\b",
         # Telugu
-        r"^enti", r"^cheppu",
+        r"^(enti|cheppu)\b",
         # Tamil
-        r"^enna",
+        r"^(enna)\b",
         # Kannada
-        r"^enu",
+        r"^(enu)\b",
     ]
 
-    if any(re.search(pattern, normalized_message) for pattern in informational_patterns):
+    if any(re.match(pattern, normalized_message) for pattern in INFORMATIONAL_PATTERNS):
         return "general"
 
     # ─────────────────────────────
-    # 🔥 KEYWORD SETS
+    # 🔥 HELPER
     # ─────────────────────────────
-    LEAD_ACTION_KEYWORDS = {
-        "call me", "contact me", "reach me",
-        "callback", "call back", "demo", "book demo",
-    }
-
-    CONTACT_INFO_KEYWORDS = {
-        "contact details", "phone number", "email",
-        "contact info", "how to contact",
-    }
-
-    PRICING_KEYWORDS = {
-        "pricing", "price", "cost", "fees",
-        "charges", "quote", "quotation",
-        "plan cost", "plans",
-    }
-
     def keyword_match(keywords: set[str]) -> bool:
         return any(
             re.search(rf"\b{re.escape(k)}\b", normalized_message)
@@ -692,40 +675,53 @@ def _apply_intent_correction(intent: str, message: str) -> str:
         )
 
     # ─────────────────────────────
-    # 🔥 1. DIRECT LEAD ACTION (HIGHEST PRIORITY)
+    # 🔥 1. DIRECT LEAD ACTION (USE GLOBAL)
     # ─────────────────────────────
-    if keyword_match(LEAD_ACTION_KEYWORDS):
+    if keyword_match(EXPLICIT_LEAD_PHRASES):
         return "lead_capture"
 
     # ─────────────────────────────
-    # 🔥 2. CONTACT REQUEST
+    # 🔥 2. CONTACT (INFORMATIONAL)
     # ─────────────────────────────
+    CONTACT_INFO_KEYWORDS = {
+        "contact details", "phone number", "email",
+        "contact info", "how to contact",
+        "how can i contact", "where can i contact",
+        "how to reach", "how can i reach",
+        "where to call", "how do i reach",
+    }
+
     if keyword_match(CONTACT_INFO_KEYWORDS):
         return "contact"
 
     # ─────────────────────────────
-    # 🔥 3. PRICING INTENT
+    # 🔥 3. PRICING
     # ─────────────────────────────
+    PRICING_KEYWORDS = {
+        "pricing", "price", "cost", "fees",
+        "charges", "quote", "quotation",
+        "plan cost", "plans",
+    }
+
     if keyword_match(PRICING_KEYWORDS):
-        return "pricing"
+        if len(normalized_message.split()) >= 2:
+            return "pricing"
+        return "general"
 
     # ─────────────────────────────
-    # 🔥 4. SMART UPGRADE TO PRODUCT_INQUIRY (FIXED)
-    # ONLY upgrade when:
-    # - original intent is weak (general)
-    # - AND strong buying signal exists
+    # 🔥 4. PRODUCT INQUIRY (SAFE UPGRADE)
     # ─────────────────────────────
     if (
         normalized_intent == "general"
-        and _looks_like_requirement_or_buying_signal(message)
+        and _looks_like_requirement_or_buying_signal(normalized_message)
         and len(normalized_message.split()) >= 3
     ):
         return "product_inquiry"
 
     # ─────────────────────────────
-    # 🔁 5. PRESERVE VALID NON-GENERAL INTENT
+    # 🔁 5. PRESERVE VALID INTENT
     # ─────────────────────────────
-    if normalized_intent != "general":
+    if normalized_intent not in {"", "general"}:
         return normalized_intent
 
     # ─────────────────────────────
@@ -1290,7 +1286,6 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
     return False
 
 # ── FSM handler ────────────────────────────────────────────────────────────────
-
 async def _handle_lead_fsm(
     db: AsyncSession,
     session: ChatSession,
@@ -1305,100 +1300,147 @@ async def _handle_lead_fsm(
 
     fsm_state = session.lead_fsm_state
     context_data = session.context_data or {}
+
     if not isinstance(context_data, dict):
         context_data = {}
         session.context_data = context_data
 
+    # ─────────────────────────────
+    # 🔒 HARD EXIT CONDITIONS
+    # ─────────────────────────────
     if client.lead_capture_mode == LeadCaptureMode.disabled or fsm_state == LeadFSMState.captured:
         return fsm_state, context_data
 
     raw_value = str(message or "").strip()
     raw_lower = raw_value.lower()
-    if intent == "general":
-        return fsm_state, context_data
 
+    # ─────────────────────────────
+    # 🔒 INFORMATIONAL GUARD (FIRST — DO NOT TRUST INTENT)
+    # ─────────────────────────────
     is_info_query = bool(
-        re.match(r"^(what|who|tell|about|explain|define|why|how|how\s+can\s+i\s+contact)\b", raw_lower)
+        re.match(
+            r"^(what|who|tell|about|explain|define|why|how|can you|could you|i want to know)",
+            raw_lower,
+        )
     )
 
     if is_info_query:
         return fsm_state, context_data
 
+    # ─────────────────────────────
+    # 🔒 GENERAL INTENT SAFE EXIT
+    # ─────────────────────────────
+    if intent == "general":
+        return fsm_state, context_data
+
+    # ─────────────────────────────
+    # 🧾 INIT LEAD DATA
+    # ─────────────────────────────
     context_data.setdefault("lead_data", {})
     lead_data = context_data["lead_data"]
 
     required_fields = _get_required_fields(client)
+
+    # ─────────────────────────────
+    # 🧠 CLEAN INVALID NAME
+    # ─────────────────────────────
     BLOCKED_NAMES = {"yes", "no", "ok", "okay", "hi", "hello", "hey", "fine", "sure"}
     if str(lead_data.get("name", "")).lower() in BLOCKED_NAMES:
         lead_data.pop("name", None)
 
+    # ─────────────────────────────
+    # 📞 PHONE EXTRACTION + LOOP FIX
+    # ─────────────────────────────
     phone_match = _normalize_phone(raw_lower)
     if phone_match:
         lead_data["phone"] = phone_match
 
+        # 🔥 FIX: prevent repeated phone ask
+        if context_data.get("next_field") == "phone":
+            context_data.pop("next_field", None)
+
+    # ─────────────────────────────
+    # 👤 NAME EXTRACTION
+    # ─────────────────────────────
     name_match = re.search(r"(?:my name is|i am)\s+([a-zA-Z\s]{3,})", raw_value, flags=re.IGNORECASE)
+
     if name_match and not lead_data.get("name"):
         extracted = " ".join(name_match.group(1).split())
         lowered = extracted.lower()
-        if len(extracted.split()) <= 3 and _is_valid_name(extracted) and not any(w in lowered for w in ["looking", "need", "want"]):
+
+        if (
+            len(extracted.split()) <= 3
+            and _is_valid_name(extracted)
+            and not any(w in lowered for w in ["looking", "need", "want"])
+        ):
             lead_data["name"] = extracted.title()
+
     elif len(raw_value.split()) <= 3 and not lead_data.get("name"):
         extracted = " ".join(raw_value.split())
         lowered = extracted.lower()
+
         if _is_valid_name(extracted) and not any(w in lowered for w in ["looking", "need", "want"]):
             lead_data["name"] = extracted.title()
 
+    # ─────────────────────────────
+    # 📌 REQUIREMENT CAPTURE (STRICT)
+    # ─────────────────────────────
     if (
         intent in {"product_inquiry", "lead_capture"}
         and _looks_like_requirement_or_buying_signal(raw_value)
         and not _is_weak_requirement_text(raw_value)
+        and (
+            len(raw_value.split()) >= 3
+            or re.match(r"^\d+\s*(bhk|users?|seats?)$", raw_lower)
+        )
     ):
         existing = str(lead_data.get("requirement") or "").strip()
+
         if not existing:
             lead_data["requirement"] = raw_value
+
         elif len(raw_value.split()) > len(existing.split()):
             lead_data["requirement"] = raw_value
 
     context_data["lead_data"] = lead_data
 
+    # ─────────────────────────────
+    # 🚀 FSM START LOGIC (STRICT)
+    # ─────────────────────────────
     if fsm_state == LeadFSMState.idle:
+
         is_contact_action = any(
             re.search(rf"\b{re.escape(k)}\b", raw_lower)
             for k in EXPLICIT_LEAD_PHRASES
         )
-        is_informational_contact = any(
-            re.search(rf"\b{kw}\b", raw_lower)
-            for kw in [
-                "contact details",
-                "contact number",
-                "contact info",
-                "phone number",
-                "email",
-                "email address",
-                "how to contact",
-                "how can i contact",
-                "where can i contact",
-                "how to reach",
-                "how can i reach",
-                "where to call",
-                "how do i reach",
-            ]
-        )
-        should_start = (
-            intent == "lead_capture"
-            or is_contact_action
-            or (
-                intent == "product_inquiry"
-                and _looks_like_requirement_or_buying_signal(raw_value)
-                and len(raw_value.split()) >= 3
+
+        is_informational_contact = bool(
+            re.search(
+                r"(contact|reach|call|email).*(how|where)|"
+                r"(how|where).*(contact|reach|call|email)",
+                raw_lower,
             )
         )
 
-        if is_informational_contact and not is_contact_action:
-            return fsm_state, context_data
+        should_start = (
+            not is_info_query
+            and not is_informational_contact
+            and (
+                intent == "lead_capture"
+                or is_contact_action
+                or (
+                    intent == "product_inquiry"
+                    and _looks_like_requirement_or_buying_signal(raw_value)
+                    and len(raw_value.split()) >= 3
+                )
+            )
+        )
 
         if should_start:
-            missing_fields = [f for f in required_fields if not str(lead_data.get(f, "")).strip()]
+            missing_fields = [
+                f for f in required_fields if not str(lead_data.get(f, "")).strip()
+            ]
+
             if missing_fields:
                 fsm_state, _ = await transition_fsm(
                     db,
@@ -1410,11 +1452,18 @@ async def _handle_lead_fsm(
                         payload={"intent": intent},
                     ),
                 )
+
                 context_data["next_field"] = missing_fields[0]
                 return fsm_state, context_data
 
+    # ─────────────────────────────
+    # 🧩 COLLECTING STATE
+    # ─────────────────────────────
     if fsm_state == LeadFSMState.collecting:
-        missing_fields = [f for f in required_fields if not str(lead_data.get(f, "")).strip()]
+        missing_fields = [
+            f for f in required_fields if not str(lead_data.get(f, "")).strip()
+        ]
+
         if missing_fields:
             context_data["next_field"] = missing_fields[0]
             return fsm_state, context_data
@@ -1429,10 +1478,15 @@ async def _handle_lead_fsm(
                 payload={"lead_keys": list(lead_data.keys())},
             ),
         )
+
         context_data["next_field"] = "confirm"
         return fsm_state, context_data
 
+    # ─────────────────────────────
+    # ✅ CONFIRMING STATE
+    # ─────────────────────────────
     if fsm_state == LeadFSMState.confirming:
+
         if any(w in raw_lower for w in ["yes", "confirm", "ok", "sure"]):
             fsm_state, _ = await transition_fsm(
                 db,
@@ -1449,6 +1503,7 @@ async def _handle_lead_fsm(
         if any(w in raw_lower for w in ["no", "edit", "change"]):
             context_data["lead_data"] = {}
             context_data["next_field"] = required_fields[0]
+
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
@@ -1461,7 +1516,6 @@ async def _handle_lead_fsm(
             return fsm_state, context_data
 
     return fsm_state, context_data
-
 
 async def _update_analytics(
     db: AsyncSession,
@@ -2026,6 +2080,9 @@ async def process_chat_message(
 
             raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
             final_intent = _apply_intent_correction(_normalize_intent(raw_intent), clean_message)
+            # 🔒 HARD INFORMATIONAL SAFETY (CRITICAL)
+            if re.match(r"^(what|who|tell|about|explain|define|why|how|can you|i want to know)\b", clean_message_lower):
+                final_intent = "general"
 
             lead_keywords = [str(k).strip().lower() for k in (getattr(client, "lead_keywords", None) or []) if str(k).strip()]
             if lead_keywords and final_intent not in {"lead_capture", "contact"}:
@@ -2106,7 +2163,7 @@ async def process_chat_message(
                 or final_intent == "lead_capture"
             )
 
-            lead_data = context_data.get("last_captured_lead") or context_data.get("lead_data", {}) or {}
+            lead_data = context_data.get("lead_data", {})
             requirement_context = str(lead_data.get("requirement") or "").strip()
             retrieval_query = _build_retrieval_query(clean_message, requirement_context, context_data)
 
@@ -2155,10 +2212,12 @@ async def process_chat_message(
                     assistant_text = fallback_message
 
             should_add_cta = (
-                session.lead_fsm_state == LeadFSMState.idle
-                and not context_data.get("lead_data")
-                and context_data.get("lead_score", 0) >= 80
-                and "arrange a quick call" not in assistant_text.lower()
+                    session.lead_fsm_state == LeadFSMState.idle
+                    and not context_data.get("lead_data")
+                    and context_data.get("lead_score", 0) >= 80
+                    and "arrange a quick call" not in assistant_text.lower()
+                    and final_intent not in {"general", "contact"}
+                    and not re.match(r"^(what|who|tell|about|explain|define|why|how)", clean_message_lower)
             )
             if should_add_cta:
                 assistant_text += "\n\nWould you like me to arrange a quick call right now?"

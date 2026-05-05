@@ -2009,7 +2009,7 @@ async def process_chat_message(
         last = context_data.get("last_bot_message")
 
         # Allow repeat if FSM expects same field again
-        if last == response:
+        if last and last.strip().lower() == response.strip().lower():
             if context_data.get("next_field"):
                 context_data["last_bot_message"] = response
                 return response
@@ -2197,6 +2197,7 @@ async def process_chat_message(
             retrieved_chunks: list[dict[str, Any]] = []
             retrieved_chunk_ids: list[int] = []
             retrieval_trace_id: int | None = None
+            retrieval = None
             skip_retrieval = (
                 session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}
                 or final_intent == "lead_capture"
@@ -2297,6 +2298,7 @@ async def process_chat_message(
             email = str(captured_lead_data.get("email") or "").strip()
 
             existing_lead = None
+            lead_id = None
             if lead_just_captured and phone and name and not context_data.get("lead_saved"):
                 existing_lead = (await db.execute(select(Lead).where(Lead.client_id == client_id, Lead.phone == phone))).scalars().first()
                 stmt = insert(Lead).values(
@@ -2324,7 +2326,12 @@ async def process_chat_message(
                         "lead_score": func.coalesce(insert(Lead).excluded.lead_score, Lead.lead_score),
                     },
                 )
-                await db.execute(stmt)
+                result = await db.execute(stmt)
+                lead_id = (
+                    existing_lead.id
+                    if existing_lead
+                    else result.inserted_primary_key[0]
+                )
                 db.add(LeadFlowEvent(
                     session_id=session_id,
                     client_id=client_id,
@@ -2372,7 +2379,7 @@ async def process_chat_message(
                     if owner_chat_id and token:
                         delivery = NotificationDelivery(
                             client_id=client_id,
-                            lead_id=existing_lead.id if existing_lead else None,
+                            lead_id=lead_id,
                             session_id=session_id,
                             channel=NotificationChannel.telegram,
                             recipient=str(owner_chat_id),
@@ -2380,8 +2387,9 @@ async def process_chat_message(
                             status=NotificationStatus.pending,
                             attempt=0,
                         )
-                        db.add(delivery)
-                        await db.flush()
+                        async with AsyncSessionLocal() as notify_db:
+                            notify_db.add(delivery)
+                            await notify_db.commit()
                         telegram = get_telegram_service(token)
                         lead_message = captured_lead_data.get("requirement") or context_data.get("initial_query") or "User inquiry"
                         tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
@@ -2394,17 +2402,24 @@ async def process_chat_message(
                             f"📊 Score: {context_data.get('lead_score')}\n"
                         )
                         await telegram.send_text(chat_id=owner_chat_id, text=text)
-                        delivery.status = NotificationStatus.sent
-                        delivery.attempt = (delivery.attempt or 0) + 1
+                        async with AsyncSessionLocal() as notify_db:
+                            persisted = await notify_db.get(NotificationDelivery, delivery.id)
+                            if persisted is not None:
+                                persisted.status = NotificationStatus.sent
+                                persisted.attempt = (persisted.attempt or 0) + 1
+                                await notify_db.commit()
                         context_data["last_notified_phone"] = phone
                         session.context_data = context_data
                         await db.commit()
                 except Exception:
                     if 'delivery' in locals() and delivery is not None:
-                        delivery.status = NotificationStatus.failed
-                        delivery.attempt = (delivery.attempt or 0) + 1
-                        delivery.last_error = "telegram_notification_failed"
-                        await db.commit()
+                        async with AsyncSessionLocal() as notify_db:
+                            persisted = await notify_db.get(NotificationDelivery, delivery.id)
+                            if persisted is not None:
+                                persisted.status = NotificationStatus.failed
+                                persisted.attempt = (persisted.attempt or 0) + 1
+                                persisted.last_error = "telegram_notification_failed"
+                                await notify_db.commit()
                     logger.exception("telegram_notification_failed")
 
             return ChatResponse(session_id=session_id, message=prepared_assistant, intent=final_intent, lead_fsm_state=session.lead_fsm_state, retrieved_chunk_ids=retrieved_chunk_ids, retrieval_trace_id=retrieval_trace_id, suggestions=_generate_suggestions_from_chunks([c.get("text", "") for c in retrieved_chunks]), is_lead_captured=lead_just_captured, lead_data=context_data.get("lead_data", {}))

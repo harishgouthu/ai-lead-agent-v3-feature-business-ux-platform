@@ -21,11 +21,10 @@ logger = logging.getLogger(__name__)
 _MODEL_NAME = "models/gemini-embedding-001"
 EMBEDDING_DIM = 3072
 
-_MAX_RETRIES = 5
-_BASE_DELAY = 15       # <-- INCREASE to 15s to wait out the burst limit
+_MAX_RETRIES = 10
+_BASE_DELAY = 35       # Starts higher than the API's 27s-35s cool-down
+_BATCH_SIZE = 30
 _MAX_TEXT_LENGTH = 8000
-_BATCH_SIZE = 50       # <-- LOWER this slightly to 50 for more reliable processing
-
 # 🔥 Global concurrency control
 _semaphore = Semaphore(1) # <-- KEEP at 1 to ensure zero parallel calls
 

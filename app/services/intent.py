@@ -14,7 +14,9 @@ from app.rag.embeddings import embed_texts
 
 import json
 from pathlib import Path
-CACHE_FILE = Path("app/cache/intent_embeddings.json")
+METADATA_FILE = Path("app/cache/intent_metadata.json")
+VECTORS_FILE = Path("app/cache/intent_vectors.npy")
+_QUERY_EMBED_CACHE: dict[str, np.ndarray] = {}
 logger = logging.getLogger(__name__)
 
 
@@ -333,30 +335,51 @@ def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
 def _load_cached_embeddings() -> bool:
     global _INITIALIZED
 
-    if not CACHE_FILE.exists():
+    if not METADATA_FILE.exists() or not VECTORS_FILE.exists():
         return False
 
     try:
-        with open(CACHE_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        # -------------------------------
+        # Load metadata JSON
+        # -------------------------------
+        with open(METADATA_FILE, "r", encoding="utf-8") as f:
+            metadata = json.load(f)
 
-        for intent, payload in data.items():
+        # -------------------------------
+        # Load vectors from .npy
+        # -------------------------------
+        vectors_data = np.load(
+            VECTORS_FILE,
+            allow_pickle=True,
+        ).item()
+
+        # -------------------------------
+        # Restore runtime caches
+        # -------------------------------
+        for intent, payload in metadata.items():
 
             _EXAMPLE_TEXTS[intent] = payload["examples"]
 
+            stored_vectors = vectors_data.get(intent, [])
+
             _EXAMPLE_EMBEDDINGS[intent] = [
                 np.asarray(vec, dtype=np.float32)
-                for vec in payload["vectors"]
+                for vec in stored_vectors
             ]
 
         _INITIALIZED = True
 
-        logger.info("Loaded cached intent embeddings")
+        logger.info(
+            "Loaded cached intent embeddings from .npy"
+        )
 
         return True
 
     except Exception:
-        logger.exception("Failed loading cached intent embeddings")
+        logger.exception(
+            "Failed loading cached intent embeddings"
+        )
+
         return False
 
 
@@ -415,14 +438,6 @@ async def initialize_intent_embeddings() -> None:
 async def semantic_classify_intent(
     message: str,
 ) -> IntentResult:
-    """
-    Production-grade semantic multilingual intent classifier.
-
-    Uses:
-    - Gemini embeddings
-    - cosine similarity
-    - multilingual semantic matching
-    """
 
     if not message:
         return IntentResult(
@@ -435,22 +450,42 @@ async def semantic_classify_intent(
     clean_message = _clean_text(message)
 
     try:
-        loop = asyncio.get_running_loop()
-
-        message_embedding = await loop.run_in_executor(
-            None,
-            partial(embed_texts, [clean_message]),
+        # -----------------------------------
+        # Query embedding cache
+        # -----------------------------------
+        cached_vector = _QUERY_EMBED_CACHE.get(
+            clean_message
         )
 
-        query_vector = np.asarray(
-            message_embedding[0],
-            dtype=np.float32,
-        )
+        if cached_vector is not None:
+            query_vector = cached_vector
 
-        query_vector = _normalize_vector(query_vector)
+        else:
+            loop = asyncio.get_running_loop()
+
+            message_embedding = await loop.run_in_executor(
+                None,
+                partial(embed_texts, [clean_message]),
+            )
+
+            query_vector = np.asarray(
+                message_embedding[0],
+                dtype=np.float32,
+            )
+
+            query_vector = _normalize_vector(
+                query_vector
+            )
+
+            # Cache query vector
+            _QUERY_EMBED_CACHE[
+                clean_message
+            ] = query_vector
 
     except Exception:
-        logger.exception("Intent embedding generation failed")
+        logger.exception(
+            "Intent embedding generation failed"
+        )
 
         return IntentResult(
             intent="general",
@@ -464,8 +499,12 @@ async def semantic_classify_intent(
     similarity_scores: dict[str, float] = {}
 
     for intent, vectors in _EXAMPLE_EMBEDDINGS.items():
+
         scores = [
-            _cosine_similarity(query_vector, vec)
+            _cosine_similarity(
+                query_vector,
+                vec,
+            )
             for vec in vectors
         ]
 
@@ -473,27 +512,36 @@ async def semantic_classify_intent(
             continue
 
         intent_score = max(scores)
-        similarity_scores[intent] = round(intent_score, 4)
+
+        similarity_scores[intent] = round(
+            intent_score,
+            4,
+        )
 
         if intent_score > best_score:
             best_score = intent_score
             best_intent = intent
 
-            best_index = scores.index(intent_score)
-            best_example = _EXAMPLE_TEXTS[intent][best_index]
+            best_index = scores.index(
+                intent_score
+            )
+
+            best_example = _EXAMPLE_TEXTS[
+                intent
+            ][best_index]
 
     if best_score < MIN_CONFIDENCE:
         best_intent = "general"
 
     return IntentResult(
         intent=best_intent,
-        confidence=round(float(best_score), 4),
+        confidence=round(
+            float(best_score),
+            4,
+        ),
         matched_example=best_example,
         similarity_scores=similarity_scores,
     )
-
-
-
 
 async def is_high_confidence_intent(
     message: str,
@@ -504,26 +552,60 @@ async def is_high_confidence_intent(
 
 def _save_cached_embeddings() -> None:
     try:
-        CACHE_FILE.parent.mkdir(
+        METADATA_FILE.parent.mkdir(
             parents=True,
             exist_ok=True,
         )
 
-        payload = {}
+        # -----------------------------------
+        # Metadata JSON (lightweight)
+        # -----------------------------------
+        metadata_payload = {}
+
+        # -----------------------------------
+        # Vector storage (.npy)
+        # -----------------------------------
+        vectors_payload = {}
 
         for intent, vectors in _EXAMPLE_EMBEDDINGS.items():
-            payload[intent] = {
+
+            metadata_payload[intent] = {
                 "examples": _EXAMPLE_TEXTS[intent],
-                "vectors": [
-                    vec.tolist()
-                    for vec in vectors
-                ],
             }
 
-        with open(CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(payload, f)
+            vectors_payload[intent] = [
+                vec.astype(np.float32)
+                for vec in vectors
+            ]
 
-        logger.info("Saved intent embeddings cache")
+        # -----------------------------------
+        # Save metadata JSON
+        # -----------------------------------
+        with open(
+            METADATA_FILE,
+            "w",
+            encoding="utf-8",
+        ) as f:
+            json.dump(
+                metadata_payload,
+                f,
+                ensure_ascii=False,
+            )
+
+        # -----------------------------------
+        # Save vectors as .npy
+        # -----------------------------------
+        np.save(
+            VECTORS_FILE,
+            vectors_payload,
+            allow_pickle=True,
+        )
+
+        logger.info(
+            "Saved intent embeddings cache (.npy)"
+        )
 
     except Exception:
-        logger.exception("Failed saving intent embeddings cache")
+        logger.exception(
+            "Failed saving intent embeddings cache"
+        )

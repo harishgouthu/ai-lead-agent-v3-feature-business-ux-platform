@@ -9,7 +9,6 @@ alembic==1.18.4
 redis==5.3.1
 arq==0.27.0
 faiss-cpu==1.13.2
-numpy==2.4.2
 pandas==3.0.1
 pdfplumber==0.11.9
 pdfminer.six==20251230
@@ -31,5 +30,7 @@ beautifulsoup4
 supabase
 langdetect==1.0.9
 
-torch==2.2.2+cpu
-sentence-transformers==5.4.1
+numpy==1.26.4
+torch==2.4.1+cpu
+sentence-transformers==3.0.1
+transformers==4.44.2

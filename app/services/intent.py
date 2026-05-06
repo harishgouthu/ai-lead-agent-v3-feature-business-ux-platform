@@ -359,71 +359,58 @@ def _load_cached_embeddings() -> bool:
         logger.exception("Failed loading cached intent embeddings")
         return False
 
+
 async def initialize_intent_embeddings() -> None:
     global _INITIALIZED
 
-    if _INITIALIZED:
-        return
-
-    # ---------------------------------------------------
-    # LOAD CACHE FIRST
-    # ---------------------------------------------------
-
-    if _load_cached_embeddings():
+    if _INITIALIZED or _load_cached_embeddings():
         return
 
     async with _INIT_LOCK:
-
-        # double-check after lock
         if _INITIALIZED:
             return
 
-        logger.info("Initializing semantic intent embeddings...")
+        logger.info("Initializing semantic intent embeddings in one batch...")
+
+        # 1. Flatten all examples into one list and track their original intents
+        all_cleaned_texts = []
+        intent_mapping = []
 
         for intent, examples in INTENT_EXAMPLES.items():
+            for x in examples:
+                cleaned = _clean_text(x)
+                all_cleaned_texts.append(cleaned)
+                intent_mapping.append(intent)
 
-            cleaned_examples = [
-                _clean_text(x)
-                for x in examples
-            ]
-
-            loop = asyncio.get_running_loop()
-
-            embeddings = await loop.run_in_executor(
+        # 2. Call the embedding service ONCE for the entire dataset
+        loop = asyncio.get_running_loop()
+        try:
+            # This will internally use the _BATCH_SIZE=100 from embeddings.py
+            all_embeddings = await loop.run_in_executor(
                 None,
-                partial(embed_texts, cleaned_examples),
+                partial(embed_texts, all_cleaned_texts),
             )
+        except Exception:
+            logger.exception("Failed to generate initial intent embeddings")
+            return
 
-            vectors: list[np.ndarray] = []
+        # 3. Map the returned embeddings back to their respective intents
+        for i, emb in enumerate(all_embeddings):
+            intent = intent_mapping[i]
 
-            for emb in embeddings:
-                arr = np.asarray(
-                    emb,
-                    dtype=np.float32,
-                )
+            if intent not in _EXAMPLE_EMBEDDINGS:
+                _EXAMPLE_EMBEDDINGS[intent] = []
+                _EXAMPLE_TEXTS[intent] = []
 
-                arr = _normalize_vector(arr)
+            arr = np.asarray(emb, dtype=np.float32)
+            arr = _normalize_vector(arr)
 
-                vectors.append(arr)
-
-            _EXAMPLE_EMBEDDINGS[intent] = vectors
-            _EXAMPLE_TEXTS[intent] = cleaned_examples
+            _EXAMPLE_EMBEDDINGS[intent].append(arr)
+            _EXAMPLE_TEXTS[intent].append(all_cleaned_texts[i])
 
         _INITIALIZED = True
-
-        # ---------------------------------------------------
-        # SAVE CACHE
-        # ---------------------------------------------------
-
         _save_cached_embeddings()
-
-        logger.info(
-            "Semantic intent embeddings initialized successfully"
-        )
-
-# -------------------------------------------------------------------
-# MAIN CLASSIFIER
-# -------------------------------------------------------------------
+        logger.info("Semantic intent embeddings initialized successfully via batch.")
 
 async def semantic_classify_intent(
     message: str,

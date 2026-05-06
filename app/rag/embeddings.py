@@ -15,16 +15,19 @@ logger = logging.getLogger(__name__)
 # ─────────────────────────────────────
 # CONFIG
 # ─────────────────────────────────────
+# ─────────────────────────────────────
+# CONFIG
+# ─────────────────────────────────────
 _MODEL_NAME = "models/gemini-embedding-001"
 EMBEDDING_DIM = 3072
 
-_MAX_RETRIES = 3
-_BASE_DELAY = 1
+_MAX_RETRIES = 5
+_BASE_DELAY = 15       # <-- INCREASE to 15s to wait out the burst limit
 _MAX_TEXT_LENGTH = 8000
-_BATCH_SIZE = 16
+_BATCH_SIZE = 50       # <-- LOWER this slightly to 50 for more reliable processing
 
-# 🔥 Global concurrency control (rate limit safety)
-_semaphore = Semaphore(5)
+# 🔥 Global concurrency control
+_semaphore = Semaphore(1) # <-- KEEP at 1 to ensure zero parallel calls
 
 
 # ─────────────────────────────────────

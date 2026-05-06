@@ -8,7 +8,11 @@ from typing import Any
 from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.agents.intent import IntentResult, classify_intent
+# from app.agents.intent import IntentResult, classify_intent
+from app.services.intent import (
+    IntentResult,
+    semantic_classify_intent,
+)
 from app.core.redis_pool import get_redis_pool
 from app.db.models import (
     Analytics,
@@ -55,6 +59,55 @@ INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
     "pricing": {"pricing"},
     "contact": {"contact"},
     "services": {"product_detail", "use_cases"}
+}
+
+YES_CONFIRMATIONS = {
+    # English
+    "yes",
+    "y",
+    "confirm",
+    "ok",
+    "okay",
+    "sure",
+
+    # Telugu
+    "avunu",
+    "sare",
+    "ok andi",
+
+    # Hindi
+    "haan",
+    "ha",
+    "theek hai",
+
+    # Tamil
+    "aama",
+    "seri",
+
+    # Kannada
+    "howdu",
+    "sari",
+}
+
+NO_CONFIRMATIONS = {
+    # English
+    "no",
+    "n",
+    "edit",
+    "change",
+
+    # Telugu
+    "kaadu",
+    "vaddu",
+
+    # Hindi
+    "nahi",
+
+    # Tamil
+    "illa",
+
+    # Kannada
+    "beda",
 }
 
 
@@ -455,52 +508,118 @@ def _looks_like_requirement_or_buying_signal(message: str) -> bool:
 
 def _apply_intent_correction(intent: str, message: str) -> str:
     """
-    Final safer intent correction layer
+    Production-grade semantic intent correction layer.
 
-    Fixes:
-    - avoids substring false positives
-      example:
-        'callback later' -> should NOT trigger contact
-        'pricingmodel' -> should NOT trigger pricing
-
-    - preserves valid classifier outputs
-    - recovers missed product inquiry signals
+    Goals:
+    - preserve semantic classifier decisions
+    - avoid dangerous keyword overrides
+    - provide lightweight multilingual fallback recovery
+    - prevent false lead/contact escalation
     """
 
     normalized_message = str(message or "").strip().lower()
 
     if not normalized_message:
         return "general"
+
+    normalized = str(intent or "").strip().lower()
+
+    # ------------------------------------------------------------------
+    # INFORMATIONAL GUARD
+    # ------------------------------------------------------------------
+
     informational_patterns = [
         r"^what is\s+",
         r"^who is\s+",
         r"^tell me about\s+",
         r"^about\s+",
         r"^explain\s+",
+        r"^define\s+",
+        r"^what does\s+",
     ]
 
-    if any(re.search(pattern, normalized_message) for pattern in informational_patterns):
+    if any(
+        re.search(pattern, normalized_message)
+        for pattern in informational_patterns
+    ):
         return "general"
 
+    # ------------------------------------------------------------------
+    # EXPLICIT LEAD SIGNALS
+    # Strong deterministic business actions only
+    # ------------------------------------------------------------------
+
     LEAD_ACTION_KEYWORDS = {
+        # English
         "call me",
         "contact me",
         "reach me",
         "callback",
         "call back",
-        "demo",
         "book demo",
+        "need demo",
+        "want demo",
+        "schedule meeting",
+        "book appointment",
+
+        # Telugu
+        "demo kavali",
+        "callback kavali",
+        "call cheyyandi",
+        "sales tho matladali",
+
+        # Hindi
+        "mujhe call karo",
+        "demo chahiye",
+
+        # Tamil
+        "demo venum",
+        "call pannunga",
+
+        # Kannada
+        "demo beku",
+        "call madi",
     }
 
+    # ------------------------------------------------------------------
+    # CONTACT INFORMATION SIGNALS
+    # ------------------------------------------------------------------
+
     CONTACT_INFO_KEYWORDS = {
+        # English
         "contact details",
         "phone number",
         "email",
         "contact info",
         "how to contact",
+        "office address",
+        "support number",
+
+        # Telugu
+        "contact kavali",
+        "phone number ivvandi",
+        "address cheppandi",
+
+        # Hindi
+        "contact details bhejo",
+        "phone number do",
+        "address batao",
+
+        # Tamil
+        "contact number venum",
+        "office address venum",
+
+        # Kannada
+        "contact details kodi",
+        "office address heli",
     }
 
-    pricing_keywords = {
+    # ------------------------------------------------------------------
+    # LIGHTWEIGHT PRICING FALLBACK
+    # Used ONLY if semantic classifier is weak/general
+    # ------------------------------------------------------------------
+
+    PRICING_KEYWORDS = {
         "pricing",
         "price",
         "cost",
@@ -512,36 +631,73 @@ def _apply_intent_correction(intent: str, message: str) -> str:
         "plans",
     }
 
+    # ------------------------------------------------------------------
+    # SAFE KEYWORD MATCHING
+    # ------------------------------------------------------------------
+
     def keyword_match(keywords: set[str]) -> bool:
         for keyword in keywords:
             pattern = rf"\b{re.escape(keyword.lower())}\b"
+
             if re.search(pattern, normalized_message):
                 return True
+
         return False
+
+    # ------------------------------------------------------------------
+    # EXPLICIT LEAD OVERRIDE
+    # ------------------------------------------------------------------
 
     if keyword_match(LEAD_ACTION_KEYWORDS):
         return "lead_capture"
 
+    # ------------------------------------------------------------------
+    # EXPLICIT CONTACT OVERRIDE
+    # ------------------------------------------------------------------
+
     if keyword_match(CONTACT_INFO_KEYWORDS):
-        # Don't override if user is actually describing a requirement
+
+        # avoid converting buying intent into contact intent
         if not _looks_like_requirement_or_buying_signal(message):
             return "contact"
 
-    # Pricing override
-    if keyword_match(pricing_keywords):
-        return "pricing"
+    # ------------------------------------------------------------------
+    # PRESERVE VALID SEMANTIC INTENTS
+    # Semantic classifier is PRIMARY authority now
+    # ------------------------------------------------------------------
 
-    normalized = str(intent or "").strip().lower()
-
-    # Preserve already useful intents
-    if normalized != "general":
+    if normalized in {
+        "pricing",
+        "product_inquiry",
+        "contact",
+        "services",
+        "lead_capture",
+    }:
         return normalized
 
-    # Recover missed product inquiries
+    # ------------------------------------------------------------------
+    # LIGHTWEIGHT PRICING RECOVERY
+    # ONLY if semantic classifier failed/general
+    # ------------------------------------------------------------------
+
+    if normalized == "general":
+
+        if keyword_match(PRICING_KEYWORDS):
+            return "pricing"
+
+    # ------------------------------------------------------------------
+    # FALLBACK PRODUCT-INQUIRY RECOVERY
+    # ------------------------------------------------------------------
+
     if _looks_like_requirement_or_buying_signal(message):
         return "product_inquiry"
 
+    # ------------------------------------------------------------------
+    # FINAL FALLBACK
+    # ------------------------------------------------------------------
+
     return "general"
+
 
 def _build_retrieval_query(message: str, requirement: str | None) -> str:
     clean_message = str(message or "").strip()
@@ -562,22 +718,115 @@ def _update_intent_history(context_data: dict[str, Any], intent: str, limit: int
     return history
 
 
-def _compute_lead_score(message: str, intent: str, intent_history: list[str]) -> int:
-    text = str(message or "").lower()
+def _compute_lead_score(
+    message: str,
+    intent: str,
+    intent_history: list[str],
+    intent_confidence: float = 0.0,
+) -> int:
+    """
+    Production-grade multilingual semantic lead scoring.
+    """
+
+    text = str(message or "").strip().lower()
+
     score = 0
-    if intent in {"lead_capture", "contact"}:
-        score += 60
-    if intent == "product_inquiry":
-        score += 35
-    if any(k in text for k in ["price", "pricing", "cost", "quote", "budget"]):
-        score += 20
-    if any(k in text for k in ["buy", "book", "demo", "call me", "contact me", "interested"]):
-        score += 25
-    if len(text.split()) >= 8:
-        score += 10
-    if len(intent_history) >= 2 and intent_history[-1] == intent_history[-2] == "product_inquiry":
+
+    # -------------------------------------------------------------
+    # HIGH-INTENT SEMANTIC SIGNALS
+    # -------------------------------------------------------------
+
+    if intent == "lead_capture":
+        score += int(70 * max(intent_confidence, 0.5))
+
+    elif intent == "contact":
+        score += int(60 * max(intent_confidence, 0.5))
+
+    elif intent == "product_inquiry":
+        score += int(45 * max(intent_confidence, 0.5))
+
+    elif intent == "pricing":
+        score += int(35 * max(intent_confidence, 0.5))
+
+    elif intent == "services":
+        score += int(15 * max(intent_confidence, 0.5))
+
+    # -------------------------------------------------------------
+    # EXPLICIT BUYING SIGNALS
+    # Keep lightweight fallback rules
+    # -------------------------------------------------------------
+
+    EXPLICIT_BUYING_SIGNALS = {
+        # English
+        "buy",
+        "book",
+        "demo",
+        "interested",
+        "contact me",
+        "call me",
+        "consultation",
+
+        # Roman Telugu
+        "kavali",
+        "call cheyyandi",
+        "demo kavali",
+
+        # Roman Hindi
+        "chahiye",
+        "demo chahiye",
+
+        # Tamil
+        "venum",
+
+        # Kannada
+        "beku",
+    }
+
+    if any(signal in text for signal in EXPLICIT_BUYING_SIGNALS):
         score += 15
-    return min(score, 100)
+
+    # -------------------------------------------------------------
+    # MESSAGE QUALITY SIGNALS
+    # -------------------------------------------------------------
+
+    word_count = len(text.split())
+
+    if word_count >= 8:
+        score += 10
+
+    if word_count >= 15:
+        score += 5
+
+    # -------------------------------------------------------------
+    # CONVERSATION BEHAVIOR SIGNALS
+    # -------------------------------------------------------------
+
+    if (
+        len(intent_history) >= 2
+        and intent_history[-1] == intent_history[-2]
+        and intent_history[-1] in {
+            "product_inquiry",
+            "pricing",
+        }
+    ):
+        score += 20
+
+    # -------------------------------------------------------------
+    # HIGH CONFIDENCE BONUS
+    # -------------------------------------------------------------
+
+    if intent_confidence >= 0.90:
+        score += 10
+
+    elif intent_confidence >= 0.80:
+        score += 5
+
+    # -------------------------------------------------------------
+    # SAFETY NORMALIZATION
+    # -------------------------------------------------------------
+
+    return max(0, min(score, 100))
+
 
 
 def _should_escalate_to_lead_capture(intent_history: list[str], current_intent: str) -> bool:
@@ -889,19 +1138,30 @@ def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> 
     return all(str(lead_data.get(f, "")).strip() for f in required_fields)
 
 
+async def should_trigger_lead_flow(
+    message: str,
+    intent: str,
+    intent_confidence: float = 0.0,
+) -> bool:
+    """
+    Production-grade multilingual semantic lead trigger.
 
-async def should_trigger_lead_flow(message: str, intent: str) -> bool:
+    Decision order:
+      1) informational-query guard
+      2) explicit lead phrases
+      3) semantic intent fast-path
+      4) short-message guard
+      5) LLM fallback
     """
-    Hybrid lead trigger:
-      1) deterministic intent fast-path
-      2) short-message guard
-      3) LLM only when needed
-    """
+
     normalized_intent = str(intent or "").strip().lower()
     normalized_message = str(message or "").strip()
     normalized_lower = normalized_message.lower()
 
-    # Prevent informational/company-definition queries
+    # ------------------------------------------------------------------
+    # INFORMATIONAL QUERY GUARD
+    # ------------------------------------------------------------------
+
     INFORMATIONAL_PATTERNS = [
         # company/info queries
         r"^what is\s+",
@@ -912,75 +1172,149 @@ async def should_trigger_lead_flow(message: str, intent: str) -> bool:
         r"^define\s+",
         r"^what does\s+",
 
-        # pricing info queries
-        # pricing info queries
-        r"^pricing.*",
-        r"^price.*",
-        r"^cost.*",
-        r"^plans?.*",
-        r".*pricing.*",
-
-        # services/info queries
+        # informational pages
         r"^services$",
         r"^services offered$",
         r"^features$",
         r"^products$",
 
-        # documentation queries
+        # documentation/help
         r"^documents$",
         r"^documentation$",
         r"^faq$",
         r"^support$",
+        r"^help$",
     ]
 
-    if any(re.search(pattern, normalized_lower) for pattern in INFORMATIONAL_PATTERNS):
+    if any(
+        re.search(pattern, normalized_lower)
+        for pattern in INFORMATIONAL_PATTERNS
+    ):
         logger.info(
             "lead_trigger_blocked_information_query",
             extra={
                 "user_message": normalized_message,
-                "intent": normalized_intent
-            }
+                "intent": normalized_intent,
+            },
         )
         return False
+
+    # ------------------------------------------------------------------
+    # EXPLICIT LEAD SIGNALS
+    # ------------------------------------------------------------------
+
     EXPLICIT_LEAD_PHRASES = {
+        # English
         "call me",
         "contact me",
         "reach me",
         "callback",
         "call back",
-
         "demo",
         "need demo",
         "want demo",
         "book demo",
-
         "consultation",
         "talk to sales",
         "speak with sales",
-
         "speak with advisor",
         "talk to advisor",
+        "schedule meeting",
+        "book appointment",
+
+        # Roman Telugu
+        "call cheyyandi",
+        "demo kavali",
+        "callback kavali",
+        "sales tho matladali",
+        "consultation kavali",
+
+        # Roman Hindi
+        "mujhe call karo",
+        "demo chahiye",
+        "sales se baat karni hai",
+
+        # Tamil
+        "demo venum",
+        "call pannunga",
+
+        # Kannada
+        "demo beku",
+        "call madi",
     }
-    if any(phrase in normalized_lower for phrase in EXPLICIT_LEAD_PHRASES):
+
+    if any(
+        phrase in normalized_lower
+        for phrase in EXPLICIT_LEAD_PHRASES
+    ):
         logger.info(
             "lead_trigger_explicit_signal",
-            extra={"user_message": normalized_message}
+            extra={
+                "user_message": normalized_message,
+                "intent": normalized_intent,
+            },
         )
         return True
+
+    # ------------------------------------------------------------------
+    # SEMANTIC INTENT FAST PATH
+    # ------------------------------------------------------------------
 
     if normalized_intent == "lead_capture":
         logger.info(
             "lead_trigger_decision",
-            extra={"decision": True, "reason": "intent_fast_path", "intent": normalized_intent},
+            extra={
+                "decision": True,
+                "reason": "lead_capture_intent",
+                "intent": normalized_intent,
+                "confidence": intent_confidence,
+            },
         )
         return True
 
-    if len(normalized_message.split()) <= 2 and normalized_intent not in {"lead_capture", "contact"}:
+    if (
+        normalized_intent in {
+            "pricing",
+            "product_inquiry",
+        }
+        and intent_confidence >= 0.82
+    ):
+        logger.info(
+            "lead_trigger_semantic_high_confidence",
+            extra={
+                "decision": True,
+                "intent": normalized_intent,
+                "confidence": intent_confidence,
+            },
+        )
+        return True
+
+    # ------------------------------------------------------------------
+    # SHORT MESSAGE GUARD
+    # ------------------------------------------------------------------
+
+    if (
+        len(normalized_message.split()) <= 2
+        and normalized_intent not in {
+            "lead_capture",
+            "contact",
+            "pricing",
+            "product_inquiry",
+        }
+    ):
         logger.info(
             "lead_trigger_decision",
-            extra={"decision": False, "reason": "short_message_guard", "intent": normalized_intent},
+            extra={
+                "decision": False,
+                "reason": "short_message_guard",
+                "intent": normalized_intent,
+            },
         )
         return False
+
+    # ------------------------------------------------------------------
+    # LLM FALLBACK
+    # ------------------------------------------------------------------
 
     prompt = f"""
 You are an intent analyzer.
@@ -988,11 +1322,18 @@ You are an intent analyzer.
 User message:
 "{normalized_message}"
 
-Intent detected:
+Semantic intent detected:
 "{normalized_intent}"
 
+Intent confidence:
+{intent_confidence}
+
 Question:
-Is the user showing interest in buying, booking, contacting, or requiring assistance from a human?
+Is the user showing genuine buying intent,
+sales interest,
+demo interest,
+consultation interest,
+or human assistance intent?
 
 Respond ONLY with:
 YES or NO
@@ -1006,42 +1347,64 @@ YES or NO
             ),
             timeout=8,
         )
+
         answer = str(result or "").strip().upper()
+
         if answer.startswith("YES"):
             logger.info(
                 "lead_trigger_decision",
-                extra={"decision": True, "reason": "llm_yes", "intent": normalized_intent},
+                extra={
+                    "decision": True,
+                    "reason": "llm_yes",
+                    "intent": normalized_intent,
+                    "confidence": intent_confidence,
+                },
             )
             return True
+
         if answer.startswith("NO"):
             logger.info(
                 "lead_trigger_decision",
-                extra={"decision": False, "reason": "llm_no", "intent": normalized_intent},
+                extra={
+                    "decision": False,
+                    "reason": "llm_no",
+                    "intent": normalized_intent,
+                    "confidence": intent_confidence,
+                },
             )
             return False
 
         logger.warning(
             "lead_trigger_decision_unparseable",
-            extra={"intent": normalized_intent, "raw_answer": answer[:40]},
+            extra={
+                "intent": normalized_intent,
+                "confidence": intent_confidence,
+                "raw_answer": answer[:40],
+            },
         )
+
         return False
 
     except Exception:
         logger.exception(
             "lead_trigger_decision_failed",
-            extra={"intent": normalized_intent},
+            extra={
+                "intent": normalized_intent,
+                "confidence": intent_confidence,
+            },
         )
         return False
-# ── FSM handler ────────────────────────────────────────────────────────────────
 
+# ── FSM handler ────────────────────────────────────────────────────────────────
 async def _handle_lead_fsm(
-    db: AsyncSession,
-    session: ChatSession,
-    message: str,
-    intent: str,
-    client: Client,
-    is_low_intent: bool = False,
-    skip_llm_trigger: bool = False,
+        db: AsyncSession,
+        session: ChatSession,
+        message: str,
+        intent: str,
+        intent_confidence: float,
+        client: Client,
+        is_low_intent: bool = False,
+        skip_llm_trigger: bool = False,
 ) -> tuple[LeadFSMState, dict[str, Any]]:
 
     fsm_state = session.lead_fsm_state
@@ -1081,13 +1444,16 @@ async def _handle_lead_fsm(
             lead_trigger_source = "contact_info_intent"
             llm_skipped_reason = "contact_info_intent"
 
-        elif len(raw_value.split()) <= 2 and intent not in {"lead_capture", "contact"}:
+
+        elif (len(raw_value.split()) <= 2 and intent not in {"lead_capture","contact","pricing","product_inquiry",}):
             should_start_flow = False
             lead_trigger_source = "short_message_guard"
             llm_skipped_reason = "intent"
-        elif intent == "product_inquiry":
-            should_start_flow = False
-            lead_trigger_source = "product_first_flow"
+        elif (
+                intent == "product_inquiry"
+                and intent_confidence >= 0.80):
+            should_start_flow = True
+            lead_trigger_source = "semantic_product_interest"
         elif skip_llm_trigger:
             should_start_flow = False
             lead_trigger_source = "noise_guard"
@@ -1099,23 +1465,72 @@ async def _handle_lead_fsm(
         llm_skipped_reason = "intent"
 
     EXPLICIT_LEAD_PHRASES = {
+        # ---------------------------------------------------------
+        # English
+        # ---------------------------------------------------------
+
         "call me",
         "contact me",
         "reach me",
         "callback",
         "call back",
 
-        "demo",
         "need demo",
         "want demo",
         "book demo",
+        "schedule demo",
 
-        "consultation",
+        "need consultation",
+        "consultation required",
+
         "talk to sales",
         "speak with sales",
+        "connect to sales",
 
         "speak with advisor",
         "talk to advisor",
+
+        "book appointment",
+        "schedule meeting",
+
+        "interested in buying",
+        "i want to buy",
+
+        # ---------------------------------------------------------
+        # Roman Telugu
+        # ---------------------------------------------------------
+
+        "demo kavali",
+        "callback kavali",
+        "call cheyyandi",
+        "sales tho matladali",
+        "consultation kavali",
+        "meeting arrange cheyyandi",
+
+        # ---------------------------------------------------------
+        # Roman Hindi
+        # ---------------------------------------------------------
+
+        "mujhe call karo",
+        "demo chahiye",
+        "consultation chahiye",
+        "sales se baat karni hai",
+
+        # ---------------------------------------------------------
+        # Tamil
+        # ---------------------------------------------------------
+
+        "demo venum",
+        "call pannunga",
+        "sales pesanum",
+
+        # ---------------------------------------------------------
+        # Kannada
+        # ---------------------------------------------------------
+
+        "demo beku",
+        "call madi",
+        "sales jothe mathadbeku",
     }
 
     if (
@@ -1141,7 +1556,10 @@ async def _handle_lead_fsm(
     # 🟢 START FLOW
     # ─────────────────────────────
     # Final safety guard: do not start lead flow for informational intents unless explicit lead phrase exists
-    if intent in {"general", "services", "pricing", "documents"}:
+    if (
+            intent in {"general", "documents"}
+            and intent_confidence < 0.75
+    ):
         if not any(p in raw_value.lower() for p in EXPLICIT_LEAD_PHRASES):
             should_start_flow = False
     if fsm_state == LeadFSMState.idle and should_start_flow:
@@ -1242,11 +1660,26 @@ async def _handle_lead_fsm(
                 return True
 
             name_match = re.search(
-                r"\b(?:my name is|i am|this is)\s+([A-Za-z][A-Za-z\-' ]{0,48})\b",
+                r"\b(?:"
+                r"my name is|"
+                r"i am|"
+                r"this is|"
+
+                # Telugu
+                r"naa peru|"
+
+                # Hindi
+                r"mera naam|"
+
+                # Tamil
+                r"en peyar|"
+
+                # Kannada
+                r"nanna hesaru"
+                r")\s+([A-Za-z][A-Za-z\\-' ]{0,48})\b",
                 raw_value,
                 flags=re.IGNORECASE,
             )
-
             if name_match:
                 extracted_name = name_match.group(1).strip(" .,!?")
 
@@ -1443,7 +1876,7 @@ async def _handle_lead_fsm(
 
         confirm = raw_value.lower()
 
-        if confirm in {"yes", "y", "confirm", "ok", "sure"}:
+        if confirm in YES_CONFIRMATIONS:
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
@@ -1460,7 +1893,7 @@ async def _handle_lead_fsm(
             )
             return fsm_state, context_data
 
-        elif confirm in {"no", "n", "edit", "change"}:
+        elif confirm in NO_CONFIRMATIONS:
             context_data["lead_data"] = {}
             context_data["next_field"] = required_fields[0]
 
@@ -2096,9 +2529,17 @@ async def process_chat_message(
             )
 
             # ---------------- INTENT ----------------
-            raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
+            semantic_result = await semantic_classify_intent(clean_message)
+
+            raw_intent = semantic_result.intent
+            intent_confidence = semantic_result.confidence
+
             normalized_intent = _normalize_intent(raw_intent)
             final_intent = _apply_intent_correction(normalized_intent, clean_message)
+            context_data["semantic_intent"] = raw_intent
+            context_data["intent_confidence"] = intent_confidence
+            context_data["intent_example"] = semantic_result.matched_example
+            context_data["intent_scores"] = semantic_result.similarity_scores
             if final_intent != normalized_intent:
                 logger.info(
                     "intent_override_applied",
@@ -2158,15 +2599,20 @@ async def process_chat_message(
             lead_score = _compute_lead_score(
                 scoring_message,
                 final_intent,
-                intent_history
+                intent_history,
+                intent_confidence,
             )
 
             # 🔥 FIX: boost high intent phrases
-            high_intent_keywords = {"demo", "price", "cost", "buy", "interested", "call me", "book"}
-
-            if final_intent in {"product_inquiry", "lead_capture"}:
-                if any(k in scoring_message.lower() for k in high_intent_keywords):
-                    lead_score = max(lead_score, 80)
+            if (
+                    final_intent in {
+                "product_inquiry",
+                "lead_capture",
+                "pricing",
+            }
+                    and intent_confidence >= 0.85
+            ):
+                lead_score = max(lead_score, 80)
 
             # 🔥 FIX
             if is_noise_guard:
@@ -2188,7 +2634,7 @@ async def process_chat_message(
             threshold = getattr(client, "lead_score_threshold", 70)
             if (
                 lead_score >= threshold
-                and final_intent not in {"contact", "pricing", "general"}
+                and final_intent not in {"general"}
                 and session.lead_fsm_state == LeadFSMState.idle
             ):
                 final_intent = "lead_capture"
@@ -2206,6 +2652,7 @@ async def process_chat_message(
                 session=session,
                 message=clean_message,
                 intent=final_intent,
+                intent_confidence=intent_confidence,
                 client=client,
                 is_low_intent=False,
                 skip_llm_trigger=is_noise_guard,

@@ -56,54 +56,62 @@ logger = logging.getLogger(__name__)
 # ── Intent → content_type filter map ──────────────────────────────────────────
 # Maps normalized intent strings to the content types that should be searched.
 # Empty list = no filter (search all content types).
-
 INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
 
     # 💰 Pricing queries
     "pricing": [
-        ContentTypeEnum.pricing
+        ContentTypeEnum.pricing,
     ],
 
     # 🛍 Product / service inquiries
     "product_inquiry": [
         ContentTypeEnum.product_detail,
-        ContentTypeEnum.use_cases
+        ContentTypeEnum.use_cases,
     ],
+
     "services": [
-    ContentTypeEnum.product_detail,
-    ContentTypeEnum.use_cases],
+        ContentTypeEnum.about,
+        ContentTypeEnum.product_detail,
+        ContentTypeEnum.use_cases,
+    ],
 
     # 🛠 Support / issues
     "support": [
         ContentTypeEnum.faq,
         ContentTypeEnum.troubleshooting,
-        ContentTypeEnum.policy
+        ContentTypeEnum.policy,
     ],
 
     # 📞 Contact / reach out
     "contact": [
-        ContentTypeEnum.contact
+        ContentTypeEnum.contact,
     ],
 
     # 🚀 Onboarding / how to start
     "onboarding": [
-        ContentTypeEnum.onboarding
+        ContentTypeEnum.onboarding,
     ],
 
+    # 📄 Documents
     "documents": [
-        ContentTypeEnum.documents
+        ContentTypeEnum.documents,
     ],
 
-    # 🧲 Lead capture (no retrieval needed)
-    "lead_capture": [],
+    # 🧲 Lead capture
+    "lead_capture": [
+        ContentTypeEnum.product_detail,
+        ContentTypeEnum.pricing,
+        ContentTypeEnum.use_cases,
+    ],
 
-    # 🔥 GENERAL (MOST IMPORTANT)
+    # 🌍 General / fallback
     "general": [
-    ContentTypeEnum.about,
-    ContentTypeEnum.product_detail,
-    ContentTypeEnum.use_cases,
-    ContentTypeEnum.general,
-],
+        ContentTypeEnum.about,
+        ContentTypeEnum.product_detail,
+        ContentTypeEnum.use_cases,
+        ContentTypeEnum.general,
+        ContentTypeEnum.faq,
+    ],
 }
 
 INTENT_PRIORITY_MAP: dict[str, list[ContentTypeEnum]] = {
@@ -736,13 +744,14 @@ async def rerank(query: str, chunks, reranker):
 
 def is_low_information(text: str) -> bool:
     """
-    ELITE+++ Low Information Filter (FINAL PRODUCTION)
+    Production-grade low-information filter for RAG retrieval.
 
-    ✔ Keeps pricing / services / contact ALWAYS
-    ✔ Keeps structured + numeric info
-    ✔ Keeps business definitions
-    ✔ Filters vague junk
-    ✔ Safe for RAG retrieval (no critical loss)
+    Goals:
+    - preserve business-critical chunks
+    - preserve multilingual business signals
+    - filter vague/low-value content
+    - avoid dropping pricing/contact/service data
+    - safe for multilingual semantic retrieval
     """
 
     text = (text or "").strip().lower()
@@ -753,71 +762,153 @@ def is_low_information(text: str) -> bool:
     words = text.split()
 
     # ─────────────────────────────
-    # 🔥 ALWAYS KEEP CRITICAL DATA (VERY IMPORTANT FIX)
+    # 🔥 ALWAYS KEEP BUSINESS-CRITICAL DATA
     # ─────────────────────────────
-    if any(k in text for k in [
-        "price", "cost", "fee", "brokerage",
-        "%", "rent", "₹", "$",
-        "month", "per", "commission"
-    ]):
+
+    CRITICAL_SIGNALS = [
+        # pricing / finance
+        "price",
+        "pricing",
+        "cost",
+        "fee",
+        "fees",
+        "brokerage",
+        "commission",
+        "quote",
+        "quotation",
+        "rent",
+        "deposit",
+
+        # currency / numbers
+        "%",
+        "₹",
+        "$",
+        "rs",
+        "per month",
+        "monthly",
+
+        # contact
+        "email",
+        "@",
+        "phone",
+        "mobile",
+        "contact",
+        "call",
+        "+91",
+        "office address",
+
+        # business/service
+        "service",
+        "services",
+        "property",
+        "real estate",
+        "buy",
+        "sell",
+        "rental",
+        "commercial",
+        "apartment",
+        "villa",
+        "flat",
+
+        # multilingual buying signals
+        "kavali",
+        "venum",
+        "beku",
+        "chahiye",
+    ]
+
+    if any(signal in text for signal in CRITICAL_SIGNALS):
         return False
 
-    if any(k in text for k in [
-        "email", "@", "phone", "+91",
-        "contact", "call", "hours"
-    ]):
-        return False
-
-    if any(k in text for k in [
-        "service", "services", "property",
-        "real estate", "buy", "sell",
-        "rental", "commercial"
-    ]):
-        return False
-
     # ─────────────────────────────
-    # 🔥 PROTECT BUSINESS DEFINITIONS
+    # 🔥 KEEP STRUCTURED / NUMERIC CONTENT
     # ─────────────────────────────
-    if any(phrase in text for phrase in [
-        "is a", "are a", "is an",
-        "company", "platform",
-        "provides", "offers"
-    ]):
+
+    if (
+        ":" in text
+        or "-" in text
+        or any(char.isdigit() for char in text)
+    ):
         return False
 
     # ─────────────────────────────
-    # 🔴 VERY SHORT TEXT (FILTER NOISE)
+    # 🔥 KEEP BUSINESS DEFINITIONS
     # ─────────────────────────────
+
+    BUSINESS_DEFINITION_PHRASES = [
+        "is a",
+        "are a",
+        "is an",
+        "company",
+        "platform",
+        "provides",
+        "offers",
+        "specializes in",
+        "focused on",
+    ]
+
+    if any(phrase in text for phrase in BUSINESS_DEFINITION_PHRASES):
+        return False
+
+    # ─────────────────────────────
+    # 🔴 VERY SHORT TEXT FILTER
+    # ─────────────────────────────
+
     if len(words) < 4:
-        if ":" in text or any(char.isdigit() for char in text):
-            return False
         return True
 
     # ─────────────────────────────
-    # 🔴 VAGUE CONTENT DETECTION
+    # 🔴 VAGUE / GENERIC CONTENT FILTER
     # ─────────────────────────────
+
     vague_words = [
-        "help", "assist", "support",
-        "provide", "navigate", "solution"
+        "help",
+        "assist",
+        "support",
+        "provide",
+        "solution",
+        "guidance",
+        "experience",
+        "trusted",
     ]
 
-    vague_count = sum(1 for w in vague_words if w in text)
+    vague_count = sum(
+        1
+        for word in vague_words
+        if word in text
+    )
 
+    # vague + short = weak chunk
     if vague_count >= 2 and len(words) < 15:
         return True
 
     # ─────────────────────────────
-    # 🔴 LOW SIGNAL FILTER
+    # 🔴 LOW-SIGNAL SHORT CONTENT
     # ─────────────────────────────
+
     if len(words) < 6:
-        important_keywords = [
-            "property", "real estate", "pricing",
-            "contact", "email", "services",
-            "loan", "legal", "negotiation"
+
+        IMPORTANT_KEYWORDS = [
+            "property",
+            "real estate",
+            "pricing",
+            "contact",
+            "email",
+            "services",
+            "loan",
+            "legal",
+            "negotiation",
+            "apartment",
+            "villa",
+            "rental",
         ]
 
-        if not any(k in text for k in important_keywords):
+        if not any(keyword in text for keyword in IMPORTANT_KEYWORDS):
             return True
+
+    # ─────────────────────────────
+    # ✅ DEFAULT = KEEP
+    # ─────────────────────────────
 
     return False
 
@@ -832,12 +923,8 @@ def is_high_value(text: str) -> bool:
     )
 
 
-# ─────────────────────────────────────
-# 🔥 NEW: Query understanding helpers
-# ─────────────────────────────────────
-# ─────────────────────────────────────
-# 🔥 UPDATED: Query understanding helpers (FINAL)
-# ─────────────────────────────────────
+
+
 def _is_about_query(q: str) -> bool:
     q = (q or "").lower().strip()
 
@@ -876,6 +963,7 @@ def _is_contact_query(q: str) -> bool:
 
     # 🔥 strong signals (high precision)
     strong_phrases = [
+        # English
         "contact details",
         "contact info",
         "phone number",
@@ -885,6 +973,20 @@ def _is_contact_query(q: str) -> bool:
         "how to contact",
         "talk to",
         "speak to",
+
+        # Telugu
+        "contact kavali",
+        "phone number ivvandi",
+
+        # Hindi
+        "phone number do",
+        "contact details bhejo",
+
+        # Tamil
+        "contact number venum",
+
+        # Kannada
+        "contact details kodi",
     ]
 
     for phrase in strong_phrases:
@@ -1051,7 +1153,6 @@ async def retrieve_with_trace(
     query = _normalize_query(request.query)
     normalized_intent = str(request.intent or "").strip().lower()
     strict_no_fallback_intents = {"pricing", "contact"}
-    min_score_threshold = 0.25
     fallback_used = False
     filters_for_trace: list[str] = []
 
@@ -1429,7 +1530,7 @@ async def retrieve_with_trace(
         )
 
     max_score = max(scores) if scores else 0.0
-    fallback_triggered = (not chunks) or (max_score < min_score_threshold)
+    fallback_triggered = (not chunks) or (max_score < MIN_SCORE_THRESHOLD)
     if fallback_triggered:
         logger.info(
             "fallback_triggered",

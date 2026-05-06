@@ -1,0 +1,453 @@
+# Production-Grade `services/intent.py`
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Any
+
+import numpy as np
+
+from app.rag.embeddings import embed_texts
+
+logger = logging.getLogger(__name__)
+
+
+# -------------------------------------------------------------------
+# CONFIG
+# -------------------------------------------------------------------
+
+MIN_CONFIDENCE = 0.55
+HIGH_CONFIDENCE = 0.78
+MAX_TEXT_LENGTH = 500
+
+
+# -------------------------------------------------------------------
+# INTENT EXAMPLES
+# -------------------------------------------------------------------
+
+INTENT_EXAMPLES: dict[str, list[str]] = {
+    "pricing": [
+        # English
+        "What is the price?",
+        "price details",
+        "pricing information",
+        "how much does it cost",
+        "budget details",
+        "fees structure",
+        "pricing plans",
+        "cost of apartment",
+        "monthly charges",
+        "subscription cost",
+        "quotation required",
+        "share pricing",
+        "price for 2 bhk",
+        "tell me the cost",
+        "what are the charges",
+
+        # Roman Telugu
+        "cost enti",
+        "rate enti",
+        "naku pricing kavali",
+        "price cheppandi",
+        "pricing kavali",
+        "entha cost untundi",
+        "budget enti",
+        "dhara vivaralu cheppu",
+        "rate cheppandi",
+        "emi charges untayi",
+
+        # Roman Hindi
+        "mujhe price chahiye",
+        "kitna cost hai",
+        "price batao",
+        "fees kitni hai",
+        "mujhe pricing details chahiye",
+
+        # Tamil
+        "price venum",
+        "rate sollunga",
+        "cost details venum",
+
+        # Kannada
+        "price beku",
+        "rate heli",
+        "cost details beku",
+    ],
+
+    "product_inquiry": [
+        # English
+        "I need apartment",
+        "looking for flat",
+        "show available flats",
+        "need property details",
+        "looking for villa",
+        "show me apartments",
+        "available houses",
+        "need 2 bhk",
+        "need 3 bhk",
+        "property available?",
+        "looking for office space",
+        "commercial property details",
+        "show available properties",
+
+        # Roman Telugu
+        "2 bhk kavali",
+        "naku flat kavali",
+        "house kavali",
+        "property details kavali",
+        "villa available aa",
+        "apartment details",
+        "illu kavali",
+        "site available aa",
+        "commercial space kavali",
+        "rent house kavali",
+
+        # Roman Hindi
+        "mujhe flat chahiye",
+        "ghar chahiye",
+        "property details batao",
+        "villa chahiye",
+        "office space chahiye",
+
+        # Tamil
+        "flat venum",
+        "veedu venum",
+        "apartment details venum",
+
+        # Kannada
+        "flat beku",
+        "mane beku",
+        "property details kodi",
+    ],
+
+    "services": [
+        # English
+        "what services do you offer",
+        "what can you do",
+        "company services",
+        "tell me about your services",
+        "what solutions provide",
+        "available services",
+        "business services",
+        "service information",
+        "what products do you provide",
+        "tell me about company",
+        "what are your offerings",
+        "how can you help",
+
+        # Roman Telugu
+        "emi services unnayi",
+        "available services enti",
+        "meeru emi chestaru",
+        "company gurinchi cheppu",
+        "services details cheppandi",
+        "solutions enti",
+
+        # Roman Hindi
+        "aap kya services dete ho",
+        "company kya karti hai",
+        "services batao",
+        "kya solutions provide karte ho",
+
+        # Tamil
+        "ungal services enna",
+        "enna solutions provide panreenga",
+
+        # Kannada
+        "nimma services yenu",
+        "yen solutions ide",
+    ],
+
+    "contact": [
+        # English
+        "contact details",
+        "phone number",
+        "office address",
+        "how can I reach you",
+        "share contact information",
+        "customer support number",
+        "email address",
+        "location details",
+        "office location",
+        "contact support",
+        "branch address",
+        "support contact",
+
+        # Roman Telugu
+        "call cheyyandi",
+        "contact kavali",
+        "sales number ivvandi",
+        "address cheppandi",
+        "office ekkada undi",
+        "phone number pampandi",
+
+        # Roman Hindi
+        "mujhe contact chahiye",
+        "phone number do",
+        "address batao",
+        "office kaha hai",
+        "contact details bhejo",
+
+        # Tamil
+        "contact number venum",
+        "office address venum",
+
+        # Kannada
+        "contact details kodi",
+        "office address heli",
+    ],
+
+    "lead_capture": [
+        # English
+        "call me",
+        "book demo",
+        "schedule meeting",
+        "talk to sales",
+        "need consultation",
+        "please contact me",
+        "arrange callback",
+        "can someone call me",
+        "schedule a call",
+        "connect me with sales",
+        "book appointment",
+        "need expert advice",
+        "request callback",
+        "want demo",
+        "interested in buying",
+
+        # Roman Telugu
+        "demo kavali",
+        "callback kavali",
+        "naaku call cheyyandi",
+        "consultation kavali",
+        "meeting arrange cheyyandi",
+        "sales tho matladali",
+        "demo arrange cheyyandi",
+
+        # Roman Hindi
+        "mujhe call karo",
+        "demo chahiye",
+        "consultation chahiye",
+        "sales se baat karni hai",
+        "callback karo",
+
+        # Tamil
+        "demo venum",
+        "call pannunga",
+
+        # Kannada
+        "demo beku",
+        "call madi",
+    ],
+
+    "general": [
+        "hello",
+        "hi",
+        "good morning",
+        "good evening",
+        "thanks",
+        "thank you",
+        "ok",
+        "fine",
+        "bye",
+        "who are you",
+        "help me",
+        "can you help",
+        "namaste",
+        "hello there",
+        "hey",
+
+        # Roman Telugu
+        "hi anna",
+        "ela unnaru",
+        "thanks andi",
+        "sare",
+        "help kavali",
+
+        # Roman Hindi
+        "kaise ho",
+        "theek hai",
+
+        # Tamil
+        "vanakkam",
+
+        # Kannada
+        "namaskara",
+    ],
+}
+
+
+# -------------------------------------------------------------------
+# DATA MODELS
+# -------------------------------------------------------------------
+
+@dataclass(slots=True)
+class IntentResult:
+    intent: str
+    confidence: float
+    matched_example: str | None = None
+    similarity_scores: dict[str, float] | None = None
+
+
+# -------------------------------------------------------------------
+# GLOBAL CACHES
+# -------------------------------------------------------------------
+
+_EXAMPLE_EMBEDDINGS: dict[str, list[np.ndarray]] = {}
+_EXAMPLE_TEXTS: dict[str, list[str]] = {}
+_INITIALIZED = False
+_INIT_LOCK = asyncio.Lock()
+
+
+# -------------------------------------------------------------------
+# HELPERS
+# -------------------------------------------------------------------
+
+
+def _normalize_vector(vec: np.ndarray) -> np.ndarray:
+    norm = np.linalg.norm(vec)
+    if norm == 0:
+        return vec
+    return vec / norm
+
+
+@lru_cache(maxsize=2048)
+def _clean_text(text: str) -> str:
+    return " ".join(str(text or "").strip().lower().split())[:MAX_TEXT_LENGTH]
+
+
+
+def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    return float(np.dot(a, b))
+
+
+# -------------------------------------------------------------------
+# INITIALIZATION
+# -------------------------------------------------------------------
+
+async def initialize_intent_embeddings() -> None:
+    global _INITIALIZED
+
+    if _INITIALIZED:
+        return
+
+    async with _INIT_LOCK:
+        if _INITIALIZED:
+            return
+
+        logger.info("Initializing semantic intent embeddings...")
+
+        for intent, examples in INTENT_EXAMPLES.items():
+            cleaned_examples = [_clean_text(x) for x in examples]
+
+            embeddings = await embed_texts(cleaned_examples)
+
+            vectors: list[np.ndarray] = []
+
+            for emb in embeddings:
+                arr = np.asarray(emb, dtype=np.float32)
+                arr = _normalize_vector(arr)
+                vectors.append(arr)
+
+            _EXAMPLE_EMBEDDINGS[intent] = vectors
+            _EXAMPLE_TEXTS[intent] = cleaned_examples
+
+        _INITIALIZED = True
+
+        logger.info(
+            "Semantic intent embeddings initialized successfully"
+        )
+
+
+# -------------------------------------------------------------------
+# MAIN CLASSIFIER
+# -------------------------------------------------------------------
+
+async def semantic_classify_intent(
+    message: str,
+) -> IntentResult:
+    """
+    Production-grade semantic multilingual intent classifier.
+
+    Uses:
+    - Gemini embeddings
+    - cosine similarity
+    - multilingual semantic matching
+    """
+
+    if not message:
+        return IntentResult(
+            intent="general",
+            confidence=0.0,
+        )
+
+    await initialize_intent_embeddings()
+
+    clean_message = _clean_text(message)
+
+    try:
+        message_embedding = await embed_texts([clean_message])
+
+        query_vector = np.asarray(
+            message_embedding[0],
+            dtype=np.float32,
+        )
+
+        query_vector = _normalize_vector(query_vector)
+
+    except Exception:
+        logger.exception("Intent embedding generation failed")
+
+        return IntentResult(
+            intent="general",
+            confidence=0.0,
+        )
+
+    best_intent = "general"
+    best_score = -1.0
+    best_example = None
+
+    similarity_scores: dict[str, float] = {}
+
+    for intent, vectors in _EXAMPLE_EMBEDDINGS.items():
+        scores = [
+            _cosine_similarity(query_vector, vec)
+            for vec in vectors
+        ]
+
+        if not scores:
+            continue
+
+        intent_score = max(scores)
+        similarity_scores[intent] = round(intent_score, 4)
+
+        if intent_score > best_score:
+            best_score = intent_score
+            best_intent = intent
+
+            best_index = scores.index(intent_score)
+            best_example = _EXAMPLE_TEXTS[intent][best_index]
+
+    if best_score < MIN_CONFIDENCE:
+        best_intent = "general"
+
+    return IntentResult(
+        intent=best_intent,
+        confidence=round(float(best_score), 4),
+        matched_example=best_example,
+        similarity_scores=similarity_scores,
+    )
+
+
+
+
+async def is_high_confidence_intent(
+    message: str,
+) -> bool:
+    result = await semantic_classify_intent(message)
+    return result.confidence >= HIGH_CONFIDENCE
+
+

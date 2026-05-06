@@ -12,6 +12,9 @@ import numpy as np
 from functools import partial
 from app.rag.embeddings import embed_texts
 
+import json
+from pathlib import Path
+CACHE_FILE = Path("app/cache/intent_embeddings.json")
 logger = logging.getLogger(__name__)
 
 
@@ -327,6 +330,34 @@ def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
 # -------------------------------------------------------------------
 # INITIALIZATION
 # -------------------------------------------------------------------
+def _load_cached_embeddings() -> bool:
+    global _INITIALIZED
+
+    if not CACHE_FILE.exists():
+        return False
+
+    try:
+        with open(CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+        for intent, payload in data.items():
+
+            _EXAMPLE_TEXTS[intent] = payload["examples"]
+
+            _EXAMPLE_EMBEDDINGS[intent] = [
+                np.asarray(vec, dtype=np.float32)
+                for vec in payload["vectors"]
+            ]
+
+        _INITIALIZED = True
+
+        logger.info("Loaded cached intent embeddings")
+
+        return True
+
+    except Exception:
+        logger.exception("Failed loading cached intent embeddings")
+        return False
 
 async def initialize_intent_embeddings() -> None:
     global _INITIALIZED
@@ -334,14 +365,27 @@ async def initialize_intent_embeddings() -> None:
     if _INITIALIZED:
         return
 
+    # ---------------------------------------------------
+    # LOAD CACHE FIRST
+    # ---------------------------------------------------
+
+    if _load_cached_embeddings():
+        return
+
     async with _INIT_LOCK:
+
+        # double-check after lock
         if _INITIALIZED:
             return
 
         logger.info("Initializing semantic intent embeddings...")
 
         for intent, examples in INTENT_EXAMPLES.items():
-            cleaned_examples = [_clean_text(x) for x in examples]
+
+            cleaned_examples = [
+                _clean_text(x)
+                for x in examples
+            ]
 
             loop = asyncio.get_running_loop()
 
@@ -353,8 +397,13 @@ async def initialize_intent_embeddings() -> None:
             vectors: list[np.ndarray] = []
 
             for emb in embeddings:
-                arr = np.asarray(emb, dtype=np.float32)
+                arr = np.asarray(
+                    emb,
+                    dtype=np.float32,
+                )
+
                 arr = _normalize_vector(arr)
+
                 vectors.append(arr)
 
             _EXAMPLE_EMBEDDINGS[intent] = vectors
@@ -362,10 +411,15 @@ async def initialize_intent_embeddings() -> None:
 
         _INITIALIZED = True
 
+        # ---------------------------------------------------
+        # SAVE CACHE
+        # ---------------------------------------------------
+
+        _save_cached_embeddings()
+
         logger.info(
             "Semantic intent embeddings initialized successfully"
         )
-
 
 # -------------------------------------------------------------------
 # MAIN CLASSIFIER
@@ -461,3 +515,28 @@ async def is_high_confidence_intent(
     return result.confidence >= HIGH_CONFIDENCE
 
 
+def _save_cached_embeddings() -> None:
+    try:
+        CACHE_FILE.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        payload = {}
+
+        for intent, vectors in _EXAMPLE_EMBEDDINGS.items():
+            payload[intent] = {
+                "examples": _EXAMPLE_TEXTS[intent],
+                "vectors": [
+                    vec.tolist()
+                    for vec in vectors
+                ],
+            }
+
+        with open(CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+
+        logger.info("Saved intent embeddings cache")
+
+    except Exception:
+        logger.exception("Failed saving intent embeddings cache")

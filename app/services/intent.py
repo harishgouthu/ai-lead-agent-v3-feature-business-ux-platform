@@ -389,7 +389,7 @@ async def semantic_classify_intent(
     clean_message = _clean_text(message)
 
     try:
-        message_embedding = await embed_texts([clean_message])
+        message_embedding = embed_texts([clean_message])
 
         query_vector = np.asarray(
             message_embedding[0],

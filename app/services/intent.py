@@ -6,17 +6,17 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any
+
 
 import numpy as np
 from functools import partial
-from app.rag.embeddings import embed_texts
-
+from app.services.local_intent_model import local_embed_text
 import json
 from pathlib import Path
 METADATA_FILE = Path("app/cache/intent_metadata.json")
 VECTORS_FILE = Path("app/cache/intent_vectors.npy")
 _QUERY_EMBED_CACHE: dict[str, np.ndarray] = {}
+MAX_CACHE_SIZE = 1000
 logger = logging.getLogger(__name__)
 
 
@@ -303,6 +303,7 @@ class IntentResult:
 
 _EXAMPLE_EMBEDDINGS: dict[str, list[np.ndarray]] = {}
 _EXAMPLE_TEXTS: dict[str, list[str]] = {}
+_INTENT_RESULT_CACHE: dict[str, IntentResult] = {}
 _INITIALIZED = False
 _INIT_LOCK = asyncio.Lock()
 
@@ -319,7 +320,7 @@ def _normalize_vector(vec: np.ndarray) -> np.ndarray:
     return vec / norm
 
 
-@lru_cache(maxsize=2048)
+@lru_cache(maxsize=256)
 def _clean_text(text: str) -> str:
     return " ".join(str(text or "").strip().lower().split())[:MAX_TEXT_LENGTH]
 
@@ -382,7 +383,6 @@ def _load_cached_embeddings() -> bool:
 
         return False
 
-
 async def initialize_intent_embeddings() -> None:
     global _INITIALIZED
 
@@ -390,50 +390,141 @@ async def initialize_intent_embeddings() -> None:
         return
 
     async with _INIT_LOCK:
+
         if _INITIALIZED:
             return
 
-        logger.info("Initializing semantic intent embeddings in one batch...")
+        logger.info(
+            "Initializing local semantic intent embeddings..."
+        )
 
-        # 1. Flatten all examples into one list and track their original intents
+        # -----------------------------------
+        # Clear runtime caches
+        # -----------------------------------
+        _EXAMPLE_EMBEDDINGS.clear()
+        _EXAMPLE_TEXTS.clear()
+
+        # -----------------------------------
+        # Flatten examples
+        # -----------------------------------
         all_cleaned_texts = []
         intent_mapping = []
 
         for intent, examples in INTENT_EXAMPLES.items():
-            for x in examples:
-                cleaned = _clean_text(x)
-                all_cleaned_texts.append(cleaned)
-                intent_mapping.append(intent)
 
-        # 2. Call the embedding service ONCE for the entire dataset
+            for text in examples:
+
+                cleaned = _clean_text(text)
+
+                all_cleaned_texts.append(
+                    cleaned
+                )
+
+                intent_mapping.append(
+                    intent
+                )
+
         loop = asyncio.get_running_loop()
+
         try:
-            # This will internally use the _BATCH_SIZE=100 from embeddings.py
+            # -----------------------------------
+            # Generate embeddings locally
+            # using MiniLM model
+            # -----------------------------------
             all_embeddings = await loop.run_in_executor(
                 None,
-                partial(embed_texts, all_cleaned_texts),
+                lambda: [
+                    local_embed_text(text)
+                    for text in all_cleaned_texts
+                ],
             )
+
         except Exception:
-            logger.exception("Failed to generate initial intent embeddings")
+
+            logger.exception(
+                "Failed to generate local intent embeddings"
+            )
+
             return
 
-        # 3. Map the returned embeddings back to their respective intents
+        # -----------------------------------
+        # Safety validation
+        # -----------------------------------
+        if len(all_embeddings) != len(all_cleaned_texts):
+
+            logger.error(
+                "Embedding count mismatch"
+            )
+
+            return
+
+        # -----------------------------------
+        # Map embeddings back to intents
+        # -----------------------------------
         for i, emb in enumerate(all_embeddings):
+
             intent = intent_mapping[i]
 
             if intent not in _EXAMPLE_EMBEDDINGS:
+
                 _EXAMPLE_EMBEDDINGS[intent] = []
                 _EXAMPLE_TEXTS[intent] = []
 
-            arr = np.asarray(emb, dtype=np.float32)
+            arr = np.asarray(
+                emb,
+                dtype=np.float32,
+            )
+
             arr = _normalize_vector(arr)
 
-            _EXAMPLE_EMBEDDINGS[intent].append(arr)
-            _EXAMPLE_TEXTS[intent].append(all_cleaned_texts[i])
+            _EXAMPLE_EMBEDDINGS[
+                intent
+            ].append(arr)
+
+            _EXAMPLE_TEXTS[
+                intent
+            ].append(
+                all_cleaned_texts[i]
+            )
 
         _INITIALIZED = True
+
         _save_cached_embeddings()
-        logger.info("Semantic intent embeddings initialized successfully via batch.")
+
+        logger.info(
+            "Local semantic intent embeddings initialized successfully"
+        )
+
+LEAD_CAPTURE_KEYWORDS = [
+    # English
+    "call me",
+    "callback",
+    "call back",
+    "schedule call",
+    "talk to sales",
+    "sales call",
+    "book demo",
+    "consultation",
+    "appointment",
+
+    # Telugu Roman
+    "naaku call cheyyandi",
+    "callback kavali",
+    "demo kavali",
+
+    # Hindi Roman
+    "mujhe call karo",
+    "callback karo",
+    "demo chahiye",
+
+    # Tamil Roman
+    "call pannunga",
+    "demo venum",
+
+    # Kannada Roman
+    "call madi",
+    "demo beku",
+]
 
 async def semantic_classify_intent(
     message: str,
@@ -449,6 +540,154 @@ async def semantic_classify_intent(
 
     clean_message = _clean_text(message)
 
+    # -----------------------------------
+    # Final intent result cache
+    # -----------------------------------
+    cached_result = _INTENT_RESULT_CACHE.get(
+        clean_message
+    )
+
+    if cached_result is not None:
+        return cached_result
+
+    # -----------------------------------
+    # Fast rule-based routing
+    # -----------------------------------
+    PRICE_KEYWORDS = [
+        # English
+        "price",
+        "pricing",
+        "cost",
+        "charges",
+        "fee",
+        "quotation",
+        "quote",
+        "budget",
+
+        # Telugu Roman
+        "dhara",
+        "rate",
+        "price kavali",
+        "entha",
+
+        # Hindi Roman
+        "kitna",
+        "daam",
+        "price kya hai",
+
+        # Tamil Roman
+        "vilai",
+        "price venum",
+
+        # Kannada Roman
+        "bele",
+        "price beku",
+    ]
+
+    CONTACT_KEYWORDS = [
+        # English
+        "contact",
+        "phone",
+        "mobile",
+        "number",
+
+        # Telugu Roman
+        "phone number",
+        "contact ivvandi",
+
+        # Hindi Roman
+        "number do",
+        "sampark",
+
+        # Tamil Roman
+        "contact number",
+
+        # Kannada Roman
+        "number kodi",
+    ]
+
+    DEMO_KEYWORDS = [
+        # English
+        "demo",
+        "meeting",
+        "appointment",
+        "schedule",
+
+        # Telugu Roman
+        "demo kavali",
+
+        # Hindi Roman
+        "demo chahiye",
+
+        # Tamil Roman
+        "demo venum",
+
+        # Kannada Roman
+        "demo beku",
+    ]
+
+    if any(
+        keyword in clean_message
+        for keyword in PRICE_KEYWORDS
+    ):
+
+        result = IntentResult(
+            intent="pricing",
+            confidence=0.95,
+        )
+
+        _INTENT_RESULT_CACHE[
+            clean_message
+        ] = result
+
+        return result
+    if any(
+            keyword in clean_message
+            for keyword in LEAD_CAPTURE_KEYWORDS
+    ):
+        result = IntentResult(
+            intent="lead_capture",
+            confidence=0.97,
+        )
+
+        _INTENT_RESULT_CACHE[
+            clean_message
+        ] = result
+
+        return result
+
+    if any(
+        keyword in clean_message
+        for keyword in CONTACT_KEYWORDS
+    ):
+
+        result = IntentResult(
+            intent="contact",
+            confidence=0.95,
+        )
+
+        _INTENT_RESULT_CACHE[
+            clean_message
+        ] = result
+
+        return result
+
+    if any(
+        keyword in clean_message
+        for keyword in DEMO_KEYWORDS
+    ):
+
+        result = IntentResult(
+            intent="demo",
+            confidence=0.95,
+        )
+
+        _INTENT_RESULT_CACHE[
+            clean_message
+        ] = result
+
+        return result
+
     try:
         # -----------------------------------
         # Query embedding cache
@@ -458,18 +697,23 @@ async def semantic_classify_intent(
         )
 
         if cached_vector is not None:
+
             query_vector = cached_vector
 
         else:
+
             loop = asyncio.get_running_loop()
 
-            message_embedding = await loop.run_in_executor(
+            query_vector = await loop.run_in_executor(
                 None,
-                partial(embed_texts, [clean_message]),
+                partial(
+                    local_embed_text,
+                    clean_message,
+                ),
             )
 
             query_vector = np.asarray(
-                message_embedding[0],
+                query_vector,
                 dtype=np.float32,
             )
 
@@ -477,14 +721,17 @@ async def semantic_classify_intent(
                 query_vector
             )
 
-            # Cache query vector
+            # -----------------------------------
+            # Cache query embedding
+            # -----------------------------------
             _QUERY_EMBED_CACHE[
                 clean_message
             ] = query_vector
 
     except Exception:
+
         logger.exception(
-            "Intent embedding generation failed"
+            "Local intent embedding generation failed"
         )
 
         return IntentResult(
@@ -498,6 +745,9 @@ async def semantic_classify_intent(
 
     similarity_scores: dict[str, float] = {}
 
+    # -----------------------------------
+    # Semantic similarity search
+    # -----------------------------------
     for intent, vectors in _EXAMPLE_EMBEDDINGS.items():
 
         scores = [
@@ -519,6 +769,7 @@ async def semantic_classify_intent(
         )
 
         if intent_score > best_score:
+
             best_score = intent_score
             best_intent = intent
 
@@ -530,10 +781,13 @@ async def semantic_classify_intent(
                 intent
             ][best_index]
 
+    # -----------------------------------
+    # Confidence threshold
+    # -----------------------------------
     if best_score < MIN_CONFIDENCE:
         best_intent = "general"
 
-    return IntentResult(
+    result = IntentResult(
         intent=best_intent,
         confidence=round(
             float(best_score),
@@ -542,6 +796,15 @@ async def semantic_classify_intent(
         matched_example=best_example,
         similarity_scores=similarity_scores,
     )
+
+    # -----------------------------------
+    # Cache final result
+    # -----------------------------------
+    _INTENT_RESULT_CACHE[
+        clean_message
+    ] = result
+
+    return result
 
 async def is_high_confidence_intent(
     message: str,

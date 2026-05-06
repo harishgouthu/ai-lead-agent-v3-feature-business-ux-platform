@@ -30,4 +30,3 @@ beautifulsoup4
 supabase
 langdetect==1.0.9
 sentence-transformers
-torch

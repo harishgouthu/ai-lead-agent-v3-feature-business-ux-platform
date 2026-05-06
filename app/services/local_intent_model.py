@@ -7,8 +7,7 @@ from sentence_transformers import (
 )
 
 # -----------------------------------
-# HuggingFace cache directory
-# Render-safe writable location
+# Render-safe HuggingFace cache
 # -----------------------------------
 HF_CACHE_DIR = "/tmp/huggingface"
 
@@ -30,12 +29,24 @@ MODEL_NAME = (
 )
 
 # -----------------------------------
-# Load model once globally
+# Lazy-loaded singleton model
 # -----------------------------------
-_model = SentenceTransformer(
-    MODEL_NAME,
-    cache_folder=HF_CACHE_DIR,
-)
+_model = None
+
+
+def get_model() -> SentenceTransformer:
+
+    global _model
+
+    if _model is None:
+
+        _model = SentenceTransformer(
+            MODEL_NAME,
+            cache_folder=HF_CACHE_DIR,
+        )
+
+    return _model
+
 
 # -----------------------------------
 # Local embedding helper
@@ -44,7 +55,9 @@ def local_embed_text(
     text: str,
 ) -> np.ndarray:
 
-    embedding = _model.encode(
+    model = get_model()
+
+    embedding = model.encode(
         text,
         normalize_embeddings=True,
     )

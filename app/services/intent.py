@@ -9,7 +9,7 @@ from functools import lru_cache
 from typing import Any
 
 import numpy as np
-
+from functools import partial
 from app.rag.embeddings import embed_texts
 
 logger = logging.getLogger(__name__)
@@ -343,7 +343,12 @@ async def initialize_intent_embeddings() -> None:
         for intent, examples in INTENT_EXAMPLES.items():
             cleaned_examples = [_clean_text(x) for x in examples]
 
-            embeddings = await embed_texts(cleaned_examples)
+            loop = asyncio.get_running_loop()
+
+            embeddings = await loop.run_in_executor(
+                None,
+                partial(embed_texts, cleaned_examples),
+            )
 
             vectors: list[np.ndarray] = []
 
@@ -389,7 +394,12 @@ async def semantic_classify_intent(
     clean_message = _clean_text(message)
 
     try:
-        message_embedding = embed_texts([clean_message])
+        loop = asyncio.get_running_loop()
+
+        message_embedding = await loop.run_in_executor(
+            None,
+            partial(embed_texts, [clean_message]),
+        )
 
         query_vector = np.asarray(
             message_embedding[0],

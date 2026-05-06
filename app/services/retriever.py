@@ -958,7 +958,14 @@ def _is_contact_query(q: str) -> bool:
     if len(q) < 3:
         return False
 
-    if re.search(r"\b(call|contact|email|phone)\b", q):
+    CONTACT_REGEX = (
+        r"\b("
+        r"call|contact|email|phone|mobile|reach|"
+        r"kavali|venum|beku|chahiye"
+        r")\b"
+    )
+
+    if re.search(CONTACT_REGEX, q):
         return True
 
     # 🔥 strong signals (high precision)
@@ -1232,7 +1239,7 @@ async def retrieve_with_trace(
     elif not intent_filters:
         if _is_contact_query(query):
             intent_filters = [ContentTypeEnum.contact]
-        elif any(w in query for w in ["price", "cost", "fees"]):
+        elif any( w in query for w in ["price","pricing","cost","fees","quote","quotation", "kavali", "venum", "beku","chahiye",]):
             intent_filters = [ContentTypeEnum.pricing]
         elif any(w in query for w in ["how", "process", "steps"]):
             intent_filters = [ContentTypeEnum.onboarding]
@@ -1489,12 +1496,11 @@ async def retrieve_with_trace(
             for c, s in zip(chunks, scores)
             if c.content_type in {
                 ContentTypeEnum.product_detail,
-                ContentTypeEnum.use_cases
-            }
+                ContentTypeEnum.use_cases,
+                ContentTypeEnum.about}
                and "kyc" not in (c.content or "").lower()
                and "document" not in (c.content or "").lower()
         ]
-
         chunks = [c for c, _ in chunks_scores]
         scores = [s for _, s in chunks_scores]
     elif normalized_intent == "contact":

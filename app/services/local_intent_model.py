@@ -21,10 +21,12 @@ os.environ["HF_HOME"] = HF_CACHE_DIR
 # -----------------------------------
 # Model configuration
 # -----------------------------------
+
 MODEL_NAME = (
     "sentence-transformers/"
-    "paraphrase-multilingual-MiniLM-L3-v2"
+    "paraphrase-multilingual-MiniLM-L12-v2"
 )
+
 
 # -----------------------------------
 # Lazy-loaded singleton model

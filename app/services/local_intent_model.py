@@ -19,11 +19,12 @@ os.makedirs(
 os.environ["HF_HOME"] = HF_CACHE_DIR
 
 # -----------------------------------
-# Model configuration
+# Lightweight multilingual model
+# Optimized for Render free tier
 # -----------------------------------
 MODEL_NAME = (
-    "intfloat/"
-    "multilingual-e5-small"
+    "sentence-transformers/"
+    "paraphrase-multilingual-MiniLM-L3-v2"
 )
 
 # -----------------------------------
@@ -79,7 +80,7 @@ def embed_query(
     )
 
     embedding = model.encode(
-        f"query: {cleaned}",
+        cleaned,
         normalize_embeddings=True,
     )
 
@@ -103,7 +104,7 @@ def embed_passage(
     )
 
     embedding = model.encode(
-        f"passage: {cleaned}",
+        cleaned,
         normalize_embeddings=True,
     )
 
@@ -119,4 +120,5 @@ def embed_passage(
 def local_embed_text(
     text: str,
 ) -> np.ndarray:
+
     return embed_query(text)

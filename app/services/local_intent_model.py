@@ -2,7 +2,6 @@ import logging
 import os
 
 import numpy as np
-
 from sentence_transformers import SentenceTransformer
 
 logger = logging.getLogger(__name__)
@@ -42,8 +41,7 @@ def get_model() -> SentenceTransformer:
         try:
 
             logger.info(
-                "loading_embedding_model",
-                model=MODEL_NAME,
+                f"loading_embedding_model: {MODEL_NAME}"
             )
 
             _model = SentenceTransformer(
@@ -68,16 +66,20 @@ def get_model() -> SentenceTransformer:
 
 
 # -----------------------------------
-# Local embedding helper
+# Query embedding
 # -----------------------------------
-def local_embed_text(
+def embed_query(
     text: str,
 ) -> np.ndarray:
 
     model = get_model()
 
+    cleaned = " ".join(
+        str(text or "").strip().split()
+    )
+
     embedding = model.encode(
-        f"query: {text}",
+        f"query: {cleaned}",
         normalize_embeddings=True,
     )
 
@@ -85,3 +87,36 @@ def local_embed_text(
         embedding,
         dtype=np.float32,
     )
+
+
+# -----------------------------------
+# Passage embedding
+# -----------------------------------
+def embed_passage(
+    text: str,
+) -> np.ndarray:
+
+    model = get_model()
+
+    cleaned = " ".join(
+        str(text or "").strip().split()
+    )
+
+    embedding = model.encode(
+        f"passage: {cleaned}",
+        normalize_embeddings=True,
+    )
+
+    return np.asarray(
+        embedding,
+        dtype=np.float32,
+    )
+
+
+# -----------------------------------
+# Backward compatibility
+# -----------------------------------
+def local_embed_text(
+    text: str,
+) -> np.ndarray:
+    return embed_query(text)

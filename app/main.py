@@ -98,7 +98,7 @@ async def lifespan(app: FastAPI):
 
     try:
 
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(45):
 
             async with sessionmanager.session() as session:
 

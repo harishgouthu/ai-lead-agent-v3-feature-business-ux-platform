@@ -32,9 +32,7 @@ from app.routers import (
     webhooks_router,
     telegram_webhook_router,
 )
-from app.services.local_intent_model import (
-    get_model,
-)
+
 from app.rag.vector_store import vector_store
 
 logger = structlog.get_logger(__name__)

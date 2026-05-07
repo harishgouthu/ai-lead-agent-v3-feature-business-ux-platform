@@ -32,7 +32,9 @@ from app.routers import (
     webhooks_router,
     telegram_webhook_router,
 )
-
+from app.services.local_intent_model import (
+    get_model,
+)
 from app.rag.vector_store import vector_store
 
 logger = structlog.get_logger(__name__)
@@ -86,30 +88,78 @@ async def _is_schema_at_head(session) -> bool:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    logger.info("startup_begin", app_name=settings.app_name, environment=settings.environment)
+
+    logger.info(
+        "startup_begin",
+        app_name=settings.app_name,
+        environment=settings.environment,
+    )
 
     active_client_ids: list[str] = []
 
     try:
         async with asyncio.timeout(10):
+
             async with sessionmanager.session() as session:
-                await session.execute(text("SELECT 1"))
+
+                await session.execute(
+                    text("SELECT 1")
+                )
+
                 active_client_ids = (
                     await session.execute(
                         select(Client.id)
-                        .where(Client.is_active.is_(True))
+                        .where(
+                            Client.is_active.is_(True)
+                        )
                         .limit(25)
                     )
                 ).scalars().all()
+
     except Exception:
-        logger.exception("startup_db_check_failed")
+        logger.exception(
+            "startup_db_check_failed"
+        )
 
+    # -----------------------------------
+    # Production vector preload
+    # -----------------------------------
     if settings.environment == "production":
-        for client_id in active_client_ids:
-            await vector_store.load_index(client_id)
 
-    logger.info("startup_complete", active_clients_checked=len(active_client_ids))
+        for client_id in active_client_ids:
+
+            await vector_store.load_index(
+                client_id
+            )
+
+    # -----------------------------------
+    # Preload local MiniLM model
+    # -----------------------------------
+    logger.info(
+        "preloading_local_intent_model"
+    )
+
+    try:
+        get_model()
+
+        logger.info(
+            "local_intent_model_loaded"
+        )
+
+    except Exception:
+        logger.exception(
+            "local_intent_model_load_failed"
+        )
+
+    logger.info(
+        "startup_complete",
+        active_clients_checked=len(
+            active_client_ids
+        ),
+    )
+
     yield
+
     await sessionmanager.close()
 
 

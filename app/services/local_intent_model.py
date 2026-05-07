@@ -1,10 +1,11 @@
+import logging
 import os
 
 import numpy as np
 
-from sentence_transformers import (
-    SentenceTransformer,
-)
+from sentence_transformers import SentenceTransformer
+
+logger = logging.getLogger(__name__)
 
 # -----------------------------------
 # Render-safe HuggingFace cache
@@ -21,12 +22,10 @@ os.environ["HF_HOME"] = HF_CACHE_DIR
 # -----------------------------------
 # Model configuration
 # -----------------------------------
-
 MODEL_NAME = (
-    "sentence-transformers/"
-    "paraphrase-multilingual-MiniLM-L12-v2"
+    "intfloat/"
+    "multilingual-e5-small"
 )
-
 
 # -----------------------------------
 # Lazy-loaded singleton model
@@ -40,10 +39,30 @@ def get_model() -> SentenceTransformer:
 
     if _model is None:
 
-        _model = SentenceTransformer(
-            MODEL_NAME,
-            cache_folder=HF_CACHE_DIR,
-        )
+        try:
+
+            logger.info(
+                "loading_embedding_model",
+                model=MODEL_NAME,
+            )
+
+            _model = SentenceTransformer(
+                MODEL_NAME,
+                cache_folder=HF_CACHE_DIR,
+                device="cpu",
+            )
+
+            logger.info(
+                "embedding_model_loaded"
+            )
+
+        except Exception:
+
+            logger.exception(
+                "embedding_model_load_failed"
+            )
+
+            raise
 
     return _model
 
@@ -58,7 +77,7 @@ def local_embed_text(
     model = get_model()
 
     embedding = model.encode(
-        text,
+        f"query: {text}",
         normalize_embeddings=True,
     )
 

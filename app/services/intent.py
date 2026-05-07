@@ -10,7 +10,10 @@ from functools import lru_cache
 
 import numpy as np
 from functools import partial
-from app.services.local_intent_model import local_embed_text
+from app.services.local_intent_model import (
+    embed_query,
+    embed_passage,
+)
 import json
 from pathlib import Path
 METADATA_FILE = Path("app/cache/intent_metadata.json")
@@ -434,7 +437,7 @@ async def initialize_intent_embeddings() -> None:
             all_embeddings = await loop.run_in_executor(
                 None,
                 lambda: [
-                    local_embed_text(text)
+                    embed_passage(text)
                     for text in all_cleaned_texts
                 ],
             )
@@ -673,12 +676,11 @@ async def semantic_classify_intent(
         return result
 
     if any(
-        keyword in clean_message
-        for keyword in DEMO_KEYWORDS
+            keyword in clean_message
+            for keyword in DEMO_KEYWORDS
     ):
-
         result = IntentResult(
-            intent="demo",
+            intent="lead_capture",
             confidence=0.95,
         )
 
@@ -707,7 +709,7 @@ async def semantic_classify_intent(
             query_vector = await loop.run_in_executor(
                 None,
                 partial(
-                    local_embed_text,
+                    embed_query,
                     clean_message,
                 ),
             )

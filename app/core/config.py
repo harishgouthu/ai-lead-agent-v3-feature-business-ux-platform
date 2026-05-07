@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     trusted_hosts: list[str] = Field(
         default_factory=lambda: [
             "ai-lead-agent-enhance-1.onrender.com",
+            "harishgouth-ai-lead-agent.hf.space",
             "localhost",
             "127.0.0.1",
         ]

@@ -87,6 +87,7 @@ async def _is_schema_at_head(session) -> bool:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+
     settings = get_settings()
 
     logger.info(
@@ -98,6 +99,7 @@ async def lifespan(app: FastAPI):
     active_client_ids: list[str] = []
 
     try:
+
         async with asyncio.timeout(10):
 
             async with sessionmanager.session() as session:
@@ -117,6 +119,7 @@ async def lifespan(app: FastAPI):
                 ).scalars().all()
 
     except Exception:
+
         logger.exception(
             "startup_db_check_failed"
         )
@@ -128,28 +131,26 @@ async def lifespan(app: FastAPI):
 
         for client_id in active_client_ids:
 
-            await vector_store.load_index(
-                client_id
-            )
+            try:
+
+                await vector_store.load_index(
+                    client_id
+                )
+
+            except Exception:
+
+                logger.exception(
+                    "vector_index_load_failed"
+                )
 
     # -----------------------------------
-    # Preload local MiniLM model
+    # IMPORTANT:
+    # Do NOT preload transformer models
+    # during startup.
+    #
+    # Models will lazy-load automatically
+    # on first semantic request.
     # -----------------------------------
-    logger.info(
-        "preloading_local_intent_model"
-    )
-
-    try:
-        get_model()
-
-        logger.info(
-            "local_intent_model_loaded"
-        )
-
-    except Exception:
-        logger.exception(
-            "local_intent_model_load_failed"
-        )
 
     logger.info(
         "startup_complete",

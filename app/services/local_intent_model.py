@@ -7,7 +7,7 @@ from sentence_transformers import SentenceTransformer
 logger = logging.getLogger(__name__)
 
 # -----------------------------------
-# Render-safe HuggingFace cache
+# HF Spaces-safe HuggingFace cache
 # -----------------------------------
 HF_CACHE_DIR = "/tmp/huggingface"
 
@@ -17,20 +17,21 @@ os.makedirs(
 )
 
 os.environ["HF_HOME"] = HF_CACHE_DIR
+os.environ["TRANSFORMERS_CACHE"] = HF_CACHE_DIR
 
 # -----------------------------------
 # Lightweight multilingual model
-# Optimized for Render free tier
+# Optimized for low RAM deployments
 # -----------------------------------
 MODEL_NAME = (
     "sentence-transformers/"
     "paraphrase-multilingual-MiniLM-L12-v2"
 )
+
 # -----------------------------------
 # Lazy-loaded singleton model
 # -----------------------------------
 _model = None
-
 
 def get_model() -> SentenceTransformer:
 

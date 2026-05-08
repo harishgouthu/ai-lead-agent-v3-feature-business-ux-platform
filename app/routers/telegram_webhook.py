@@ -10,15 +10,91 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.db.session import get_db
-from app.db.models import TelegramIntegration, ChannelEnum
+from app.db.models import TelegramIntegration, ChannelEnum, Client
 from app.services.telegram import get_telegram_service
 from app.services.orchestrator import process_chat_message
 from app.core.redis_pool import get_redis_pool
 from app.core.encryption import decrypt_token
 
+import asyncio
+
+from app.db.session import AsyncSessionLocal
+
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/webhooks", tags=["telegram"])
+
+
+async def _process_telegram_message(
+    integration_id: int,
+    client_id: str,
+    text: str,
+    chat_id: str,
+    token: str,
+):
+    """
+    Background Telegram message processor.
+
+    Runs outside webhook lifecycle so Telegram
+    gets immediate ACK response.
+    """
+
+    telegram = get_telegram_service(token)
+
+    async with AsyncSessionLocal() as db:
+
+        try:
+            # ✅ Fetch fresh client inside new DB session
+            client = await db.get(Client, client_id)
+
+            if not client:
+                logger.warning(
+                    "telegram_client_not_found",
+                    extra={
+                        "client_id": client_id,
+                        "integration_id": integration_id,
+                    },
+                )
+                return
+
+            # ✅ Timeout protection
+            response = await asyncio.wait_for(
+                process_chat_message(
+                    db=db,
+                    client=client,
+                    client_id=client_id,
+                    message=text,
+                    session_external_id=chat_id,
+                    channel=ChannelEnum.telegram,
+                ),
+                timeout=25,
+            )
+
+            # ✅ Send Telegram reply
+            if response and response.message:
+                await telegram.send_text(
+                    chat_id=chat_id,
+                    text=response.message,
+                )
+
+        except asyncio.TimeoutError:
+            logger.exception(
+                "telegram_message_processing_timeout",
+                extra={
+                    "integration_id": integration_id,
+                    "chat_id": chat_id,
+                },
+            )
+
+        except Exception:
+            logger.exception(
+                "telegram_message_processing_failed",
+                extra={
+                    "integration_id": integration_id,
+                    "chat_id": chat_id,
+                },
+            )
 
 
 
@@ -79,7 +155,6 @@ async def telegram_webhook(
 
         client = integration.client
 
-        # ✅ Extract once (avoid async lazy loading issues)
         owner_chat_id = integration.owner_chat_id
         encrypted_token = integration.encrypted_bot_token
 
@@ -129,39 +204,27 @@ async def telegram_webhook(
 
         return {"ok": True}
 
-    # ── Process message ───────────────────────────────────────────────────
-    try:
-        response = await process_chat_message(
-            db=db,
-            client=client,
+
+    task = asyncio.create_task(
+        _process_telegram_message(
+            integration_id=integration_id,
             client_id=client.id,
-            message=text,
-            session_external_id=chat_id,
-            channel=ChannelEnum.telegram,
+            text=text,
+            chat_id=chat_id,
+            token=token,
         )
+    )
 
-    except Exception:
-        await db.rollback()
-        logger.exception(
-            "telegram_message_processing_failed",
-            extra={"integration_id": integration_id},
+    task.add_done_callback(
+        lambda t: logger.exception(
+            "telegram_background_task_failed",
+            exc_info=t.exception(),
         )
-        return {"ok": True}
-
-    # ── Send reply ────────────────────────────────────────────────────────
-    if response and response.message:
-        try:
-            await telegram.send_text(
-                chat_id=chat_id,
-                text=response.message,
-            )
-        except Exception:
-            logger.exception(
-                "telegram_reply_send_failed",
-                extra={
-                    "chat_id": chat_id,
-                    "integration_id": integration_id,
-                },
-            )
+        if t.exception()
+        else None
+    )
 
     return {"ok": True}
+
+
+

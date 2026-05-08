@@ -1596,7 +1596,12 @@ async def _handle_lead_fsm(
             "product_inquiry",
         }
 
-        if intent in QUESTION_INTENTS and not lead_data and not should_start_flow:
+        if (
+                intent in QUESTION_INTENTS
+                and not lead_data
+                and not should_start_flow
+                and not context_data.get("next_field")
+        ):
             if context_data.get("next_field"):
                 # Bot asked a question and is waiting for user input (name/phone)
                 # Do NOT reset — fall through to extraction below
@@ -1625,9 +1630,16 @@ async def _handle_lead_fsm(
         text = raw_value.lower()
 
         # phone
-        phone_match = _normalize_phone(text)
-        if phone_match:
-            lead_data["phone"] = phone_match
+        phone_candidate = re.search(
+            r"(?:\+?\d[\d\s\-]{8,14}\d)",
+            raw_value
+        )
+
+        if phone_candidate:
+            normalized_phone = _normalize_phone(phone_candidate.group())
+
+            if normalized_phone:
+                lead_data["phone"] = normalized_phone
 
         # name
         # name
@@ -1676,7 +1688,7 @@ async def _handle_lead_fsm(
 
                 # Kannada
                 r"nanna hesaru"
-                r")\s+([A-Za-z][A-Za-z\\-' ]{0,48})\b",
+                r")\s+([A-Za-z][A-Za-z' -]{0,48})\b",
                 raw_value,
                 flags=re.IGNORECASE,
             )

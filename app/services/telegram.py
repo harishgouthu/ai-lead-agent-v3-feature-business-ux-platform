@@ -33,11 +33,26 @@ _TELEGRAM_API_BASE = "https://api.telegram.org"
 _http_client: httpx.AsyncClient | None = None
 
 
+
 def _get_http_client() -> httpx.AsyncClient:
     global _http_client
+
     if _http_client is None or _http_client.is_closed:
-        _http_client = httpx.AsyncClient(timeout=10.0)
+        _http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(
+                connect=10.0,
+                read=30.0,
+                write=30.0,
+                pool=30.0,
+            ),
+            limits=httpx.Limits(
+                max_connections=100,
+                max_keepalive_connections=20,
+            ),
+        )
+
     return _http_client
+
 
 
 class TelegramServiceError(Exception):

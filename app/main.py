@@ -35,6 +35,9 @@ from app.routers import (
 
 from app.rag.vector_store import vector_store
 
+from app.services.intent import initialize_intent_embeddings
+
+
 logger = structlog.get_logger(__name__)
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024  # 1MB
@@ -98,7 +101,7 @@ async def lifespan(app: FastAPI):
 
     try:
 
-        async with asyncio.timeout(45):
+        async with asyncio.timeout(120):
 
             async with sessionmanager.session() as session:
 
@@ -141,14 +144,25 @@ async def lifespan(app: FastAPI):
                     "vector_index_load_failed"
                 )
 
-    # -----------------------------------
-    # IMPORTANT:
-    # Do NOT preload transformer models
-    # during startup.
-    #
-    # Models will lazy-load automatically
-    # on first semantic request.
-    # -----------------------------------
+
+    try:
+
+        logger.info(
+            "semantic_intent_preload_begin"
+        )
+
+        await initialize_intent_embeddings()
+
+        logger.info(
+            "semantic_intent_preload_complete"
+        )
+
+    except Exception:
+
+        logger.exception(
+            "semantic_intent_preload_failed"
+        )
+
 
     logger.info(
         "startup_complete",

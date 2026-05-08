@@ -6,7 +6,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from functools import lru_cache
-
+import re
 
 import numpy as np
 from functools import partial
@@ -529,6 +529,26 @@ LEAD_CAPTURE_KEYWORDS = [
     "demo beku",
 ]
 
+
+def _keyword_match(
+    text: str,
+    keyword: str,
+) -> bool:
+
+    keyword = keyword.strip().lower()
+
+    # Multi-word phrases
+    if " " in keyword:
+        return keyword in text
+
+    # Single-word strict boundary
+    return bool(
+        re.search(
+            rf"\b{re.escape(keyword)}\b",
+            text,
+        )
+    )
+
 async def semantic_classify_intent(
     message: str,
 ) -> IntentResult:
@@ -538,8 +558,6 @@ async def semantic_classify_intent(
             intent="general",
             confidence=0.0,
         )
-
-    await initialize_intent_embeddings()
 
     clean_message = _clean_text(message)
 
@@ -630,7 +648,7 @@ async def semantic_classify_intent(
     ]
 
     if any(
-        keyword in clean_message
+        _keyword_match(clean_message, keyword)
         for keyword in PRICE_KEYWORDS
     ):
 
@@ -645,7 +663,7 @@ async def semantic_classify_intent(
 
         return result
     if any(
-            keyword in clean_message
+            _keyword_match(clean_message, keyword)
             for keyword in LEAD_CAPTURE_KEYWORDS
     ):
         result = IntentResult(
@@ -660,7 +678,7 @@ async def semantic_classify_intent(
         return result
 
     if any(
-        keyword in clean_message
+        _keyword_match(clean_message, keyword)
         for keyword in CONTACT_KEYWORDS
     ):
 
@@ -676,7 +694,7 @@ async def semantic_classify_intent(
         return result
 
     if any(
-            keyword in clean_message
+            _keyword_match(clean_message, keyword)
             for keyword in DEMO_KEYWORDS
     ):
         result = IntentResult(
@@ -722,6 +740,10 @@ async def semantic_classify_intent(
             query_vector = _normalize_vector(
                 query_vector
             )
+
+
+            if len(_QUERY_EMBED_CACHE) >= MAX_CACHE_SIZE:
+                _QUERY_EMBED_CACHE.clear()
 
             # -----------------------------------
             # Cache query embedding

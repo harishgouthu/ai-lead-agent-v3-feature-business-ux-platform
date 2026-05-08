@@ -181,12 +181,11 @@ async def telegram_webhook(
                 integration.owner_chat_id = chat_id
                 await db.commit()
 
-                await asyncio.wait_for(
+                asyncio.create_task(
                     telegram.send_text(
                         chat_id=chat_id,
                         text="✅ Telegram bot connected successfully.",
-                    ),
-                    timeout=35,
+                    )
                 )
 
 

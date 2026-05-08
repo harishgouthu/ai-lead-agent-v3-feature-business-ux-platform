@@ -148,7 +148,16 @@ async def telegram_webhook(
             logger.warning("Telegram integration not found: %s", integration_id)
             return {"ok": True}
 
-        client = integration.client
+        client = await db.get(Client, integration.client_id)
+        if not client:
+            logger.warning(
+                "telegram_client_not_found",
+                extra={
+                    "integration_id": integration_id,
+                    "client_id": integration.client_id,
+                },
+            )
+            return {"ok": True}
 
         owner_chat_id = integration.owner_chat_id
         encrypted_token = integration.encrypted_bot_token

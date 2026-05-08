@@ -40,16 +40,18 @@ def _get_http_client() -> httpx.AsyncClient:
     if _http_client is None or _http_client.is_closed:
         _http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(
-                connect=10.0,
+                connect=30.0,
                 read=30.0,
                 write=30.0,
                 pool=30.0,
             ),
             limits=httpx.Limits(
-                max_connections=100,
                 max_keepalive_connections=20,
+                max_connections=100,
             ),
+            http2=False,
         )
+
 
     return _http_client
 
@@ -58,21 +60,43 @@ def _get_http_client() -> httpx.AsyncClient:
 class TelegramServiceError(Exception):
     """Raised when Telegram API fails."""
 
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+    ) -> None:
+
         self.status_code = status_code
+
         super().__init__(message)
 
 
 class TelegramService:
-    def __init__(self, bot_token: str):
+
+    def __init__(
+        self,
+        bot_token: str,
+    ):
+
         if not bot_token:
-            raise TelegramServiceError("Bot token is missing.")
+            raise TelegramServiceError(
+                "Bot token is missing."
+            )
 
         self.bot_token = bot_token
-        self.base_url = f"{_TELEGRAM_API_BASE}/bot{bot_token}"
 
-    def _get_url(self, method: str) -> str:
-        return f"{self.base_url}/{method}"
+        self.base_url = (
+            f"{_TELEGRAM_API_BASE}/bot{bot_token}"
+        )
+
+    def _get_url(
+        self,
+        method: str,
+    ) -> str:
+
+        return (
+            f"{self.base_url}/{method}"
+        )
 
     async def send_text(
         self,
@@ -84,24 +108,46 @@ class TelegramService:
         Send Telegram text message.
 
         Returns:
-            message_id (int) if success, else raises exception
+            message_id (int)
         """
 
+        import asyncio
+        import time
+
+        # -----------------------------------
+        # Validation
+        # -----------------------------------
+
         if not chat_id or not str(chat_id).strip():
-            raise TelegramServiceError("chat_id is empty.")
+
+            raise TelegramServiceError(
+                "chat_id is empty."
+            )
 
         if not text or not text.strip():
-            raise TelegramServiceError("Message text is empty.")
 
-        # Telegram limit ~4096 chars
-        if len(text) > 4096:
-            logger.warning(
-                "Telegram message truncated (original=%d chars)",
-                len(text),
+            raise TelegramServiceError(
+                "Message text is empty."
             )
+
+        # -----------------------------------
+        # Telegram max message length
+        # -----------------------------------
+
+        if len(text) > 4096:
+
+            logger.warning(
+                "telegram_message_truncated",
+                extra={
+                    "original_length": len(text),
+                },
+            )
+
             text = text[:4093] + "..."
 
-        url = self._get_url("sendMessage")
+        url = self._get_url(
+            "sendMessage"
+        )
 
         payload = {
             "chat_id": chat_id,
@@ -109,77 +155,197 @@ class TelegramService:
             "parse_mode": parse_mode,
         }
 
-        try:
-            client = _get_http_client()
+        client = _get_http_client()
 
-            response = await client.post(
-                url,
-                json=payload
-            )
+        response = None
 
-        except httpx.TimeoutException as exc:
-            logger.error(
-                "Telegram API timeout: chat_id=%s error=%s",
-                chat_id,
-                exc,
-            )
+        # -----------------------------------
+        # Retry transient failures
+        # -----------------------------------
+
+        for attempt in range(3):
+
+            try:
+
+                started = time.perf_counter()
+
+                response = await client.post(
+                    url,
+                    json=payload,
+                    headers={
+                        "Connection": "keep-alive",
+                    },
+                )
+
+                duration_ms = int(
+                    (
+                        time.perf_counter()
+                        - started
+                    ) * 1000
+                )
+
+                logger.info(
+                    "telegram_message_sent",
+                    extra={
+                        "chat_id": chat_id,
+                        "duration_ms": duration_ms,
+                        "attempt": attempt + 1,
+                    },
+                )
+
+                break
+
+            except httpx.TimeoutException as exc:
+
+                logger.warning(
+                    "telegram_timeout_retry",
+                    extra={
+                        "chat_id": chat_id,
+                        "attempt": attempt + 1,
+                        "error": str(exc),
+                    },
+                )
+
+                # Final failure
+                if attempt == 2:
+
+                    raise TelegramServiceError(
+                        f"Telegram API timeout: {exc}"
+                    ) from exc
+
+                # Small retry delay
+                await asyncio.sleep(
+                    1.5 * (attempt + 1)
+                )
+
+            except httpx.RequestError as exc:
+
+                logger.warning(
+                    "telegram_connection_retry",
+                    extra={
+                        "chat_id": chat_id,
+                        "attempt": attempt + 1,
+                        "error": str(exc),
+                    },
+                )
+
+                # Final failure
+                if attempt == 2:
+
+                    raise TelegramServiceError(
+                        f"Telegram API connection error: {exc}"
+                    ) from exc
+
+                # Small retry delay
+                await asyncio.sleep(
+                    1.5 * (attempt + 1)
+                )
+
+        # -----------------------------------
+        # Safety check
+        # -----------------------------------
+
+        if response is None:
+
             raise TelegramServiceError(
-                f"Telegram API timeout: {exc}"
-            ) from exc
-
-        except httpx.RequestError as exc:
-            logger.error(
-                "Telegram API connection error: chat_id=%s error=%s",
-                chat_id,
-                exc,
+                "Telegram API response missing."
             )
-            raise TelegramServiceError(
-                f"Telegram API connection error: {exc}"
-            ) from exc
+
+        # -----------------------------------
+        # HTTP error handling
+        # -----------------------------------
 
         if response.status_code >= 400:
+
             body = response.text[:300]
 
             logger.error(
-                "Telegram API error: chat_id=%s status=%d body=%s",
-                chat_id,
-                response.status_code,
-                body,
+                "telegram_http_error",
+                extra={
+                    "chat_id": chat_id,
+                    "status_code": response.status_code,
+                    "body": body,
+                },
             )
 
             raise TelegramServiceError(
-                f"Telegram API returned HTTP {response.status_code}: {body}",
+                (
+                    "Telegram API returned "
+                    f"HTTP {response.status_code}: {body}"
+                ),
                 status_code=response.status_code,
             )
 
-        data = response.json()
+        # -----------------------------------
+        # Parse response
+        # -----------------------------------
+
+        try:
+
+            data = response.json()
+
+        except Exception as exc:
+
+            logger.exception(
+                "telegram_json_parse_failed",
+                extra={
+                    "chat_id": chat_id,
+                },
+            )
+
+            raise TelegramServiceError(
+                "Invalid Telegram API response."
+            ) from exc
+
+        # -----------------------------------
+        # Telegram logical error
+        # -----------------------------------
 
         if not data.get("ok"):
+
             logger.error(
-                "Telegram API logical error: chat_id=%s response=%s",
-                chat_id,
-                data,
+                "telegram_logical_error",
+                extra={
+                    "chat_id": chat_id,
+                    "response": data,
+                },
             )
 
             raise TelegramServiceError(
                 f"Telegram API error response: {data}"
             )
 
-        message_id = data.get("result", {}).get("message_id")
+        # -----------------------------------
+        # Success
+        # -----------------------------------
+
+        message_id = (
+            data.get("result", {})
+            .get("message_id")
+        )
 
         logger.info(
-            "Telegram message sent: chat_id=%s message_id=%s",
-            chat_id,
-            message_id,
+            "telegram_message_success",
+            extra={
+                "chat_id": chat_id,
+                "message_id": message_id,
+            },
         )
 
         return message_id
 
 
-# ── Factory (multi-tenant safe) ───────────────────────────────────────────────
+# ───────────────────────────────────
+# Factory (multi-tenant safe)
+# ───────────────────────────────────
 
-def get_telegram_service(bot_token: str) -> TelegramService:
-    return TelegramService(bot_token)
+def get_telegram_service(
+    bot_token: str,
+) -> TelegramService:
+
+    return TelegramService(
+        bot_token
+    )
 
 
 

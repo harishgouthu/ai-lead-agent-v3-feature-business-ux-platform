@@ -7,7 +7,7 @@ import logging
 from fastapi import APIRouter, Request, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from sqlalchemy.orm import selectinload
+
 
 from app.db.session import get_db
 from app.db.models import TelegramIntegration, ChannelEnum, Client
@@ -79,13 +79,7 @@ async def _process_telegram_message(
                 )
 
         except asyncio.TimeoutError:
-            logger.exception(
-                "telegram_message_processing_timeout",
-                extra={
-                    "integration_id": integration_id,
-                    "chat_id": chat_id,
-                },
-            )
+            logger.warning( "telegram_message_processing_timeout", extra={ "integration_id": integration_id, "chat_id": chat_id, }, )
 
         except Exception:
             logger.exception(
@@ -139,14 +133,15 @@ async def telegram_webhook(
 
     # ── Resolve tenant (multi-tenant safe) ────────────────────────────────
     try:
+
         result = await db.execute(
-            select(TelegramIntegration)
-            .options(selectinload(TelegramIntegration.client))
-            .where(
+            select(TelegramIntegration).where(
                 TelegramIntegration.id == integration_id,
                 TelegramIntegration.is_active.is_(True),
             )
         )
+
+
         integration = result.scalars().first()
 
         if not integration:
@@ -177,10 +172,14 @@ async def telegram_webhook(
                 integration.owner_chat_id = chat_id
                 await db.commit()
 
-                await telegram.send_text(
-                    chat_id=chat_id,
-                    text="✅ Bot connected! You will now receive lead alerts."
+                await asyncio.wait_for(
+                    telegram.send_text(
+                        chat_id=chat_id,
+                        text="✅ Telegram bot connected successfully.",
+                    ),
+                    timeout=35,
                 )
+
 
                 logger.info(
                     "owner_chat_id_set",
@@ -205,7 +204,7 @@ async def telegram_webhook(
         return {"ok": True}
 
 
-    task = asyncio.create_task(
+    background_task = asyncio.create_task(
         _process_telegram_message(
             integration_id=integration_id,
             client_id=client.id,
@@ -215,7 +214,7 @@ async def telegram_webhook(
         )
     )
 
-    task.add_done_callback(
+    background_task.add_done_callback(
         lambda t: logger.exception(
             "telegram_background_task_failed",
             exc_info=t.exception(),

@@ -11,8 +11,8 @@ venv/
 .idea/
 # Environment variables
 
-#app/cache/*.json
-#app/cache/*.npy
+app/cache/*.json
+app/cache/*.npy
 # OS files
 .DS_Store
 Thumbs.db

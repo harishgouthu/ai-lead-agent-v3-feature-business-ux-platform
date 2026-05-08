@@ -9,8 +9,8 @@ logger = logging.getLogger(__name__)
 # -----------------------------------
 # HF Spaces-safe HuggingFace cache
 # -----------------------------------
-HF_CACHE_DIR = "/tmp/huggingface"
-
+# HF_CACHE_DIR = "/tmp/huggingface"
+HF_CACHE_DIR = "/app/hf_cache"
 os.makedirs(
     HF_CACHE_DIR,
     exist_ok=True,
@@ -23,10 +23,7 @@ os.environ["TRANSFORMERS_CACHE"] = HF_CACHE_DIR
 # Lightweight multilingual model
 # Optimized for low RAM deployments
 # -----------------------------------
-MODEL_NAME = (
-    "sentence-transformers/"
-    "paraphrase-multilingual-MiniLM-L12-v2"
-)
+MODEL_NAME = "intfloat/multilingual-e5-small"
 
 # -----------------------------------
 # Lazy-loaded singleton model
@@ -75,9 +72,7 @@ def embed_query(
 
     model = get_model()
 
-    cleaned = " ".join(
-        str(text or "").strip().split()
-    )
+    cleaned = f"query: {' '.join(str(text or '').strip().split())}"
 
     embedding = model.encode(
         cleaned,
@@ -99,9 +94,7 @@ def embed_passage(
 
     model = get_model()
 
-    cleaned = " ".join(
-        str(text or "").strip().split()
-    )
+    cleaned = f"passage: {' '.join(str(text or '').strip().split())}"
 
     embedding = model.encode(
         cleaned,

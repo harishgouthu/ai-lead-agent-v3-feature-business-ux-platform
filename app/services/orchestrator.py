@@ -1419,6 +1419,17 @@ async def _handle_lead_fsm(
         return fsm_state, context_data
 
     raw_value = str(message or "").strip()
+    GREETING_MESSAGES = {
+        "hi",
+        "hello",
+        "hey",
+        "good morning",
+        "good evening",
+        "/start",
+    }
+
+    if raw_value.lower().strip() in GREETING_MESSAGES:
+        return fsm_state, context_data
 
     # ─────────────────────────────
     # 🔥 INIT
@@ -1451,7 +1462,21 @@ async def _handle_lead_fsm(
             llm_skipped_reason = "intent"
         elif (
                 intent == "product_inquiry"
-                and intent_confidence >= 0.80):
+                and intent_confidence >= 0.90
+                and len(raw_value.split()) >= 4
+                and raw_value.lower().strip() not in {
+                    "hi",
+                    "hello",
+                    "hey",
+                    "ok",
+                    "thanks",
+                    "thank you",
+                    "phone",
+                    "contact",
+                    "details",
+                    "services",
+                }):
+
             should_start_flow = True
             lead_trigger_source = "semantic_product_interest"
         elif skip_llm_trigger:
@@ -1703,11 +1728,27 @@ async def _handle_lead_fsm(
 
                 # Handle: "hareesh 9912897433"
                 if len(words) >= 1:
+                    INVALID_FIRST_WORDS = {
+                        "give",
+                        "contact",
+                        "details",
+                        "phone",
+                        "pricing",
+                        "services",
+                        "email",
+                        "address",
+                        "call",
+                        "what",
+                        "who",
+                        "tell",
+                        "explain",
+                    }
                     possible_name = words[0]
 
                     if (
                             len(possible_name) > 2
                             and possible_name.isalpha()
+                            and possible_name.lower() not in INVALID_FIRST_WORDS
                             and is_valid_name(possible_name)
                             and not _normalize_phone(possible_name)
                     ):

@@ -1429,6 +1429,14 @@ async def _handle_lead_fsm(
     }
 
     if raw_value.lower().strip() in GREETING_MESSAGES:
+
+        # Reset accidental collecting state
+        if fsm_state == LeadFSMState.collecting:
+            fsm_state = LeadFSMState.idle
+
+            context_data["lead_data"] = {}
+            context_data["next_field"] = None
+
         return fsm_state, context_data
 
     # ─────────────────────────────
@@ -1727,7 +1735,10 @@ async def _handle_lead_fsm(
                 words = raw_value.split()
 
                 # Handle: "hareesh 9912897433"
-                if len(words) >= 1:
+                if (
+                        len(words) <= 2
+                        and any(char.isdigit() for char in raw_value)
+                ):
                     INVALID_FIRST_WORDS = {
                         "give",
                         "contact",

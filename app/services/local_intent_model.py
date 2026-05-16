@@ -1,185 +1,211 @@
+from __future__ import annotations
 
 import logging
-import os
-import threading
+import time
+from functools import lru_cache
+from threading import Semaphore
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
+from google import genai
+
+from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-# -----------------------------------
-# HF Spaces / Render safe environment
-# -----------------------------------
+# ---------------------------------------------------
+# CONFIG
+# ---------------------------------------------------
 
-HF_CACHE_DIR = "/app/hf_cache"
+MODEL_NAME = "models/gemini-embedding-001"
 
-os.makedirs(
-    HF_CACHE_DIR,
-    exist_ok=True,
-)
+EMBEDDING_DIM = 3072
 
-os.environ["HF_HOME"] = HF_CACHE_DIR
-os.environ["TRANSFORMERS_CACHE"] = HF_CACHE_DIR
+MAX_RETRIES = 5
+BASE_DELAY = 2
 
-# Prevent CPU oversubscription
-os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["TOKENIZERS_PARALLELISM"] = "false"
+MAX_TEXT_LENGTH = 2000
 
-# -----------------------------------
-# Embedding model
-# -----------------------------------
-
-MODEL_NAME = "intfloat/multilingual-e5-small"
-
-# -----------------------------------
-# Lazy-loaded singleton model
-# -----------------------------------
-
-_model: SentenceTransformer | None = None
-
-# Thread-safe model initialization
-_model_lock = threading.Lock()
+# Prevent Gemini free-tier bursts
+_semaphore = Semaphore(1)
 
 
-def get_model() -> SentenceTransformer:
+# ---------------------------------------------------
+# GEMINI CLIENT
+# ---------------------------------------------------
 
-    global _model
+@lru_cache(maxsize=1)
+def get_client() -> genai.Client:
 
-    # Fast path
-    if _model is not None:
-        return _model
+    settings = get_settings()
 
-    with _model_lock:
+    api_key = getattr(
+        settings,
+        "gemini_intent_api_key",
+        None,
+    )
 
-        # Double-check locking
-        if _model is not None:
-            return _model
+    if not api_key:
+        raise ValueError(
+            "GEMINI_INTENT_API_KEY not configured"
+        )
 
-        try:
+    logger.info(
+        "initializing_intent_gemini_client"
+    )
 
-            logger.info(
-                "loading_embedding_model",
-                extra={
-                    "model_name": MODEL_NAME,
-                },
-            )
-
-            _model = SentenceTransformer(
-                MODEL_NAME,
-                cache_folder=HF_CACHE_DIR,
-                device="cpu",
-            )
-
-            # -----------------------------------
-            # Warmup inference
-            # Reduces first-request latency
-            # -----------------------------------
-            _model.encode(
-                ["query: warmup"],
-                normalize_embeddings=True,
-            )
-
-            logger.info(
-                "embedding_model_loaded"
-            )
-
-        except Exception:
-
-            logger.exception(
-                "embedding_model_load_failed"
-            )
-
-            raise
-
-    return _model
+    return genai.Client(
+        api_key=api_key
+    )
 
 
-# -----------------------------------
-# Text cleanup
-# -----------------------------------
+# ---------------------------------------------------
+# TEXT CLEANUP
+# ---------------------------------------------------
 
 def _clean_text(
     text: str,
 ) -> str:
 
-    return " ".join(
+    cleaned = " ".join(
         str(text or "").strip().split()
     )
 
+    if len(cleaned) > MAX_TEXT_LENGTH:
+        cleaned = cleaned[:MAX_TEXT_LENGTH]
 
-# -----------------------------------
-# Query embedding
-# E5 requires "query:" prefix
-# -----------------------------------
+    return cleaned
+
+
+# ---------------------------------------------------
+# VECTOR NORMALIZATION
+# ---------------------------------------------------
+
+def _normalize_vector(
+    vector: list[float],
+) -> np.ndarray:
+
+    arr = np.asarray(
+        vector,
+        dtype=np.float32,
+    )
+
+    norm = np.linalg.norm(arr)
+
+    if norm <= 1e-8:
+        return arr
+
+    arr = arr / norm
+
+    return arr
+
+
+# ---------------------------------------------------
+# SINGLE EMBEDDING
+# ---------------------------------------------------
+
+def _embed_single(
+    text: str,
+) -> np.ndarray:
+
+    client = get_client()
+
+    cleaned = _clean_text(text)
+
+    last_error = None
+
+    for attempt in range(MAX_RETRIES):
+
+        try:
+
+            with _semaphore:
+
+                response = client.models.embed_content(
+                    model=MODEL_NAME,
+                    contents=[cleaned],
+                )
+
+            if (
+                not response
+                or not hasattr(response, "embeddings")
+                or not response.embeddings
+            ):
+                raise ValueError(
+                    "Invalid Gemini embedding response"
+                )
+
+            vector = response.embeddings[0].values
+
+            if (
+                not vector
+                or len(vector) != EMBEDDING_DIM
+            ):
+                raise ValueError(
+                    f"Invalid embedding dimension: {len(vector) if vector else None}"
+                )
+
+            return _normalize_vector(vector)
+
+        except Exception as exc:
+
+            last_error = exc
+
+            sleep_time = BASE_DELAY ** (attempt + 1)
+
+            logger.warning(
+                "intent_embedding_retry",
+                extra={
+                    "attempt": attempt + 1,
+                    "sleep_time": sleep_time,
+                    "error": str(exc),
+                },
+            )
+
+            time.sleep(sleep_time)
+
+    logger.exception(
+        "intent_embedding_failed",
+        extra={
+            "error": str(last_error),
+        },
+    )
+
+    raise last_error
+
+
+# ---------------------------------------------------
+# QUERY EMBEDDING
+# ---------------------------------------------------
 
 def embed_query(
     text: str,
 ) -> np.ndarray:
 
-    model = get_model()
-
-    cleaned = (
-        f"query: {_clean_text(text)}"
-    )
-
-    embedding = model.encode(
-        cleaned,
-        normalize_embeddings=True,
-    )
-
-    return np.asarray(
-        embedding,
-        dtype=np.float32,
-    )
+    return _embed_single(text)
 
 
-# -----------------------------------
-# Passage embedding
-# E5 requires "passage:" prefix
-# -----------------------------------
+# ---------------------------------------------------
+# PASSAGE EMBEDDING
+# ---------------------------------------------------
 
 def embed_passage(
     text: str,
 ) -> np.ndarray:
 
-    model = get_model()
-
-    cleaned = (
-        f"passage: {_clean_text(text)}"
-    )
-
-    embedding = model.encode(
-        cleaned,
-        normalize_embeddings=True,
-    )
-
-    return np.asarray(
-        embedding,
-        dtype=np.float32,
-    )
+    return _embed_single(text)
 
 
-# -----------------------------------
-# Batch query embeddings
-# Useful for ingestion pipelines
-# -----------------------------------
+# ---------------------------------------------------
+# BATCH QUERY EMBEDDINGS
+# ---------------------------------------------------
 
 def embed_queries(
     texts: list[str],
 ) -> np.ndarray:
 
-    model = get_model()
-
-    cleaned = [
-        f"query: {_clean_text(text)}"
+    embeddings = [
+        embed_query(text)
         for text in texts
     ]
-
-    embeddings = model.encode(
-        cleaned,
-        normalize_embeddings=True,
-    )
 
     return np.asarray(
         embeddings,
@@ -187,26 +213,18 @@ def embed_queries(
     )
 
 
-# -----------------------------------
-# Batch passage embeddings
-# Useful for RAG ingestion
-# -----------------------------------
+# ---------------------------------------------------
+# BATCH PASSAGE EMBEDDINGS
+# ---------------------------------------------------
 
 def embed_passages(
     texts: list[str],
 ) -> np.ndarray:
 
-    model = get_model()
-
-    cleaned = [
-        f"passage: {_clean_text(text)}"
+    embeddings = [
+        embed_passage(text)
         for text in texts
     ]
-
-    embeddings = model.encode(
-        cleaned,
-        normalize_embeddings=True,
-    )
 
     return np.asarray(
         embeddings,
@@ -214,9 +232,9 @@ def embed_passages(
     )
 
 
-# -----------------------------------
-# Backward compatibility
-# -----------------------------------
+# ---------------------------------------------------
+# BACKWARD COMPATIBILITY
+# ---------------------------------------------------
 
 def local_embed_text(
     text: str,

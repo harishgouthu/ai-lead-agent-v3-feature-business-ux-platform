@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     groq_api_key: str = Field(default='')
     groq_model: str = Field(default='llama-3.1-8b-instant')
     gemini_api_key: str = Field(default='')
+    GEMINI_INTENT_API_KEY: str = Field(default='')
 
     redis_url: str = Field(default='redis://localhost:6379/0')
     rate_limit_per_minute: int = Field(default=30)
@@ -68,9 +69,6 @@ class Settings(BaseSettings):
 
 
     max_index_cache: int = Field(default=50)
-    # data_dir: Path = Field(default=Path('./data'))
-    # faiss_index_path: str = Field(default="./data/vector_store", alias="FAISS_INDEX_PATH")
-    # upload_dir: str = Field(default="./data/documents", alias="UPLOAD_DIR")
     data_dir: Path = Field(default=Path('/tmp'))  # temp only
     faiss_index_path: str = Field(default="/tmp/vector_store")
     upload_dir: str = Field(default="/tmp/documents")

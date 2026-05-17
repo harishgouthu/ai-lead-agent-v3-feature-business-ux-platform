@@ -19,7 +19,7 @@ BOT_USERNAME = "raghava_realestate_bot"
 
 # Hugging Face URL
 # BASE_URL = "https://harishgouth-ai-lead-agent.hf.space"
-BASE_URL = "https://ai-lead-agent-enhance-1.onrender.com"
+BASE_URL = "https://ai-lead-agent-enhance-5mee.onrender.com"
 
 async def main():
     async with AsyncSessionLocal() as db:  # type: AsyncSession

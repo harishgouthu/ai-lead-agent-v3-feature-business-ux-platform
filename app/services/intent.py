@@ -7,12 +7,13 @@ import logging
 from dataclasses import dataclass
 from functools import lru_cache
 import re
+import time
 
 import numpy as np
 from functools import partial
 from app.services.local_intent_model import (
     embed_query,
-    embed_passage,
+    embed_passage, embed_passages,
 )
 import json
 from pathlib import Path
@@ -543,7 +544,12 @@ def _load_cached_embeddings() -> bool:
         return False
 
 async def initialize_intent_embeddings() -> None:
+
     global _INITIALIZED
+
+    # ---------------------------------------------------
+    # Fast cache path
+    # ---------------------------------------------------
 
     if _INITIALIZED or _load_cached_embeddings():
         return
@@ -553,27 +559,70 @@ async def initialize_intent_embeddings() -> None:
         if _INITIALIZED:
             return
 
+        start_time = time.perf_counter()
+
         logger.info(
-            "Initializing local semantic intent embeddings..."
+            "intent_embedding_initialization_begin"
         )
 
-        # -----------------------------------
+        # ---------------------------------------------------
         # Clear runtime caches
-        # -----------------------------------
+        # ---------------------------------------------------
+
         _EXAMPLE_EMBEDDINGS.clear()
         _EXAMPLE_TEXTS.clear()
 
-        # -----------------------------------
-        # Flatten examples
-        # -----------------------------------
-        all_cleaned_texts = []
-        intent_mapping = []
+        # ---------------------------------------------------
+        # Intents that should NEVER use semantic embeddings
+        # Deterministic routing is enough
+        # ---------------------------------------------------
+
+        DETERMINISTIC_ONLY_INTENTS = {
+            "affirmative",
+            "negative",
+            "restart",
+            "greeting",
+        }
+
+        # ---------------------------------------------------
+        # Flatten + deduplicate examples
+        # ---------------------------------------------------
+
+        all_cleaned_texts: list[str] = []
+        intent_mapping: list[str] = []
+
+        seen_texts: set[str] = set()
 
         for intent, examples in INTENT_EXAMPLES.items():
+
+            # -----------------------------------
+            # Skip deterministic-only intents
+            # -----------------------------------
+
+            if intent in DETERMINISTIC_ONLY_INTENTS:
+                continue
 
             for text in examples:
 
                 cleaned = _clean_text(text)
+
+                if not cleaned:
+                    continue
+
+                # -----------------------------------
+                # Deduplicate embeddings
+                # -----------------------------------
+
+                dedupe_key = (
+                    f"{intent}:{cleaned}"
+                )
+
+                if dedupe_key in seen_texts:
+                    continue
+
+                seen_texts.add(
+                    dedupe_key
+                )
 
                 all_cleaned_texts.append(
                     cleaned
@@ -583,51 +632,154 @@ async def initialize_intent_embeddings() -> None:
                     intent
                 )
 
+        # ---------------------------------------------------
+        # Safety guard
+        # ---------------------------------------------------
+
+        if not all_cleaned_texts:
+
+            logger.warning(
+                "intent_embedding_initialization_skipped_no_examples"
+            )
+
+            return
+
+        logger.info(
+            "intent_embedding_generation_begin",
+            total_examples=len(
+                all_cleaned_texts
+            ),
+        )
+
+        # ---------------------------------------------------
+        # Batch embedding generation
+        # ---------------------------------------------------
+
+        BATCH_SIZE = 32
+
+        all_embeddings: list[np.ndarray] = []
+
         loop = asyncio.get_running_loop()
 
         try:
-            # -----------------------------------
-            # Generate embeddings locally
-            # using MiniLM model
-            # -----------------------------------
-            all_embeddings = await loop.run_in_executor(
-                None,
-                lambda: [
-                    embed_passage(text)
-                    for text in all_cleaned_texts
-                ],
-            )
+
+            for start_idx in range(
+                0,
+                len(all_cleaned_texts),
+                BATCH_SIZE,
+            ):
+
+                batch_start = (
+                    time.perf_counter()
+                )
+
+                batch = all_cleaned_texts[
+                    start_idx:start_idx + BATCH_SIZE
+                ]
+
+                logger.info(
+                    "intent_embedding_batch_begin",
+                    batch_size=len(batch),
+                    start_index=start_idx,
+                )
+
+                # -----------------------------------
+                # Generate embeddings in executor
+                # -----------------------------------
+
+                batch_embeddings = (
+                    await loop.run_in_executor(
+                        None,
+                        lambda b=batch: (
+                            embed_passages(b)
+                        ),
+                    )
+                )
+
+                # -----------------------------------
+                # Safety validation
+                # -----------------------------------
+
+                if (
+                    not batch_embeddings
+                    or len(batch_embeddings)
+                    != len(batch)
+                ):
+
+                    logger.error(
+                        "intent_embedding_batch_mismatch",
+                        expected=len(batch),
+                        actual=len(
+                            batch_embeddings
+                            or []
+                        ),
+                    )
+
+                    continue
+
+                all_embeddings.extend(
+                    batch_embeddings
+                )
+
+                logger.info(
+                    "intent_embedding_batch_complete",
+                    batch_size=len(batch),
+                    duration_ms=int(
+                        (
+                            time.perf_counter()
+                            - batch_start
+                        ) * 1000
+                    ),
+                )
 
         except Exception:
 
             logger.exception(
-                "Failed to generate local intent embeddings"
+                "intent_embedding_generation_failed"
             )
 
             return
 
-        # -----------------------------------
-        # Safety validation
-        # -----------------------------------
+        # ---------------------------------------------------
+        # Final safety validation
+        # ---------------------------------------------------
+
         if len(all_embeddings) != len(all_cleaned_texts):
 
             logger.error(
-                "Embedding count mismatch"
+                "intent_embedding_count_mismatch",
+                embedding_count=len(
+                    all_embeddings
+                ),
+                text_count=len(
+                    all_cleaned_texts
+                ),
             )
 
             return
 
-        # -----------------------------------
+        # ---------------------------------------------------
         # Map embeddings back to intents
-        # -----------------------------------
-        for i, emb in enumerate(all_embeddings):
+        # ---------------------------------------------------
+
+        for i, emb in enumerate(
+            all_embeddings
+        ):
 
             intent = intent_mapping[i]
 
-            if intent not in _EXAMPLE_EMBEDDINGS:
+            if (
+                intent
+                not in _EXAMPLE_EMBEDDINGS
+            ):
 
-                _EXAMPLE_EMBEDDINGS[intent] = []
-                _EXAMPLE_TEXTS[intent] = []
+                _EXAMPLE_EMBEDDINGS[
+                    intent
+                ] = []
+
+                _EXAMPLE_TEXTS[
+                    intent
+                ] = []
 
             arr = np.asarray(
                 emb,
@@ -646,12 +798,40 @@ async def initialize_intent_embeddings() -> None:
                 all_cleaned_texts[i]
             )
 
+        # ---------------------------------------------------
+        # Persist cache
+        # ---------------------------------------------------
+
         _INITIALIZED = True
 
-        _save_cached_embeddings()
+        try:
+
+            _save_cached_embeddings()
+
+        except Exception:
+
+            logger.exception(
+                "intent_embedding_cache_save_failed"
+            )
+
+        # ---------------------------------------------------
+        # Final telemetry
+        # ---------------------------------------------------
 
         logger.info(
-            "Local semantic intent embeddings initialized successfully"
+            "intent_embedding_initialization_complete",
+            total_embeddings=len(
+                all_embeddings
+            ),
+            total_intents=len(
+                _EXAMPLE_EMBEDDINGS
+            ),
+            duration_ms=int(
+                (
+                    time.perf_counter()
+                    - start_time
+                ) * 1000
+            ),
         )
 
 # -------------------------------------------------------------------

@@ -99,11 +99,25 @@ async def lifespan(app: FastAPI):
         environment=settings.environment,
     )
 
+    # ---------------------------------------------------
+    # Startup readiness flags
+    # ---------------------------------------------------
+
+    app.state.semantic_ready = False
+    app.state.fasttext_ready = False
+    app.state.vector_ready = False
+
     active_client_ids: list[str] = []
+
+    # ---------------------------------------------------
+    # Database startup validation
+    # ---------------------------------------------------
 
     try:
 
-        async with asyncio.timeout(120):
+        db_start = time.perf_counter()
+
+        async with asyncio.timeout(30):
 
             async with sessionmanager.session() as session:
 
@@ -121,57 +135,27 @@ async def lifespan(app: FastAPI):
                     )
                 ).scalars().all()
 
+        logger.info(
+            "startup_db_check_complete",
+            duration_ms=int(
+                (time.perf_counter() - db_start) * 1000
+            ),
+            active_clients=len(active_client_ids),
+        )
+
     except Exception:
 
         logger.exception(
             "startup_db_check_failed"
         )
 
-    # -----------------------------------
-    # Production vector preload
-    # -----------------------------------
-    if settings.environment == "production":
+    # ---------------------------------------------------
+    # FastText preload (FAST + lightweight)
+    # ---------------------------------------------------
 
-        for client_id in active_client_ids:
-
-            try:
-
-                await vector_store.load_index(
-                    client_id
-                )
-
-            except Exception:
-
-                logger.exception(
-                    "vector_index_load_failed",
-                    client_id=client_id,
-                )
-
-    # -----------------------------------
-    # Semantic intent preload
-    # -----------------------------------
     try:
 
-        logger.info(
-            "semantic_intent_preload_begin"
-        )
-
-        await initialize_intent_embeddings()
-
-        logger.info(
-            "semantic_intent_preload_complete"
-        )
-
-    except Exception:
-
-        logger.exception(
-            "semantic_intent_preload_failed"
-        )
-
-    # -----------------------------------
-    # FastText language model preload
-    # -----------------------------------
-    try:
+        fasttext_start = time.perf_counter()
 
         logger.info(
             "fasttext_language_model_init_begin"
@@ -183,8 +167,13 @@ async def lifespan(app: FastAPI):
 
         LanguageIntelligenceEngine()
 
+        app.state.fasttext_ready = True
+
         logger.info(
-            "fasttext_language_model_init_complete"
+            "fasttext_language_model_init_complete",
+            duration_ms=int(
+                (time.perf_counter() - fasttext_start) * 1000
+            ),
         )
 
     except Exception:
@@ -193,16 +182,143 @@ async def lifespan(app: FastAPI):
             "fasttext_language_model_init_failed"
         )
 
+    # ---------------------------------------------------
+    # Background vector preload
+    # ---------------------------------------------------
+
+    async def preload_vectors():
+
+        if settings.environment != "production":
+            return
+
+        try:
+
+            vector_start = time.perf_counter()
+
+            logger.info(
+                "vector_preload_begin",
+                client_count=len(active_client_ids),
+            )
+
+            results = await asyncio.gather(
+                *[
+                    vector_store.load_index(client_id)
+                    for client_id in active_client_ids
+                ],
+                return_exceptions=True,
+            )
+
+            failed_clients = 0
+
+            for idx, result in enumerate(results):
+
+                if isinstance(result, Exception):
+
+                    failed_clients += 1
+
+                    logger.exception(
+                        "vector_index_load_failed",
+                        client_id=active_client_ids[idx],
+                    )
+
+            app.state.vector_ready = True
+
+            logger.info(
+                "vector_preload_complete",
+                duration_ms=int(
+                    (time.perf_counter() - vector_start) * 1000
+                ),
+                total_clients=len(active_client_ids),
+                failed_clients=failed_clients,
+            )
+
+        except Exception:
+
+            logger.exception(
+                "vector_preload_background_failed"
+            )
+
+    # ---------------------------------------------------
+    # Background semantic preload
+    # ---------------------------------------------------
+
+    async def preload_semantic_intents():
+
+        try:
+
+            semantic_start = time.perf_counter()
+
+            logger.info(
+                "semantic_intent_preload_begin"
+            )
+
+            await asyncio.wait_for(
+                initialize_intent_embeddings(),
+                timeout=180,
+            )
+
+            app.state.semantic_ready = True
+
+            logger.info(
+                "semantic_intent_preload_complete",
+                duration_ms=int(
+                    (time.perf_counter() - semantic_start) * 1000
+                ),
+            )
+
+        except asyncio.TimeoutError:
+
+            logger.error(
+                "semantic_intent_preload_timeout"
+            )
+
+        except Exception:
+
+            logger.exception(
+                "semantic_intent_preload_failed"
+            )
+
+    # ---------------------------------------------------
+    # Start background preload tasks
+    # ---------------------------------------------------
+
+    asyncio.create_task(
+        preload_vectors()
+    )
+
+    asyncio.create_task(
+        preload_semantic_intents()
+    )
+
+    # ---------------------------------------------------
+    # Startup complete
+    # ---------------------------------------------------
+
     logger.info(
         "startup_complete",
         active_clients_checked=len(
             active_client_ids
         ),
+        semantic_ready=app.state.semantic_ready,
+        vector_ready=app.state.vector_ready,
+        fasttext_ready=app.state.fasttext_ready,
     )
 
     yield
 
+    # ---------------------------------------------------
+    # Graceful shutdown
+    # ---------------------------------------------------
+
+    logger.info(
+        "shutdown_begin"
+    )
+
     await sessionmanager.close()
+
+    logger.info(
+        "shutdown_complete"
+    )
 
 
 def create_app() -> FastAPI:

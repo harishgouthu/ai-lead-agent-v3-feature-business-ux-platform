@@ -20,14 +20,25 @@ MODEL_NAME = "models/gemini-embedding-001"
 
 EMBEDDING_DIM = 3072
 
-MAX_RETRIES = 5
+MAX_RETRIES = 2
+
 BASE_DELAY = 2
 
 MAX_TEXT_LENGTH = 2000
 
-# Prevent Gemini free-tier bursts
-_semaphore = Semaphore(1)
+BATCH_SIZE = 32
 
+# ---------------------------------------------------
+# Prevent aggressive concurrency bursts
+# ---------------------------------------------------
+
+_semaphore = Semaphore(3)
+
+# ---------------------------------------------------
+# Global degraded-mode flag
+# ---------------------------------------------------
+
+SEMANTIC_EMBEDDINGS_AVAILABLE = True
 
 # ---------------------------------------------------
 # GEMINI CLIENT
@@ -45,6 +56,7 @@ def get_client() -> genai.Client:
     )
 
     if not api_key:
+
         raise ValueError(
             "GEMINI_INTENT_API_KEY not configured"
         )
@@ -56,7 +68,6 @@ def get_client() -> genai.Client:
     return genai.Client(
         api_key=api_key
     )
-
 
 # ---------------------------------------------------
 # TEXT CLEANUP
@@ -71,10 +82,10 @@ def _clean_text(
     )
 
     if len(cleaned) > MAX_TEXT_LENGTH:
+
         cleaned = cleaned[:MAX_TEXT_LENGTH]
 
     return cleaned
-
 
 # ---------------------------------------------------
 # VECTOR NORMALIZATION
@@ -94,67 +105,227 @@ def _normalize_vector(
     if norm <= 1e-8:
         return arr
 
-    arr = arr / norm
-
-    return arr
-
+    return arr / norm
 
 # ---------------------------------------------------
-# SINGLE EMBEDDING
+# REAL BATCH EMBEDDING
 # ---------------------------------------------------
 
-def _embed_single(
-    text: str,
+def _embed_batch(
+    texts: list[str],
 ) -> np.ndarray:
+
+    global SEMANTIC_EMBEDDINGS_AVAILABLE
+
+    batch_start = time.perf_counter()
+
+    # ---------------------------------------------------
+    # Cleanup + dedupe
+    # ---------------------------------------------------
+
+    cleaned_texts: list[str] = []
+
+    seen: set[str] = set()
+
+    for text in texts:
+
+        cleaned = _clean_text(text)
+
+        if not cleaned:
+            continue
+
+        if cleaned in seen:
+            continue
+
+        seen.add(cleaned)
+
+        cleaned_texts.append(cleaned)
+
+    # ---------------------------------------------------
+    # Empty safety
+    # ---------------------------------------------------
+
+    if not cleaned_texts:
+
+        logger.warning(
+            "intent_embedding_empty_batch"
+        )
+
+        return np.zeros(
+            (0, EMBEDDING_DIM),
+            dtype=np.float32,
+        )
 
     client = get_client()
 
-    cleaned = _clean_text(text)
-
     last_error = None
+
+    current_batch = cleaned_texts
+
+    # ---------------------------------------------------
+    # Retry loop
+    # ---------------------------------------------------
 
     for attempt in range(MAX_RETRIES):
 
         try:
 
+            logger.info(
+                "intent_embedding_batch_begin",
+                extra={
+                    "attempt": attempt + 1,
+                    "batch_size": len(
+                        current_batch
+                    ),
+                },
+            )
+
+            # ---------------------------------------------------
+            # Gemini request
+            # ---------------------------------------------------
+
             with _semaphore:
 
-                response = client.models.embed_content(
-                    model=MODEL_NAME,
-                    contents=[cleaned],
+                request_start = (
+                    time.perf_counter()
                 )
+
+                response = (
+                    client.models.embed_content(
+                        model=MODEL_NAME,
+                        contents=current_batch,
+                    )
+                )
+
+                request_duration_ms = int(
+                    (
+                        time.perf_counter()
+                        - request_start
+                    ) * 1000
+                )
+
+            # ---------------------------------------------------
+            # Response validation
+            # ---------------------------------------------------
 
             if (
                 not response
-                or not hasattr(response, "embeddings")
+                or not hasattr(
+                    response,
+                    "embeddings",
+                )
                 or not response.embeddings
             ):
+
                 raise ValueError(
                     "Invalid Gemini embedding response"
                 )
 
-            vector = response.embeddings[0].values
-
             if (
-                not vector
-                or len(vector) != EMBEDDING_DIM
+                len(response.embeddings)
+                != len(current_batch)
             ):
+
                 raise ValueError(
-                    f"Invalid embedding dimension: {len(vector) if vector else None}"
+                    "Embedding count mismatch"
                 )
 
-            return _normalize_vector(vector)
+            # ---------------------------------------------------
+            # Vector normalization
+            # ---------------------------------------------------
+
+            vectors = []
+
+            for emb in response.embeddings:
+
+                vector = getattr(
+                    emb,
+                    "values",
+                    None,
+                )
+
+                if (
+                    not vector
+                    or len(vector)
+                    != EMBEDDING_DIM
+                ):
+
+                    raise ValueError(
+                        "Invalid embedding dimension"
+                    )
+
+                vectors.append(
+                    _normalize_vector(
+                        vector
+                    )
+                )
+
+            SEMANTIC_EMBEDDINGS_AVAILABLE = True
+
+            logger.info(
+                "intent_embedding_batch_complete",
+                extra={
+                    "batch_size": len(
+                        current_batch
+                    ),
+                    "request_duration_ms": request_duration_ms,
+                    "total_duration_ms": int(
+                        (
+                            time.perf_counter()
+                            - batch_start
+                        ) * 1000
+                    ),
+                },
+            )
+
+            return np.asarray(
+                vectors,
+                dtype=np.float32,
+            )
 
         except Exception as exc:
 
             last_error = exc
 
-            sleep_time = BASE_DELAY ** (attempt + 1)
+            SEMANTIC_EMBEDDINGS_AVAILABLE = False
+
+            # ---------------------------------------------------
+            # Adaptive batch shrinking
+            # ---------------------------------------------------
+
+            if len(current_batch) > 8:
+
+                reduced_size = max(
+                    8,
+                    len(current_batch) // 2,
+                )
+
+                logger.warning(
+                    "intent_embedding_batch_shrinking",
+                    extra={
+                        "old_batch_size": len(
+                            current_batch
+                        ),
+                        "new_batch_size": reduced_size,
+                    },
+                )
+
+                current_batch = current_batch[
+                    :reduced_size
+                ]
+
+            sleep_time = min(
+                BASE_DELAY * (2 ** attempt),
+                10,
+            )
 
             logger.warning(
-                "intent_embedding_retry",
+                "intent_embedding_batch_retry",
                 extra={
                     "attempt": attempt + 1,
+                    "batch_size": len(
+                        current_batch
+                    ),
                     "sleep_time": sleep_time,
                     "error": str(exc),
                 },
@@ -162,16 +333,37 @@ def _embed_single(
 
             time.sleep(sleep_time)
 
+    # ---------------------------------------------------
+    # Final degraded-mode fallback
+    # ---------------------------------------------------
+
     logger.exception(
-        "intent_embedding_failed",
+        "intent_embedding_batch_failed",
         extra={
             "error": str(last_error),
+            "batch_size": len(
+                current_batch
+            ),
+            "total_duration_ms": int(
+                (
+                    time.perf_counter()
+                    - batch_start
+                ) * 1000
+            ),
         },
     )
 
-    raise last_error
+    # ---------------------------------------------------
+    # Return safe zero vectors instead of crashing
+    # ---------------------------------------------------
 
-
+    return np.zeros(
+        (
+            len(current_batch),
+            EMBEDDING_DIM,
+        ),
+        dtype=np.float32,
+    )
 # ---------------------------------------------------
 # QUERY EMBEDDING
 # ---------------------------------------------------
@@ -180,8 +372,18 @@ def embed_query(
     text: str,
 ) -> np.ndarray:
 
-    return _embed_single(text)
+    embeddings = _embed_batch(
+        [text]
+    )
 
+    if len(embeddings) == 0:
+
+        return np.zeros(
+            EMBEDDING_DIM,
+            dtype=np.float32,
+        )
+
+    return embeddings[0]
 
 # ---------------------------------------------------
 # PASSAGE EMBEDDING
@@ -191,8 +393,18 @@ def embed_passage(
     text: str,
 ) -> np.ndarray:
 
-    return _embed_single(text)
+    embeddings = _embed_batch(
+        [text]
+    )
 
+    if len(embeddings) == 0:
+
+        return np.zeros(
+            EMBEDDING_DIM,
+            dtype=np.float32,
+        )
+
+    return embeddings[0]
 
 # ---------------------------------------------------
 # BATCH QUERY EMBEDDINGS
@@ -202,16 +414,30 @@ def embed_queries(
     texts: list[str],
 ) -> np.ndarray:
 
-    embeddings = [
-        embed_query(text)
-        for text in texts
-    ]
+    all_vectors = []
+
+    for start_idx in range(
+        0,
+        len(texts),
+        BATCH_SIZE,
+    ):
+
+        batch = texts[
+            start_idx:start_idx + BATCH_SIZE
+        ]
+
+        vectors = _embed_batch(
+            batch
+        )
+
+        all_vectors.extend(
+            vectors
+        )
 
     return np.asarray(
-        embeddings,
+        all_vectors,
         dtype=np.float32,
     )
-
 
 # ---------------------------------------------------
 # BATCH PASSAGE EMBEDDINGS
@@ -221,16 +447,30 @@ def embed_passages(
     texts: list[str],
 ) -> np.ndarray:
 
-    embeddings = [
-        embed_passage(text)
-        for text in texts
-    ]
+    all_vectors = []
+
+    for start_idx in range(
+        0,
+        len(texts),
+        BATCH_SIZE,
+    ):
+
+        batch = texts[
+            start_idx:start_idx + BATCH_SIZE
+        ]
+
+        vectors = _embed_batch(
+            batch
+        )
+
+        all_vectors.extend(
+            vectors
+        )
 
     return np.asarray(
-        embeddings,
+        all_vectors,
         dtype=np.float32,
     )
-
 
 # ---------------------------------------------------
 # BACKWARD COMPATIBILITY

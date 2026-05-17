@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+import re
 
 from app.db.models import LeadFSMState
 
@@ -122,3 +123,98 @@ class CTAEligibilityPolicy:
         if final_intent not in {"pricing", "product_inquiry", "services"}:
             return False
         return lead_score >= threshold and trust.trust_score >= 50
+
+
+class TopicMemoryEngine:
+    FOLLOW_UP_TOKENS = {"those", "that", "it", "them", "there", "same", "nearby", "previous"}
+
+    def update(self, *, context_data: dict[str, Any], message: str, intent: str, requirement_profile: dict[str, Any] | None = None) -> dict[str, Any]:
+        memory = dict((context_data or {}).get("topic_memory") or {})
+        clean_message = str(message or "").strip()
+        requirement_profile = dict(requirement_profile or {})
+
+        recent_topics = list(memory.get("recent_topics") or [])
+        entities = dict(memory.get("entities") or {})
+        graph = dict(memory.get("graph") or {})
+        recommendations = list(memory.get("recommendations") or [])
+
+        topic = self._infer_topic(intent=intent, requirement_profile=requirement_profile, message=clean_message)
+        if topic:
+            recent_topics.append(topic)
+            recent_topics = recent_topics[-8:]
+            if len(recent_topics) >= 2:
+                prev = recent_topics[-2]
+                if prev != topic:
+                    edges = list(graph.get(prev) or [])
+                    if topic not in edges:
+                        edges.append(topic)
+                    graph[prev] = edges[-6:]
+
+        for key in ("location", "budget", "property_type", "bhk", "project"):
+            value = requirement_profile.get(key)
+            if value:
+                entities[key] = value
+        if clean_message and intent in {"pricing", "product_inquiry", "services"}:
+            recommendations.append(clean_message)
+            recommendations = recommendations[-5:]
+
+        memory.update(
+            {
+                "recent_topics": recent_topics,
+                "entities": entities,
+                "graph": graph,
+                "recommendations": recommendations,
+                "active_topic": recent_topics[-1] if recent_topics else None,
+            }
+        )
+        context_data["topic_memory"] = memory
+        context_data["retrieval_topic_history"] = recent_topics[-4:]
+        return context_data
+
+    def build_retrieval_query(self, *, message: str, requirement: str | None, topic_memory: dict[str, Any] | None = None) -> str:
+        clean_message = str(message or "").strip()
+        requirement_text = str(requirement or "").strip()
+        topic_memory = dict(topic_memory or {})
+        history = list(topic_memory.get("recent_topics") or [])
+        active_topic = str(topic_memory.get("active_topic") or "").strip()
+        is_follow_up = len(clean_message.split()) <= 6 and any(t in clean_message.lower() for t in self.FOLLOW_UP_TOKENS)
+        if is_follow_up:
+            anchor = active_topic or (history[-1] if history else "")
+            if anchor:
+                clean_message = f"{anchor} {clean_message}".strip()
+        if requirement_text and requirement_text.lower() not in clean_message.lower():
+            clean_message = f"{requirement_text} {clean_message}".strip()
+        return clean_message
+
+    def _infer_topic(self, *, intent: str, requirement_profile: dict[str, Any], message: str) -> str:
+        if requirement_profile.get("location"):
+            return f"location:{requirement_profile['location']}"
+        if requirement_profile.get("budget"):
+            return f"budget:{requirement_profile['budget']}"
+        if requirement_profile.get("property_type"):
+            return f"property:{requirement_profile['property_type']}"
+        if intent in {"pricing", "product_inquiry", "services"}:
+            snippet = re.sub(r"\s+", " ", message).strip()
+            return snippet[:80] if snippet else intent
+        return intent
+
+
+class ContextualCTAEngine:
+    def compose(self, *, final_intent: str, context_data: dict[str, Any], emotion: EmotionalSignal, trust: TrustMetrics) -> str:
+        entities = ((context_data or {}).get("topic_memory") or {}).get("entities") or {}
+        location = entities.get("location")
+        budget = entities.get("budget")
+        if emotion.hesitation or emotion.confusion:
+            return "If you'd like, I can simplify this and recommend the best options step-by-step."
+        if final_intent == "pricing":
+            if budget:
+                return f"Would you like a detailed pricing comparison within your budget of {budget}?"
+            return "Would you like a detailed pricing comparison based on your preferred range?"
+        if final_intent in {"product_inquiry", "services"}:
+            if location and budget:
+                return f"I can also suggest nearby projects in {location} within your preferred budget of {budget}."
+            if location:
+                return f"I can also suggest high-fit projects near {location}. Would that help?"
+        if trust.trust_score >= 65:
+            return "Would you like an advisor to guide you personally with the best-matching options?"
+        return "Would you like me to shortlist the best options for you?"

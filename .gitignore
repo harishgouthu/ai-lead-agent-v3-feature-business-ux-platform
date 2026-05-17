@@ -10,7 +10,7 @@ venv/
 .vscode/
 .idea/
 # Environment variables
-
+app/models/*.bin
 #app/cache/*.json
 #app/cache/*.npy
 #app/hf_cache/

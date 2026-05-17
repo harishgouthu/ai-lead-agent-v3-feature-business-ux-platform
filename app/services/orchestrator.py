@@ -61,6 +61,8 @@ from app.services.lead_fsm.policies import EXPLICIT_LEAD_PHRASES, GREETING_MESSA
 from app.services.language_intelligence import (
     LanguageIntelligenceEngine,
 )
+from app.services.control_router import route_control_message
+from app.services.response_validation import validate_response
 
 logger = logging.getLogger(__name__)
 
@@ -759,11 +761,6 @@ def _build_retrieval_query(message: str, requirement: str | None, history: list[
 
 
 
-
-
-from app.services.language_intelligence import (
-    LanguageIntelligenceEngine,
-)
 
 language_engine = (
     LanguageIntelligenceEngine()
@@ -2224,6 +2221,8 @@ async def process_chat_message(
                     suggestions=[],
                 )
 
+            control_decision = route_control_message(clean_message)
+
             # ---------------- SESSION ----------------
             session = (
                 await db.execute(
@@ -2252,8 +2251,17 @@ async def process_chat_message(
             context_data = dict(session.context_data or {})
 
             existing_lang = context_data.get("user_language")
-            context_data["user_language"] = _detect_user_language(clean_message, existing_lang)
+            detected_language = _detect_user_language(clean_message, existing_lang)
+            if control_decision.action == "language_switch" and control_decision.language:
+                context_data["user_language"] = control_decision.language
+                context_data["language_lock"] = True
+                context_data["language_lock_source"] = "explicit_user_command"
+            elif context_data.get("language_lock") and existing_lang:
+                context_data["user_language"] = str(existing_lang)
+            else:
+                context_data["user_language"] = detected_language
             context_data["script_type"] = _detect_script_style(clean_message)
+            context_data["control_action"] = control_decision.action
 
             # ─────────────────────────────
             # 🔥 SAVE CONTEXT
@@ -2763,6 +2771,19 @@ async def process_chat_message(
 
             if context_data.get("lead_type") == "HOT":
                 assistant_text += "\n\nWe can connect you immediately if you'd like."
+
+            validation = validate_response(
+                candidate_text=assistant_text,
+                user_language=str(context_data.get("user_language", "en")),
+                retrieved_chunks=retrieved_chunks,
+                empty_result_fallback=_empty_result_response(final_intent, client_name),
+            )
+            if validation.blocked_reason:
+                logger.warning(
+                    "response_validation_blocked",
+                    extra={"session_id": session_id, "reason": validation.blocked_reason, "intent": final_intent},
+                )
+            assistant_text = validation.text
 
             # ---------------- SAVE ----------------
             db.add(

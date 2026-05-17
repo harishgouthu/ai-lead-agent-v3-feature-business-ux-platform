@@ -29,13 +29,29 @@ EXPLICIT_LEAD_PHRASES = {
 }
 
 YES_CONFIRMATIONS = {
-    "yes", "y", "confirm", "ok", "okay", "sure",
-    "avunu", "sare", "ok andi",
-    "haan", "ha", "theek hai",
-    "aama", "seri",
-    "howdu", "sari",
+    "yes", "y", "confirm", "ok", "okay", "sure", "continue",
+    "avunu", "sare", "ok andi", "అవును", "సరే",
+    "haan", "ha", "theek hai", "हाँ", "ठीक है",
+    "aama", "seri", "ஆம்", "சரி",
+    "howdu", "sari", "ಹೌದು", "ಸರಿ",
+    "athe", "ശരി", "അതെ",
+    "হ্যাঁ", "ঠিক আছে",
+    "हो", "ठीक",
+    "હા", "બરાબર",
+    "ਹਾਂ", "ਠੀਕ ਹੈ",
 }
-NO_CONFIRMATIONS = {"no", "n", "edit", "change", "kaadu", "vaddu", "nahi", "illa", "beda"}
+NO_CONFIRMATIONS = {
+    "no", "n", "edit", "change", "cancel",
+    "kaadu", "vaddu", "కాదు", "వద్దు",
+    "nahi", "नहीं",
+    "illa", "இல்லை",
+    "beda", "ಬೇಡ",
+    "alla", "അല്ല",
+    "না", "না চাই",
+    "नको",
+    "ના",
+    "ਨਹੀਂ",
+}
 
 RETRY_LIMIT = 3
 SHORT_MESSAGE_GUARD_WORDS = 2

@@ -2284,6 +2284,8 @@ async def process_chat_message(
                 context_data["user_language"] = detected_language
             context_data["script_type"] = _detect_script_style(clean_message)
             context_data["control_action"] = control_decision.action
+            context_data["authoritative_language"] = context_data.get("user_language", "en")
+            logger.info("language_state_resolved", extra={"client_id": client_id, "session_id": session_id, "language": context_data.get("user_language"), "language_lock": bool(context_data.get("language_lock")), "control_action": control_decision.action})
 
             # ─────────────────────────────
             # 🔥 SAVE CONTEXT
@@ -2310,10 +2312,23 @@ async def process_chat_message(
             )
 
             # ---------------- INTENT ----------------
-            semantic_result = await semantic_classify_intent(clean_message)
-
-            raw_intent = semantic_result.intent
-            intent_confidence = semantic_result.confidence
+            control_intent_map = {
+                "affirmative": "affirmative",
+                "negative": "negative",
+                "restart": "restart",
+                "lead_capture": "lead_capture",
+                "pricing": "pricing",
+                "continue": "general",
+            }
+            if control_decision.action in control_intent_map:
+                raw_intent = control_intent_map[control_decision.action]
+                intent_confidence = 0.99
+                semantic_result = IntentResult(intent=raw_intent, confidence=intent_confidence)
+                logger.info("control_router_intent_override", extra={"client_id": client_id, "session_id": session_id, "action": control_decision.action, "intent": raw_intent})
+            else:
+                semantic_result = await semantic_classify_intent(clean_message)
+                raw_intent = semantic_result.intent
+                intent_confidence = semantic_result.confidence
 
             normalized_intent = _normalize_intent(raw_intent)
             final_intent = _apply_intent_correction(normalized_intent, clean_message)

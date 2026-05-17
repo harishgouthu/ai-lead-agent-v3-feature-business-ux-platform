@@ -699,17 +699,81 @@ def _apply_intent_correction(intent: str, message: str) -> str:
     return "general"
 
 
-def _build_retrieval_query(message: str, requirement: str | None) -> str:
+def _build_retrieval_query(message: str, requirement: str | None, history: list[str] | None = None) -> str:
     clean_message = str(message or "").strip()
     requirement_text = str(requirement or "").strip()
+    is_follow_up = len(clean_message.split()) <= 4 and any(
+        token in clean_message.lower() for token in {"those", "that", "it", "them", "there", "same"}
+    )
 
-    if requirement_text:
+    if is_follow_up and history:
+        anchor = str(history[-1] or "").strip()
+        if anchor:
+            clean_message = f"{anchor} {clean_message}".strip()
+
+    if requirement_text and requirement_text.lower() not in clean_message.lower():
         return f"{requirement_text} {clean_message}".strip()
 
     return clean_message
 
 
 
+
+
+def _detect_script_style(text: str) -> str:
+    sample = str(text or "")
+    if re.search(r"[ఀ-౿஀-௿ऀ-ॿಀ-೿]", sample):
+        return "native"
+    return "roman"
+
+
+def _detect_user_language(message: str, existing_language: str | None = None) -> str:
+    msg = str(message or "").strip()
+    if not msg:
+        return existing_language or "auto"
+    # keep existing language unless the user explicitly asks to switch
+    explicit_switch = re.search(r"\b(in|speak|reply)\s+(english|telugu|hindi|tamil|kannada)\b", msg.lower())
+    if existing_language and not explicit_switch:
+        return existing_language
+    try:
+        detected = detect(msg)
+    except Exception:
+        detected = None
+    return detected or existing_language or "auto"
+
+
+def _is_greeting_only(message: str) -> bool:
+    val = str(message or "").strip().lower()
+    return val in {"hi", "hello", "hey", "good morning", "good evening", "/start", "hola"}
+
+
+def _is_fsm_interrupting_question(intent: str, message: str) -> bool:
+    msg = str(message or "").strip().lower()
+    if not msg:
+        return False
+    if intent in {"general", "services", "pricing", "contact", "documents"} and len(msg.split()) >= 3:
+        return True
+    return any(msg.startswith(p) for p in ("what", "who", "where", "when", "why", "how", "tell me", "explain"))
+
+
+def _extract_structured_requirement(raw_message: str) -> dict[str, Any]:
+    text = str(raw_message or "").strip()
+    low = text.lower()
+    budget = re.search(r"(?:budget|under|within|between)\s*[:\-]?\s*([\d,]+(?:\.\d+)?(?:\s*(?:k|lakh|lac|cr|crore|m))?)", low)
+    timeline = re.search(r"(?:in|within|by)\s+(\d+\s*(?:days?|weeks?|months?))", low)
+    location = re.search(r"(?:in|at|near)\s+([a-zA-Z ]{2,40})", text)
+    ptype = re.search(r"\b(apartment|flat|villa|plot|office|shop|house|2bhk|3bhk|4bhk)\b", low)
+    urgency = "high" if any(k in low for k in ["urgent", "asap", "immediately"]) else "normal"
+    strength = "high" if _looks_like_requirement_or_buying_signal(text) else "low"
+    return {
+        "raw": text,
+        "location": location.group(1).strip() if location else None,
+        "budget": budget.group(1).strip() if budget else None,
+        "property_type": ptype.group(1) if ptype else None,
+        "timeline": timeline.group(1).strip() if timeline else None,
+        "urgency": urgency,
+        "intent_strength": strength,
+    }
 def _update_intent_history(context_data: dict[str, Any], intent: str, limit: int = 5) -> list[str]:
     history = list(context_data.get("intent_history") or [])
     history.append(str(intent or "general"))
@@ -2515,58 +2579,8 @@ async def process_chat_message(
             context_data = dict(session.context_data or {})
 
             existing_lang = context_data.get("user_language")
-
-            # ─────────────────────────────
-            # 🌐 LANGUAGE (LLM-FIRST)
-            # ─────────────────────────────
-            detected_lang = None
-
-            # If we already have a language, keep it (stable conversations)
-            if existing_lang:
-                detected_lang = existing_lang
-            else:
-                # 🔥 DO NOT TRUST langdetect strongly
-                try:
-                    _lang = detect(clean_message)
-                    detected_lang = _lang if _lang else "auto"
-                except Exception:
-                    detected_lang = "auto"
-
-            # 🔥 ALWAYS FALLBACK TO AUTO (never force English)
-            if not detected_lang:
-                detected_lang = "auto"
-
-            # 🔥 STORE / UPDATE LOGIC
-            # If first time → set
-            if "user_language" not in context_data:
-                context_data["user_language"] = detected_lang
-
-            # 🔥 OPTIONAL: update if user clearly changed language (safe heuristic)
-            elif len(clean_message.split()) > 3:
-                try:
-                    new_lang = detect(clean_message)
-                    if new_lang and new_lang != context_data.get("user_language"):
-                        context_data["user_language"] = new_lang
-                except Exception:
-                    pass
-
-            # ─────────────────────────────
-            # 🔥 SCRIPT DETECTION (NEW)
-            # ─────────────────────────────
-            import re
-
-            def detect_script_type(text: str) -> str:
-                if re.search(r'[\u0C00-\u0C7F]', text):  # Telugu
-                    return "native"
-                if re.search(r'[\u0B80-\u0BFF]', text):  # Tamil
-                    return "native"
-                if re.search(r'[\u0900-\u097F]', text):  # Hindi
-                    return "native"
-                if re.search(r'[\u0C80-\u0CFF]', text):  # Kannada
-                    return "native"
-                return "roman"
-
-            context_data["script_type"] = detect_script_type(clean_message)
+            context_data["user_language"] = _detect_user_language(clean_message, existing_lang)
+            context_data["script_type"] = _detect_script_style(clean_message)
 
             # ─────────────────────────────
             # 🔥 SAVE CONTEXT
@@ -2654,6 +2668,13 @@ async def process_chat_message(
                 context_data["lead_requirement"] = clean_message
 
             intent_history = _update_intent_history(context_data, final_intent)
+            context_data["requirement_profile"] = _extract_structured_requirement(clean_message)
+            if final_intent in {"general", "services", "documents", "contact"}:
+                context_data["conversation_stage"] = "discovery"
+            elif final_intent in {"pricing", "product_inquiry"}:
+                context_data["conversation_stage"] = "evaluation"
+            elif final_intent == "lead_capture":
+                context_data["conversation_stage"] = "consent"
 
             scoring_message = (
                 context_data.get("lead_requirement")
@@ -2698,7 +2719,8 @@ async def process_chat_message(
             threshold = getattr(client, "lead_score_threshold", 70)
             if (
                 lead_score >= threshold
-                and final_intent not in {"general"}
+                and final_intent not in {"general", "contact"}
+                and not _is_greeting_only(clean_message)
                 and session.lead_fsm_state == LeadFSMState.idle
             ):
                 final_intent = "lead_capture"
@@ -2711,6 +2733,19 @@ async def process_chat_message(
             session.context_data = context_data
 
             # ---------------- FSM ----------------
+            if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming} and _is_fsm_interrupting_question(final_intent, clean_message):
+                context_data["fsm_paused_state"] = session.lead_fsm_state.value
+                session.lead_fsm_state, _ = await transition_fsm(
+                    db,
+                    FSMTransitionRequest(
+                        session=session,
+                        from_state=session.lead_fsm_state,
+                        to_state=LeadFSMState.idle,
+                        event_type="lead_flow_paused_user_interruption",
+                        payload={"intent": final_intent},
+                    ),
+                )
+
             session.lead_fsm_state, context_data = await _handle_lead_fsm(
                 db=db,
                 session=session,
@@ -2811,14 +2846,8 @@ async def process_chat_message(
             lead_data = dict(canonical_lead_data)
             requirement_context = str(lead_data.get("requirement") or "").strip()
 
-            # Build retrieval query (context-aware)
-            if (
-                requirement_context
-                and requirement_context.lower() not in clean_message_lower
-            ):
-                retrieval_query = f"{requirement_context} {clean_message}".strip()
-            else:
-                retrieval_query = clean_message
+            history_seed = context_data.get("retrieval_topic_history") or []
+            retrieval_query = _build_retrieval_query(clean_message, requirement_context, history_seed)
 
             if not skip_retrieval:
                 try:

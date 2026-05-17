@@ -110,6 +110,70 @@ NO_CONFIRMATIONS = {
     "beda",
 }
 
+CONVERSATION_STAGES = {
+    "discovery",
+    "exploration",
+    "evaluation",
+    "buying_intent",
+    "soft_cta",
+    "consent",
+    "lead_capture",
+    "post_conversion",
+    "support",
+}
+
+
+def _is_frustration_signal(message: str) -> bool:
+    msg = str(message or "").strip().lower()
+    if not msg:
+        return False
+    frustration_patterns = [
+        "stop asking",
+        "you already asked",
+        "why again",
+        "don't ask",
+        "dont ask",
+        "annoying",
+        "irritating",
+    ]
+    return any(p in msg for p in frustration_patterns)
+
+
+def _resolve_conversation_stage(
+    *,
+    intent: str,
+    context_data: dict[str, Any],
+    lead_score: int,
+    lead_fsm_state: LeadFSMState,
+    frustration: bool,
+) -> str:
+    if frustration:
+        return "support"
+    if lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
+        return "lead_capture"
+    if lead_fsm_state == LeadFSMState.captured:
+        return "post_conversion"
+    if context_data.get("awaiting_soft_cta_consent"):
+        return "consent"
+    if context_data.get("soft_cta_active"):
+        return "soft_cta"
+    if intent == "support":
+        return "support"
+    if intent in {"general", "documents", "contact"}:
+        return "discovery"
+    if intent == "services":
+        return "exploration"
+    if intent in {"pricing", "product_inquiry"}:
+        return "buying_intent" if lead_score >= 65 else "evaluation"
+    if intent == "lead_capture":
+        return "consent"
+    return "discovery"
+
+
+def _is_soft_cta_consent_message(message: str) -> bool:
+    msg = str(message or "").strip().lower()
+    return msg in YES_CONFIRMATIONS or msg in NO_CONFIRMATIONS
+
 
 def intent_based_fallback(intent: str) -> list[str]:
     normalized_intent = str(intent or "").strip().lower()
@@ -1474,6 +1538,7 @@ async def _handle_lead_fsm(
     fsm_state = session.lead_fsm_state
     context_data_raw = session.context_data if isinstance(session.context_data, dict) else {}
     context_data: dict[str, Any] = dict(context_data_raw)
+    consent_granted = bool(context_data.get("soft_cta_consent_granted"))
     required_fields = _get_required_fields(client)
 
     if client.lead_capture_mode == LeadCaptureMode.disabled:
@@ -1549,15 +1614,19 @@ async def _handle_lead_fsm(
                     "services",
                 }):
 
-            should_start_flow = True
-            lead_trigger_source = "semantic_product_interest"
+            should_start_flow = consent_granted
+            lead_trigger_source = "semantic_product_interest_consent_gated"
         elif skip_llm_trigger:
             should_start_flow = False
             lead_trigger_source = "noise_guard"
             llm_skipped_reason = "intent"
         else:
             should_start_flow = await should_trigger_lead_flow(raw_value, intent)
-            lead_trigger_source = "llm"
+            if should_start_flow and intent != "lead_capture" and not consent_granted:
+                should_start_flow = False
+                lead_trigger_source = "llm_consent_gated"
+            else:
+                lead_trigger_source = "llm"
     else:
         llm_skipped_reason = "intent"
 
@@ -2669,13 +2738,6 @@ async def process_chat_message(
 
             intent_history = _update_intent_history(context_data, final_intent)
             context_data["requirement_profile"] = _extract_structured_requirement(clean_message)
-            if final_intent in {"general", "services", "documents", "contact"}:
-                context_data["conversation_stage"] = "discovery"
-            elif final_intent in {"pricing", "product_inquiry"}:
-                context_data["conversation_stage"] = "evaluation"
-            elif final_intent == "lead_capture":
-                context_data["conversation_stage"] = "consent"
-
             scoring_message = (
                 context_data.get("lead_requirement")
                 or clean_message
@@ -2716,20 +2778,42 @@ async def process_chat_message(
             # 🔥 OPTIONAL (helps analytics later)
             context_data["last_intent"] = final_intent
 
+            frustration_detected = _is_frustration_signal(clean_message)
+            if frustration_detected:
+                context_data["frustration_detected"] = True
+                context_data["awaiting_soft_cta_consent"] = False
+                context_data["soft_cta_active"] = False
+
+            # Consent response handling for soft CTA
+            if context_data.get("awaiting_soft_cta_consent") and _is_soft_cta_consent_message(clean_message):
+                if clean_message_lower in YES_CONFIRMATIONS:
+                    final_intent = "lead_capture"
+                    context_data["soft_cta_consent_granted"] = True
+                elif clean_message_lower in NO_CONFIRMATIONS:
+                    context_data["soft_cta_consent_granted"] = False
+                context_data["awaiting_soft_cta_consent"] = False
+
             threshold = getattr(client, "lead_score_threshold", 70)
-            if (
+            should_soft_cta = (
                 lead_score >= threshold
-                and final_intent not in {"general", "contact"}
+                and final_intent in {"pricing", "product_inquiry", "services"}
+                and session.lead_fsm_state == LeadFSMState.idle
                 and not _is_greeting_only(clean_message)
-                and session.lead_fsm_state == LeadFSMState.idle
-            ):
-                final_intent = "lead_capture"
-            elif (
-                final_intent != "lead_capture"
-                and session.lead_fsm_state == LeadFSMState.idle
-                and _should_escalate_to_lead_capture(intent_history, final_intent)
-            ):
-                final_intent = "lead_capture"
+                and not frustration_detected
+                and not context_data.get("soft_cta_consent_granted")
+            )
+            if should_soft_cta:
+                context_data["soft_cta_active"] = True
+                context_data["awaiting_soft_cta_consent"] = True
+                context_data["soft_cta_prompt_count"] = int(context_data.get("soft_cta_prompt_count", 0) or 0) + 1
+
+            context_data["conversation_stage"] = _resolve_conversation_stage(
+                intent=final_intent,
+                context_data=context_data,
+                lead_score=lead_score,
+                lead_fsm_state=session.lead_fsm_state,
+                frustration=frustration_detected,
+            )
             session.context_data = context_data
 
             # ---------------- FSM ----------------
@@ -2759,6 +2843,8 @@ async def process_chat_message(
 
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
+            if context_data.get("soft_cta_active") and session.lead_fsm_state != LeadFSMState.idle:
+                context_data["soft_cta_active"] = False
             # 🔥 FIX: prevent noise fallback
             if not context_data.get("lead_requirement"):
                 if not is_noise_guard:
@@ -2955,9 +3041,15 @@ async def process_chat_message(
 
             # 🔥 FINAL RESPONSE GUARANTEE (PRODUCTION HYBRID AI + RETRIEVAL)
             if not assistant_text:
+                if context_data.get("awaiting_soft_cta_consent"):
+                    assistant_text = (
+                        "Would you like our team to contact you with tailored pricing/options details? "
+                        "Reply YES if you'd like that, or NO to continue here."
+                    )
+                    llm_skipped = True
 
                 # 🟢 If retrieval is strong → use it + LLM rewrite (multilingual + natural)
-                if retrieved_chunks and not weak_retrieval:
+                if not assistant_text and retrieved_chunks and not weak_retrieval:
 
                     base_answer = _build_retrieval_first_answer(
                         client_name,
@@ -2987,7 +3079,7 @@ async def process_chat_message(
                     llm_skipped = False
 
                 # 🔵 Else → full LLM response (AI reasoning + multilingual)
-                else:
+                elif not assistant_text:
 
                     prompt = _build_prompt(
                         client,
@@ -3019,6 +3111,7 @@ async def process_chat_message(
                 final_intent == "product_inquiry"
                 and session.lead_fsm_state == LeadFSMState.idle
                 and context_data.get("lead_score", 0) >= 60
+                and not context_data.get("awaiting_soft_cta_consent")
             ):
                 assistant_text += "\n\nWould you like our team to contact you with the best options?"
 

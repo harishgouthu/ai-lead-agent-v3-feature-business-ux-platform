@@ -509,6 +509,7 @@ LEAD_CAPTURE_KEYWORDS = [
     "book demo",
     "consultation",
     "appointment",
+    "నాకు కాల్ చేయండి","దయచేసి సంప్రదించండి","मुझे कॉल करें","कॉल बैक","என்னை அழைக்கவும்","தொடர்பு கொள்ளவும்","ನನಗೆ ಕರೆ ಮಾಡಿ","ബന്ധപ്പെടുക","আমাকে কল করুন","मला कॉल करा","મને કૉલ કરો","ਮੈਨੂੰ ਕਾਲ ਕਰੋ",
 
     # Telugu Roman
     "naaku call cheyyandi",
@@ -603,6 +604,7 @@ async def semantic_classify_intent(
         # Kannada Roman
         "bele",
         "price beku",
+        "ధర","ధర ఎంత","कीमत","कितना","விலை","எவ்வளவு","ಬೆಲೆ","എത്ര വില","দাম","किंमत","ભાવ","ਕੀਮਤ",
     ]
 
     CONTACT_KEYWORDS = [
@@ -625,6 +627,7 @@ async def semantic_classify_intent(
 
         # Kannada Roman
         "number kodi",
+        "సంప్రదించండి","ఫోన్ నంబర్","संपर्क","फ़ोन नंबर","தொடர்பு எண்","ಸಂಪರ್ಕ","ഫോൺ നമ്പർ","যোগাযোগ","संपर्क क्रमांक","સંપર્ક નંબર","ਸੰਪਰਕ",
     ]
 
     DEMO_KEYWORDS = [
@@ -632,6 +635,7 @@ async def semantic_classify_intent(
         "demo",
         "meeting",
         "appointment",
+    "నాకు కాల్ చేయండి","దయచేసి సంప్రదించండి","मुझे कॉल करें","कॉल बैक","என்னை அழைக்கவும்","தொடர்பு கொள்ளவும்","ನನಗೆ ಕರೆ ಮಾಡಿ","ബന്ധപ്പെടുക","আমাকে কল করুন","मला कॉल करा","મને કૉલ કરો","ਮੈਨੂੰ ਕਾਲ ਕਰੋ",
         "schedule",
 
         # Telugu Roman
@@ -645,7 +649,24 @@ async def semantic_classify_intent(
 
         # Kannada Roman
         "demo beku",
+        "డెమో","कॉल बैक","டெமோ","ಡೆಮೊ","ഡെമോ","ডেমো","डेमो","ડેમો","ਡੈਮੋ",
     ]
+
+
+    if any(_keyword_match(clean_message, keyword) for keyword in AFFIRMATIVE_KEYWORDS):
+        result = IntentResult(intent="affirmative", confidence=0.94)
+        _INTENT_RESULT_CACHE[clean_message] = result
+        return result
+
+    if any(_keyword_match(clean_message, keyword) for keyword in NEGATIVE_KEYWORDS):
+        result = IntentResult(intent="negative", confidence=0.94)
+        _INTENT_RESULT_CACHE[clean_message] = result
+        return result
+
+    if any(_keyword_match(clean_message, keyword) for keyword in RESTART_KEYWORDS):
+        result = IntentResult(intent="restart", confidence=0.94)
+        _INTENT_RESULT_CACHE[clean_message] = result
+        return result
 
     if any(
         _keyword_match(clean_message, keyword)

@@ -42,12 +42,12 @@ class LanguagePromptModule:
         )
 
         return f"""
-CRITICAL LANGUAGE + SCRIPT POLICY:
+CRITICAL LANGUAGE + SCRIPT POLICY (DETERMINISTIC):
 
 - Reply ONLY in {language_name}.
 - Maintain consistent language throughout the entire response.
-- Never randomly switch languages.
-- Never translate unless the user explicitly requests translation.
+- Never switch languages unless the user explicitly asks in the latest turn.
+- Never explain language policy to the user; just comply silently.
 - Never respond in German, French, or any unrelated language unless explicitly requested by the user.
 - Ignore retrieval chunk language differences.
 - Ignore multilingual memory drift from previous assistant replies.
@@ -60,7 +60,7 @@ SCRIPT CONTINUITY RULES:
 - Do not force native script unnecessarily.
 - Do not mix multiple scripts in one response unless user explicitly requests it.
 
-CURRENT USER LANGUAGE:
+AUTHORITATIVE USER LANGUAGE (LOCKED IF PROVIDED):
 {language_name}
 
 CURRENT SCRIPT STYLE:

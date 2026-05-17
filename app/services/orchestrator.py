@@ -57,8 +57,10 @@ from app.services.lead_fsm import (
     LeadValidationEngine,
 )
 from app.services.lead_fsm.policies import EXPLICIT_LEAD_PHRASES, GREETING_MESSAGES, NO_CONFIRMATIONS, QUESTION_INTENTS, YES_CONFIRMATIONS
-from langdetect import detect, DetectorFactory
-DetectorFactory.seed = 0
+
+from app.services.language_intelligence import (
+    detect_language_route,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -766,19 +768,47 @@ def _detect_script_style(text: str) -> str:
     return "roman"
 
 
-def _detect_user_language(message: str, existing_language: str | None = None) -> str:
+def _detect_user_language(
+    message: str,
+    existing_language: str | None = None,
+) -> str:
+
     msg = str(message or "").strip()
+
     if not msg:
-        return existing_language or "auto"
-    # keep existing language unless the user explicitly asks to switch
-    explicit_switch = re.search(r"\b(in|speak|reply)\s+(english|telugu|hindi|tamil|kannada)\b", msg.lower())
-    if existing_language and not explicit_switch:
-        return existing_language
+        return existing_language or "en"
+
     try:
-        detected = detect(msg)
+
+        result = detect_language_route(
+            text=msg,
+            existing_language=existing_language,
+        )
+
+        detected_language = (
+            result.get("language")
+            or existing_language
+            or "en"
+        )
+
+        logger.info(
+            "language_detected",
+            extra={
+                "message": msg[:80],
+                "detected_language": detected_language,
+                "existing_language": existing_language,
+            },
+        )
+
+        return str(detected_language)
+
     except Exception:
-        detected = None
-    return detected or existing_language or "auto"
+
+        logger.exception(
+            "language_detection_failed"
+        )
+
+        return existing_language or "en"
 
 
 def _is_greeting_only(message: str) -> bool:

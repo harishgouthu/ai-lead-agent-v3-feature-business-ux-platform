@@ -31,6 +31,7 @@ from app.schemas.chat import ChatResponse
 from app.services.chat_helpers import (
     sanitize_text,
 )
+from app.services.prompting import PromptComposer, PromptContext
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.llm import complete, token_count
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
@@ -964,223 +965,20 @@ def _build_prompt(
     requirement_context: str | None = None,
     context_data: dict | None = None,
 ):
-    """
-    🔥 FINAL PRODUCTION PROMPT ENGINE (LANGUAGE + SCRIPT AWARE)
-
-    ✔ FSM safe
-    ✔ RAG optimized
-    ✔ Multilingual
-    ✔ Script-aware (native vs roman)
-    ✔ Conversion-focused
-    """
-
-    # ─────────────────────────────
-    # 🌐 LANGUAGE + SCRIPT CONTROL (🔥 FINAL FIX)
-    # ─────────────────────────────
-    language = (context_data or {}).get("user_language", "auto")
-    script_type = (context_data or {}).get("script_type", "auto")
-
-    language_instruction = f"""
-CRITICAL LANGUAGE + SCRIPT INSTRUCTION:
-
-You MUST detect BOTH:
-1. User language
-2. User script style
-
-Then STRICTLY follow:
-
-SCRIPT RULE (MANDATORY):
-
-- If user writes in native script (Telugu, Tamil, Hindi, Kannada)
-  → Reply in the SAME native script
-
-- If user writes using English letters (Roman script)
-  → Reply using English letters (Roman style of that language)
-
-DO NOT CHANGE SCRIPT STYLE.
-
-Examples:
-- "నాకు ఇల్లు కావాలి" → Telugu script
-- "naku illu kavali" → Roman Telugu
-- "எனக்கு வீடு வேண்டும்" → Tamil script
-- "enaku veedu venum" → Roman Tamil
-
-LANGUAGE RULE:
-
-- Reply in same language as user
-- Do NOT translate unless explicitly asked
-- Do NOT switch to English unless user used English for meaning
-
-User language hint: {language}
-User script type: {script_type}
-(These are hints. Message content has highest priority.)
-"""
-
-    # ─────────────────────────────
-    # 🧠 SALES BEHAVIOR
-    # ─────────────────────────────
-    sales_instruction = """
-You are a smart sales assistant.
-
-Your goals:
-- Understand user intent clearly
-- Provide helpful, accurate information
-- Guide user toward next step (pricing, demo, contact)
-- Encourage action when user shows interest
-
-Rules:
-- Do NOT be pushy
-- Be conversational and helpful
-- If user shows strong interest → suggest next step naturally
-- If unclear → ask a short clarifying question
-"""
-
-    # ─────────────────────────────
-    # 🔴 NORMALIZE INPUT
-    # ─────────────────────────────
     intent_hint = INTENT_PROMPT_HINTS.get(intent, INTENT_PROMPT_HINTS["general"])
-    safe_message = sanitize_text(str(message or ""), max_len=2000)
-
-    # ─────────────────────────────
-    # 🔥 FSM CONTROL
-    # ─────────────────────────────
-    flow_control = ""
-
-    if fsm_state == "collecting":
-        flow_control = """
-You are in LEAD COLLECTION mode.
-
-STRICT RULES:
-- Ask ONLY for missing field
-- Do NOT provide extra information
-- Keep response very short
-"""
-
-    elif fsm_state == "confirming":
-        flow_control = """
-You are in CONFIRMATION mode.
-
-STRICT RULES:
-- Show collected details
-- Ask YES/NO
-- Do NOT add extra explanation
-"""
-
-    elif intent == "lead_capture":
-        flow_control = """
-You are in LEAD QUALIFICATION mode.
-
-- Ask helpful questions
-- Understand requirement clearly
-- Do NOT push aggressively
-"""
-
-    # ─────────────────────────────
-    # 🎯 INTENT FOCUS
-    # ─────────────────────────────
-    intent_focus = ""
-
-    if intent == "general":
-        intent_focus = "Give overview only. Avoid pricing/contact unless asked."
-
-    elif intent == "pricing":
-        intent_focus = "Provide clear pricing with numbers and bullet points."
-
-    elif intent == "contact":
-        intent_focus = "Provide only contact details (phone, email, hours)."
-
-    elif intent == "product_inquiry":
-        if requirement_context:
-            intent_focus = """
-Use requirement to suggest best options.
-Include pricing if available.
-Avoid repeating questions.
-"""
-        else:
-            intent_focus = """
-Ask minimal clarifying questions.
-Help user explore options naturally.
-"""
-
-    elif intent == "services":
-        intent_focus = "Explain services clearly."
-
-    elif intent == "documents":
-        intent_focus = "List required documents clearly."
-
-    # ─────────────────────────────
-    # 🧠 HISTORY
-    # ─────────────────────────────
-    history_text = "\n".join(history[-5:]) if history else "No prior conversation."
-
-    # ─────────────────────────────
-    # 📦 REQUIREMENT
-    # ─────────────────────────────
-    requirement_context = str(requirement_context or "").strip()
-    if len(requirement_context) > 200:
-        requirement_context = requirement_context[:200] + "..."
-
-    # ─────────────────────────────
-    # 📚 CONTEXT CHUNKS
-    # ─────────────────────────────
-    formatted_chunks = []
-
-    for chunk in retrieved_chunks[:6]:
-        if isinstance(chunk, dict):
-            text = str(chunk.get("text", "")).strip()
-        else:
-            text = str(chunk).strip()
-
-        if text:
-            formatted_chunks.append(text[:500])
-
-    chunks_text = "\n\n".join(formatted_chunks) if formatted_chunks else "No relevant data found."
-
-    # ─────────────────────────────
-    # ⚠️ RULES
-    # ─────────────────────────────
-    rules = """
-- Use only provided context
-- Do NOT hallucinate
-- If info missing → say "I don't have that information"
-- Keep response clear and structured
-- Prefer bullet points when useful
-"""
-
-    # ─────────────────────────────
-    # 🔥 FINAL PROMPT
-    # ─────────────────────────────
-    prompt = f"""
-You are an AI assistant for {client.name}.
-
-{language_instruction}
-
-{sales_instruction}
-
-{flow_control}
-
-Instruction: {intent_hint}
-{intent_focus}
-
-===== CONTEXT =====
-{chunks_text}
-
-===== HISTORY =====
-{history_text}
-
-===== REQUIREMENT =====
-{requirement_context or "None"}
-
-===== RULES =====
-{rules}
-
-===== USER MESSAGE =====
-{safe_message}
-
-===== FINAL ANSWER =====
-"""
-
-    return prompt
+    composer = PromptComposer()
+    context = PromptContext(
+        client_name=getattr(client, "name", "the client"),
+        message=message,
+        history=history or [],
+        retrieved_chunks=retrieved_chunks or [],
+        intent=intent,
+        intent_hint=intent_hint,
+        fsm_state=fsm_state,
+        requirement_context=requirement_context,
+        context_data=context_data or {},
+    )
+    return composer.compose(context)
 
 def _get_required_fields(client: Client) -> list[str]:
     """

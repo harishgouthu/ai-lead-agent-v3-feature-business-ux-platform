@@ -83,6 +83,26 @@ INTENT_EXAMPLES: dict[str, list[str]] = {
         "price beku",
         "rate heli",
         "cost details beku",
+
+        # Native Indic scripts
+        "ధర ఎంత",
+        "రేటు చెప్పండి",
+        "कीमत बताओ",
+        "कितना खर्च है",
+        "விலை எவ்வளவு",
+        "செலவு விவரம் வேண்டும்",
+        "ಬೆಲೆ ಎಷ್ಟು",
+        "ದರ ಹೇಳಿ",
+        "വില എത്ര",
+        "ചെലവ് വിവരങ്ങൾ വേണം",
+        "দাম কত",
+        "মূল্য বলুন",
+        "किंमत किती",
+        "दर सांगा",
+        "ભાવ કેટલો",
+        "કિંમત જણાવો",
+        "ਕੀਮਤ ਕਿੰਨੀ",
+        "ਦਾਮ ਦੱਸੋ",
     ],
 
     "product_inquiry": [
@@ -167,6 +187,21 @@ INTENT_EXAMPLES: dict[str, list[str]] = {
         # Kannada
         "nimma services yenu",
         "yen solutions ide",
+
+        # Native Indic scripts
+        "మీ సేవలు ఏమిటి",
+        "మీరు ఏమి చేస్తారు",
+        "आप कौन सी सेवाएं देते हैं",
+        "कंपनी क्या करती है",
+        "உங்கள் சேவைகள் என்ன",
+        "நீங்கள் என்ன செய்கிறீர்கள்",
+        "ನಿಮ್ಮ ಸೇವೆಗಳು ಯಾವುವು",
+        "ನೀವು ಏನು ಮಾಡುತ್ತೀರಿ",
+        "നിങ്ങളുടെ സേവനങ്ങൾ എന്തൊക്കെ",
+        "আপনারা কী পরিষেবা দেন",
+        "तुमच्या सेवा काय आहेत",
+        "તમારી સેવાઓ શું છે",
+        "ਤੁਹਾਡੀਆਂ ਸੇਵਾਵਾਂ ਕੀ ਹਨ",
     ],
 
     "contact": [
@@ -206,6 +241,21 @@ INTENT_EXAMPLES: dict[str, list[str]] = {
         # Kannada
         "contact details kodi",
         "office address heli",
+
+        # Native Indic scripts
+        "సంప్రదింపు వివరాలు",
+        "ఫోన్ నంబర్ ఇవ్వండి",
+        "संपर्क विवरण भेजें",
+        "फोन नंबर दो",
+        "தொடர்பு எண் வேண்டும்",
+        "அலுவலக முகவரி வேண்டும்",
+        "ಸಂಪರ್ಕ ವಿವರಗಳು ಕೊಡಿ",
+        "ಫೋನ್ ನಂಬರ್ ಕೊಡಿ",
+        "ബന്ധപ്പെടാനുള്ള നമ്പർ വേണം",
+        "যোগাযোগের নম্বর দিন",
+        "संपर्क क्रमांक द्या",
+        "સંપર્ક નંબર આપો",
+        "ਸੰਪਰਕ ਨੰਬਰ ਦਿਓ",
     ],
 
     "lead_capture": [
@@ -249,6 +299,96 @@ INTENT_EXAMPLES: dict[str, list[str]] = {
         # Kannada
         "demo beku",
         "call madi",
+
+        # Native Indic scripts
+        "నాకు కాల్ చేయండి",
+        "డెమో కావాలి",
+        "मुझे कॉल करें",
+        "डेमो चाहिए",
+        "என்னை அழைக்கவும்",
+        "டெமோ வேண்டும்",
+        "ನನಗೆ ಕರೆ ಮಾಡಿ",
+        "ಡೆಮೊ ಬೇಕು",
+        "എന്നെ വിളിക്കുക",
+        "ഡെമോ വേണം",
+        "আমাকে কল করুন",
+        "ডেমো চাই",
+        "मला कॉल करा",
+        "डेमो पाहिजे",
+        "મને કૉલ કરો",
+        "ડેમો જોઈએ",
+        "ਮੈਨੂੰ ਕਾਲ ਕਰੋ",
+        "ਡੈਮੋ ਚਾਹੀਦਾ",
+    ],
+
+    "affirmative": [
+        "yes",
+        "ok",
+        "sure",
+        "అవును",
+        "avunu",
+        "हाँ",
+        "haan",
+        "ஆம்",
+        "aam",
+        "ಹೌದು",
+        "haudu",
+        "അതെ",
+        "athe",
+        "হ্যাঁ",
+        "haan",
+        "होय",
+        "hoy",
+        "હા",
+        "ha",
+        "ਹਾਂ",
+        "haan",
+    ],
+
+    "negative": [
+        "no",
+        "not now",
+        "లేదు",
+        "ledu",
+        "नहीं",
+        "nahi",
+        "இல்லை",
+        "illai",
+        "ಇಲ್ಲ",
+        "illa",
+        "ഇല്ല",
+        "illa",
+        "না",
+        "na",
+        "नाही",
+        "nahi",
+        "ના",
+        "na",
+        "ਨਹੀਂ",
+        "nahi",
+    ],
+
+    "restart": [
+        "restart",
+        "start over",
+        "మళ్లీ మొదలు",
+        "malli modalu",
+        "दोबारा शुरू",
+        "dobara",
+        "மீண்டும் தொடங்கு",
+        "meendum thodangu",
+        "ಮತ್ತೆ ಆರಂಭಿಸಿ",
+        "matte shuru",
+        "വീണ്ടും തുടങ്ങുക",
+        "veendum thudangu",
+        "আবার শুরু",
+        "abar shuru",
+        "पुन्हा सुरू",
+        "punha suru",
+        "ફરી શરૂ",
+        "fari sharu",
+        "ਮੁੜ ਸ਼ੁਰੂ",
+        "mur shuru",
     ],
 
     "general": [
@@ -348,6 +488,22 @@ def _load_cached_embeddings() -> bool:
         # -------------------------------
         with open(METADATA_FILE, "r", encoding="utf-8") as f:
             metadata = json.load(f)
+
+        expected_metadata = {
+            intent: [_clean_text(example) for example in examples]
+            for intent, examples in INTENT_EXAMPLES.items()
+        }
+
+        cached_metadata = {
+            intent: payload.get("examples", [])
+            for intent, payload in metadata.items()
+        }
+
+        if cached_metadata != expected_metadata:
+            logger.info(
+                "Intent examples changed; regenerating cached embeddings"
+            )
+            return False
 
         # -------------------------------
         # Load vectors from .npy
@@ -498,37 +654,598 @@ async def initialize_intent_embeddings() -> None:
             "Local semantic intent embeddings initialized successfully"
         )
 
-LEAD_CAPTURE_KEYWORDS = [
-    # English
+# -------------------------------------------------------------------
+# DETERMINISTIC KEYWORD ROUTING
+# -------------------------------------------------------------------
+# Keep deterministic routing constants module-level so missing symbols fail
+# at import/test time instead of during production conversations. Group each
+# language separately for maintainability, then compose the tuples consumed by
+# semantic_classify_intent().
+
+PRICE_KEYWORDS_EN = (
+    "price",
+    "pricing",
+    "cost",
+    "charges",
+    "charge",
+    "fee",
+    "fees",
+    "quotation",
+    "quote",
+    "budget",
+    "plan",
+    "plans",
+    "rate",
+    "how much",
+)
+PRICE_KEYWORDS_TE = (
+    "ధర",
+    "ధర ఎంత",
+    "రేటు",
+    "ఎంత",
+    "ఎంత ఖర్చు",
+    "ఖర్చు",
+    "చార్జీలు",
+    "dhara",
+    "dhara entha",
+    "dara",
+    "rate",
+    "rate enti",
+    "price enti",
+    "price entha",
+    "cost enti",
+    "entha",
+    "entha cost",
+    "entha rate",
+    "pricing kavali",
+    "price kavali",
+)
+PRICE_KEYWORDS_HI = (
+    "कीमत",
+    "दाम",
+    "कितना",
+    "कितनी",
+    "खर्च",
+    "शुल्क",
+    "रेट",
+    "मूल्य",
+    "kitna",
+    "kitni",
+    "daam",
+    "dam",
+    "rate",
+    "price batao",
+    "price kya hai",
+    "cost kitna",
+    "fees kitni",
+)
+PRICE_KEYWORDS_TA = (
+    "விலை",
+    "எவ்வளவு",
+    "செலவு",
+    "கட்டணம்",
+    "vilai",
+    "evvalavu",
+    "evalavu",
+    "selavu",
+    "rate sollunga",
+    "price venum",
+    "cost details venum",
+)
+PRICE_KEYWORDS_KN = (
+    "ಬೆಲೆ",
+    "ಎಷ್ಟು",
+    "ವೆಚ್ಚ",
+    "ಶುಲ್ಕ",
+    "bele",
+    "eshtu",
+    "yeshtu",
+    "rate heli",
+    "price beku",
+    "cost details beku",
+)
+PRICE_KEYWORDS_ML = (
+    "വില",
+    "എത്ര",
+    "ചെലവ്",
+    "ഫീസ്",
+    "vila",
+    "ethra",
+    "etra",
+    "chelavu",
+    "price venam",
+)
+PRICE_KEYWORDS_BN = (
+    "দাম",
+    "কত",
+    "মূল্য",
+    "খরচ",
+    "চার্জ",
+    "daam",
+    "dam koto",
+    "koto",
+    "mullo",
+    "khoroch",
+)
+PRICE_KEYWORDS_MR = (
+    "किंमत",
+    "दर",
+    "किती",
+    "खर्च",
+    "शुल्क",
+    "kimat",
+    "kimmat",
+    "dar",
+    "kiti",
+    "kharcha",
+)
+PRICE_KEYWORDS_GU = (
+    "ભાવ",
+    "કિંમત",
+    "કેટલું",
+    "ખર્ચ",
+    "ફી",
+    "bhav",
+    "kimat",
+    "ketlu",
+    "kharch",
+)
+PRICE_KEYWORDS_PA = (
+    "ਕੀਮਤ",
+    "ਕਿੰਨਾ",
+    "ਦਾਮ",
+    "ਖਰਚ",
+    "ਫੀਸ",
+    "keemat",
+    "kinna",
+    "daam",
+    "kharch",
+)
+PRICE_KEYWORDS = (
+    PRICE_KEYWORDS_EN
+    + PRICE_KEYWORDS_TE
+    + PRICE_KEYWORDS_HI
+    + PRICE_KEYWORDS_TA
+    + PRICE_KEYWORDS_KN
+    + PRICE_KEYWORDS_ML
+    + PRICE_KEYWORDS_BN
+    + PRICE_KEYWORDS_MR
+    + PRICE_KEYWORDS_GU
+    + PRICE_KEYWORDS_PA
+)
+
+CONTACT_KEYWORDS_EN = (
+    "contact",
+    "contact details",
+    "phone",
+    "phone number",
+    "mobile",
+    "mobile number",
+    "number",
+    "email",
+    "email address",
+    "address",
+    "office address",
+    "location",
+    "reach you",
+    "support number",
+)
+CONTACT_KEYWORDS_TE = (
+    "సంప్రదించండి",
+    "సంప్రదింపు",
+    "ఫోన్ నంబర్",
+    "ఫోన్",
+    "మొబైల్",
+    "నంబర్",
+    "చిరునామా",
+    "ఆఫీస్ ఎక్కడ",
+    "contact kavali",
+    "contact ivvandi",
+    "phone number kavali",
+    "phone number pampandi",
+    "number ivvandi",
+    "address cheppandi",
+    "office ekkada",
+)
+CONTACT_KEYWORDS_HI = (
+    "संपर्क",
+    "फ़ोन नंबर",
+    "फोन नंबर",
+    "मोबाइल नंबर",
+    "नंबर",
+    "पता",
+    "ईमेल",
+    "ऑफिस कहाँ",
+    "sampark",
+    "phone number do",
+    "number do",
+    "contact chahiye",
+    "address batao",
+    "office kaha",
+)
+CONTACT_KEYWORDS_TA = (
+    "தொடர்பு",
+    "தொடர்பு எண்",
+    "போன் நம்பர்",
+    "மொபைல்",
+    "முகவரி",
+    "அலுவலகம்",
+    "contact number venum",
+    "phone number venum",
+    "address venum",
+    "office enga",
+)
+CONTACT_KEYWORDS_KN = (
+    "ಸಂಪರ್ಕ",
+    "ಫೋನ್ ನಂಬರ್",
+    "ಫೋನ್ ಸಂಖ್ಯೆ",
+    "ಮೊಬೈಲ್",
+    "ನಂಬರ್",
+    "ವಿಳಾಸ",
+    "ಆಫೀಸ್ ಎಲ್ಲಿ",
+    "contact details kodi",
+    "number kodi",
+    "phone number kodi",
+    "office address heli",
+)
+CONTACT_KEYWORDS_ML = (
+    "ബന്ധപ്പെടുക",
+    "ബന്ധപ്പെടാനുള്ള നമ്പർ",
+    "ഫോൺ നമ്പർ",
+    "മൊബൈൽ",
+    "വിലാസം",
+    "ഓഫീസ് എവിടെ",
+    "contact number venam",
+    "phone number venam",
+    "address parayu",
+)
+CONTACT_KEYWORDS_BN = (
+    "যোগাযোগ",
+    "ফোন নম্বর",
+    "মোবাইল নম্বর",
+    "নম্বর",
+    "ঠিকানা",
+    "ইমেল",
+    "jogajog",
+    "phone number din",
+    "number dao",
+    "address bolun",
+)
+CONTACT_KEYWORDS_MR = (
+    "संपर्क",
+    "संपर्क क्रमांक",
+    "फोन नंबर",
+    "मोबाईल",
+    "पत्ता",
+    "ईमेल",
+    "sampark kramank",
+    "phone number dya",
+    "patta sanga",
+)
+CONTACT_KEYWORDS_GU = (
+    "સંપર્ક",
+    "સંપર્ક નંબર",
+    "ફોન નંબર",
+    "મોબાઇલ",
+    "સરનામું",
+    "ઈમેલ",
+    "sampark number",
+    "phone number aapo",
+    "address kaho",
+)
+CONTACT_KEYWORDS_PA = (
+    "ਸੰਪਰਕ",
+    "ਫੋਨ ਨੰਬਰ",
+    "ਮੋਬਾਈਲ",
+    "ਨੰਬਰ",
+    "ਪਤਾ",
+    "ਈਮੇਲ",
+    "sampark number",
+    "phone number deo",
+    "pata dasso",
+)
+CONTACT_KEYWORDS = (
+    CONTACT_KEYWORDS_EN
+    + CONTACT_KEYWORDS_TE
+    + CONTACT_KEYWORDS_HI
+    + CONTACT_KEYWORDS_TA
+    + CONTACT_KEYWORDS_KN
+    + CONTACT_KEYWORDS_ML
+    + CONTACT_KEYWORDS_BN
+    + CONTACT_KEYWORDS_MR
+    + CONTACT_KEYWORDS_GU
+    + CONTACT_KEYWORDS_PA
+)
+
+LEAD_CAPTURE_KEYWORDS_EN = (
     "call me",
+    "please call me",
     "callback",
     "call back",
+    "request callback",
+    "arrange callback",
     "schedule call",
+    "schedule a call",
     "talk to sales",
     "sales call",
+    "connect me with sales",
     "book demo",
+    "book a demo",
+    "need demo",
+    "want demo",
     "consultation",
+    "need consultation",
     "appointment",
-    "నాకు కాల్ చేయండి","దయచేసి సంప్రదించండి","मुझे कॉल करें","कॉल बैक","என்னை அழைக்கவும்","தொடர்பு கொள்ளவும்","ನನಗೆ ಕರೆ ಮಾಡಿ","ബന്ധപ്പെടുക","আমাকে কল করুন","मला कॉल करा","મને કૉલ કરો","ਮੈਨੂੰ ਕਾਲ ਕਰੋ",
-
-    # Telugu Roman
+    "book appointment",
+    "please contact me",
+)
+LEAD_CAPTURE_KEYWORDS_TE = (
+    "నాకు కాల్ చేయండి",
+    "నాకు కాల్ చెయ్యండి",
+    "దయచేసి సంప్రదించండి",
+    "కాల్ బ్యాక్",
+    "డెమో కావాలి",
+    "డెమో ఏర్పాటు చేయండి",
+    "మీటింగ్ ఏర్పాటు చేయండి",
+    "సేల్స్ తో మాట్లాడాలి",
     "naaku call cheyyandi",
+    "naku call cheyyandi",
+    "call cheyyandi",
     "callback kavali",
+    "call back kavali",
     "demo kavali",
-
-    # Hindi Roman
+    "demo arrange cheyyandi",
+    "meeting arrange cheyyandi",
+    "sales tho matladali",
+)
+LEAD_CAPTURE_KEYWORDS_HI = (
+    "मुझे कॉल करें",
+    "मुझे कॉल करो",
+    "कॉल बैक",
+    "डेमो चाहिए",
+    "डेमो बुक करें",
+    "मीटिंग शेड्यूल करें",
+    "सेल्स से बात करनी है",
     "mujhe call karo",
+    "mujhe call karen",
+    "mujhe call kare",
     "callback karo",
+    "call back karo",
     "demo chahiye",
-
-    # Tamil Roman
+    "demo book karo",
+    "sales se baat karni hai",
+)
+LEAD_CAPTURE_KEYWORDS_TA = (
+    "என்னை அழைக்கவும்",
+    "தொடர்பு கொள்ளவும்",
+    "கால் பேக்",
+    "டெமோ வேண்டும்",
+    "டெமோ புக் செய்யவும்",
+    "மீட்டிங் ஏற்பாடு செய்யவும்",
     "call pannunga",
+    "callback venum",
     "demo venum",
-
-    # Kannada Roman
+    "meeting arrange pannunga",
+)
+LEAD_CAPTURE_KEYWORDS_KN = (
+    "ನನಗೆ ಕರೆ ಮಾಡಿ",
+    "ದಯವಿಟ್ಟು ಕರೆ ಮಾಡಿ",
+    "ಕಾಲ್ ಬ್ಯಾಕ್",
+    "ಡೆಮೊ ಬೇಕು",
+    "ಮೀಟಿಂಗ್ ವ್ಯವಸ್ಥೆ ಮಾಡಿ",
+    "ಸೇಲ್ಸ್ ಜೊತೆ ಮಾತಾಡಬೇಕು",
+    "nanage kare madi",
+    "nange call madi",
     "call madi",
+    "callback beku",
     "demo beku",
-]
+    "meeting arrange madi",
+)
+LEAD_CAPTURE_KEYWORDS_ML = (
+    "എന്നെ വിളിക്കുക",
+    "ബന്ധപ്പെടുക",
+    "കോൾ ബാക്ക്",
+    "ഡെമോ വേണം",
+    "മീറ്റിംഗ് ക്രമീകരിക്കുക",
+    "enne vilikkuka",
+    "call cheyyu",
+    "callback venam",
+    "demo venam",
+)
+LEAD_CAPTURE_KEYWORDS_BN = (
+    "আমাকে কল করুন",
+    "কল ব্যাক",
+    "ডেমো চাই",
+    "মিটিং করুন",
+    "সেলসের সাথে কথা বলতে চাই",
+    "amake call korun",
+    "call back chai",
+    "demo chai",
+    "meeting chai",
+)
+LEAD_CAPTURE_KEYWORDS_MR = (
+    "मला कॉल करा",
+    "कॉल बॅक",
+    "डेमो पाहिजे",
+    "मीटिंग ठरवा",
+    "सेल्सशी बोलायचे आहे",
+    "mala call kara",
+    "callback pahije",
+    "demo pahije",
+    "meeting tharva",
+)
+LEAD_CAPTURE_KEYWORDS_GU = (
+    "મને કૉલ કરો",
+    "કૉલ બેક",
+    "ડેમો જોઈએ",
+    "મીટિંગ ગોઠવો",
+    "સેલ્સ સાથે વાત કરવી છે",
+    "mane call karo",
+    "callback joie",
+    "demo joie",
+    "meeting gothavo",
+)
+LEAD_CAPTURE_KEYWORDS_PA = (
+    "ਮੈਨੂੰ ਕਾਲ ਕਰੋ",
+    "ਕਾਲ ਬੈਕ",
+    "ਡੈਮੋ ਚਾਹੀਦਾ",
+    "ਮੀਟਿੰਗ ਰੱਖੋ",
+    "ਸੇਲਜ਼ ਨਾਲ ਗੱਲ ਕਰਨੀ ਹੈ",
+    "mainu call karo",
+    "callback chahida",
+    "demo chahida",
+    "meeting rakho",
+)
+LEAD_CAPTURE_KEYWORDS = (
+    LEAD_CAPTURE_KEYWORDS_EN
+    + LEAD_CAPTURE_KEYWORDS_TE
+    + LEAD_CAPTURE_KEYWORDS_HI
+    + LEAD_CAPTURE_KEYWORDS_TA
+    + LEAD_CAPTURE_KEYWORDS_KN
+    + LEAD_CAPTURE_KEYWORDS_ML
+    + LEAD_CAPTURE_KEYWORDS_BN
+    + LEAD_CAPTURE_KEYWORDS_MR
+    + LEAD_CAPTURE_KEYWORDS_GU
+    + LEAD_CAPTURE_KEYWORDS_PA
+)
+
+AFFIRMATIVE_KEYWORDS_EN = ("yes", "y", "yeah", "yep", "ok", "okay", "sure", "confirm", "confirmed", "correct", "proceed", "go ahead")
+AFFIRMATIVE_KEYWORDS_TE = ("అవును", "సరే", "ఓకే", "అలాగే", "ha", "haa", "avunu", "sare", "okay andi", "yes andi")
+AFFIRMATIVE_KEYWORDS_HI = ("हाँ", "हां", "जी", "ठीक है", "haan", "han", "ha", "ji", "theek hai", "thik hai")
+AFFIRMATIVE_KEYWORDS_TA = ("ஆம்", "ஆமாம்", "சரி", "ஓகே", "aam", "amam", "seri", "sari", "ok")
+AFFIRMATIVE_KEYWORDS_KN = ("ಹೌದು", "ಸರಿ", "ಓಕೆ", "haudu", "howdu", "sari", "okay")
+AFFIRMATIVE_KEYWORDS_ML = ("അതെ", "ശരി", "ഓകെ", "athe", "sheri", "shari", "ok")
+AFFIRMATIVE_KEYWORDS_BN = ("হ্যাঁ", "হ্যা", "ঠিক আছে", "haan", "hyan", "thik ache")
+AFFIRMATIVE_KEYWORDS_MR = ("हो", "होय", "ठीक आहे", "ho", "hoy", "thik aahe")
+AFFIRMATIVE_KEYWORDS_GU = ("હા", "બરાબર", "હા ઠીક છે", "ha", "haan", "barabar")
+AFFIRMATIVE_KEYWORDS_PA = ("ਹਾਂ", "ਠੀਕ ਹੈ", "han", "haan", "theek hai")
+AFFIRMATIVE_KEYWORDS = (
+    AFFIRMATIVE_KEYWORDS_EN
+    + AFFIRMATIVE_KEYWORDS_TE
+    + AFFIRMATIVE_KEYWORDS_HI
+    + AFFIRMATIVE_KEYWORDS_TA
+    + AFFIRMATIVE_KEYWORDS_KN
+    + AFFIRMATIVE_KEYWORDS_ML
+    + AFFIRMATIVE_KEYWORDS_BN
+    + AFFIRMATIVE_KEYWORDS_MR
+    + AFFIRMATIVE_KEYWORDS_GU
+    + AFFIRMATIVE_KEYWORDS_PA
+)
+
+NEGATIVE_KEYWORDS_EN = ("no", "n", "nope", "not now", "don't", "dont", "cancel", "stop", "decline", "negative", "not interested")
+NEGATIVE_KEYWORDS_TE = ("లేదు", "వద్దు", "కాదు", "ఇప్పుడు వద్దు", "ledu", "vaddu", "kaadu", "kadu", "ippudu vaddu")
+NEGATIVE_KEYWORDS_HI = ("नहीं", "नही", "मत", "नहीं चाहिए", "nahi", "nahin", "mat", "nahi chahiye")
+NEGATIVE_KEYWORDS_TA = ("இல்லை", "வேண்டாம்", "illa", "illai", "vendam", "venam")
+NEGATIVE_KEYWORDS_KN = ("ಇಲ್ಲ", "ಬೇಡ", "ಕాదు", "illa", "beda", "bekagilla", "kadu")
+NEGATIVE_KEYWORDS_ML = ("ഇല്ല", "വേണ്ട", "alla", "illa", "venda", "vendam")
+NEGATIVE_KEYWORDS_BN = ("না", "নাহ", "লাগবে না", "na", "nah", "lagbe na")
+NEGATIVE_KEYWORDS_MR = ("नाही", "नको", "नकोय", "nahi", "nako")
+NEGATIVE_KEYWORDS_GU = ("ના", "નહીં", "નથી જોઈએ", "na", "nahi", "nathi joie")
+NEGATIVE_KEYWORDS_PA = ("ਨਹੀਂ", "ਨਾ", "ਨਹੀ ਚਾਹੀਦਾ", "nahi", "na", "nahi chahida")
+NEGATIVE_KEYWORDS = (
+    NEGATIVE_KEYWORDS_EN
+    + NEGATIVE_KEYWORDS_TE
+    + NEGATIVE_KEYWORDS_HI
+    + NEGATIVE_KEYWORDS_TA
+    + NEGATIVE_KEYWORDS_KN
+    + NEGATIVE_KEYWORDS_ML
+    + NEGATIVE_KEYWORDS_BN
+    + NEGATIVE_KEYWORDS_MR
+    + NEGATIVE_KEYWORDS_GU
+    + NEGATIVE_KEYWORDS_PA
+)
+
+RESTART_KEYWORDS_EN = ("restart", "start over", "start again", "reset", "begin again", "new chat", "fresh start", "restart conversation")
+RESTART_KEYWORDS_TE = ("మళ్లీ మొదలు", "మళ్ళీ మొదలు", "మళ్లీ ప్రారంభించు", "తిరిగి మొదలు", "malli modalu", "mallee modalu", "malli start", "malli prarambhinchu", "tirigi modalu")
+RESTART_KEYWORDS_HI = ("फिर से शुरू", "दोबारा शुरू", "रीस्टार्ट", "शुरू से", "dobara", "dobara shuru", "phir se shuru", "restart karo", "shuru se")
+RESTART_KEYWORDS_TA = ("மீண்டும் தொடங்கு", "திரும்ப தொடங்கு", "ரீஸ்டார்ட்", "meendum thodangu", "thirumba start", "restart pannunga")
+RESTART_KEYWORDS_KN = ("ಮತ್ತೆ ಆರಂಭಿಸಿ", "ಮತ್ತೆ ಶುರು", "ರೀಸ್ಟಾರ್ಟ್", "matte arambisi", "matte shuru", "restart madi")
+RESTART_KEYWORDS_ML = ("വീണ്ടും തുടങ്ങുക", "റീസ്റ്റാർട്ട്", "veendum thudangu", "restart cheyyu")
+RESTART_KEYWORDS_BN = ("আবার শুরু", "রিস্টার্ট", "abar shuru", "restart korun")
+RESTART_KEYWORDS_MR = ("पुन्हा सुरू", "रीस्टार्ट", "punha suru", "restart kara")
+RESTART_KEYWORDS_GU = ("ફરી શરૂ", "રીસ્ટાર્ટ", "fari sharu", "restart karo")
+RESTART_KEYWORDS_PA = ("ਮੁੜ ਸ਼ੁਰੂ", "ਰੀਸਟਾਰਟ", "mur shuru", "restart karo")
+RESTART_KEYWORDS = (
+    RESTART_KEYWORDS_EN
+    + RESTART_KEYWORDS_TE
+    + RESTART_KEYWORDS_HI
+    + RESTART_KEYWORDS_TA
+    + RESTART_KEYWORDS_KN
+    + RESTART_KEYWORDS_ML
+    + RESTART_KEYWORDS_BN
+    + RESTART_KEYWORDS_MR
+    + RESTART_KEYWORDS_GU
+    + RESTART_KEYWORDS_PA
+)
+
+DEMO_KEYWORDS = (
+    "demo",
+    "book demo",
+    "డెమో",
+    "डेमो",
+    "டெமோ",
+    "ಡೆಮೊ",
+    "ഡെമോ",
+    "ডেমো",
+    "डेमो",
+    "ડેમો",
+    "ਡੈਮੋ",
+    "demo kavali",
+    "demo chahiye",
+    "demo venum",
+    "demo beku",
+    "demo venam",
+    "demo chai",
+    "demo pahije",
+    "demo joie",
+    "demo chahida",
+)
+CALLBACK_KEYWORDS = (
+    "callback",
+    "call back",
+    "request callback",
+    "కాల్ బ్యాక్",
+    "कॉल बैक",
+    "கால் பேக்",
+    "ಕಾಲ್ ಬ್ಯಾಕ್",
+    "കോൾ ബാക്ക്",
+    "কল ব্যাক",
+    "कॉल बॅक",
+    "કૉલ બેક",
+    "ਕਾਲ ਬੈਕ",
+    "callback kavali",
+    "callback karo",
+    "callback venum",
+    "callback beku",
+    "callback venam",
+    "call back chai",
+    "callback pahije",
+    "callback joie",
+    "callback chahida",
+)
+
+_KEYWORD_GROUPS: dict[str, tuple[str, ...]] = {
+    "pricing": PRICE_KEYWORDS,
+    "contact": CONTACT_KEYWORDS,
+    "lead_capture": LEAD_CAPTURE_KEYWORDS,
+    "affirmative": AFFIRMATIVE_KEYWORDS,
+    "negative": NEGATIVE_KEYWORDS,
+    "restart": RESTART_KEYWORDS,
+    "demo": DEMO_KEYWORDS,
+    "callback": CALLBACK_KEYWORDS,
+}
+
+
+def _validate_keyword_groups() -> None:
+    missing_or_empty = [name for name, keywords in _KEYWORD_GROUPS.items() if not keywords]
+    if missing_or_empty:
+        raise RuntimeError(f"Intent keyword groups must not be empty: {', '.join(missing_or_empty)}")
+
+
+_validate_keyword_groups()
+
+def _has_non_ascii(text: str) -> bool:
+    return any(ord(char) > 127 for char in text)
 
 
 def _keyword_match(
@@ -538,14 +1255,24 @@ def _keyword_match(
 
     keyword = keyword.strip().lower()
 
-    # Multi-word phrases
+    if not text or not keyword:
+        return False
+
+    # Native-script keywords and phrases must work in mixed-script messages.
+    # Word-boundary regexes are unreliable across Indic scripts, so use exact
+    # normalized substring matching for any non-ASCII keyword.
+    if _has_non_ascii(keyword):
+        return keyword in text
+
+    # Multi-word Romanized phrases should match naturally inside mixed text.
     if " " in keyword:
         return keyword in text
 
-    # Single-word strict boundary
+    # Single-word Romanized/English keywords use strict ASCII token boundaries
+    # to avoid false positives such as matching "rate" inside "corporate".
     return bool(
         re.search(
-            rf"\b{re.escape(keyword)}\b",
+            rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])",
             text,
         )
     )
@@ -575,84 +1302,6 @@ async def semantic_classify_intent(
     # -----------------------------------
     # Fast rule-based routing
     # -----------------------------------
-    PRICE_KEYWORDS = [
-        # English
-        "price",
-        "pricing",
-        "cost",
-        "charges",
-        "fee",
-        "quotation",
-        "quote",
-        "budget",
-
-        # Telugu Roman
-        "dhara",
-        "rate",
-        "price kavali",
-        "entha",
-
-        # Hindi Roman
-        "kitna",
-        "daam",
-        "price kya hai",
-
-        # Tamil Roman
-        "vilai",
-        "price venum",
-
-        # Kannada Roman
-        "bele",
-        "price beku",
-        "ధర","ధర ఎంత","कीमत","कितना","விலை","எவ்வளவு","ಬೆಲೆ","എത്ര വില","দাম","किंमत","ભાવ","ਕੀਮਤ",
-    ]
-
-    CONTACT_KEYWORDS = [
-        # English
-        "contact",
-        "phone",
-        "mobile",
-        "number",
-
-        # Telugu Roman
-        "phone number",
-        "contact ivvandi",
-
-        # Hindi Roman
-        "number do",
-        "sampark",
-
-        # Tamil Roman
-        "contact number",
-
-        # Kannada Roman
-        "number kodi",
-        "సంప్రదించండి","ఫోన్ నంబర్","संपर्क","फ़ोन नंबर","தொடர்பு எண்","ಸಂಪರ್ಕ","ഫോൺ നമ്പർ","যোগাযোগ","संपर्क क्रमांक","સંપર્ક નંબર","ਸੰਪਰਕ",
-    ]
-
-    DEMO_KEYWORDS = [
-        # English
-        "demo",
-        "meeting",
-        "appointment",
-    "నాకు కాల్ చేయండి","దయచేసి సంప్రదించండి","मुझे कॉल करें","कॉल बैक","என்னை அழைக்கவும்","தொடர்பு கொள்ளவும்","ನನಗೆ ಕರೆ ಮಾಡಿ","ബന്ധപ്പെടുക","আমাকে কল করুন","मला कॉल करा","મને કૉલ કરો","ਮੈਨੂੰ ਕਾਲ ਕਰੋ",
-        "schedule",
-
-        # Telugu Roman
-        "demo kavali",
-
-        # Hindi Roman
-        "demo chahiye",
-
-        # Tamil Roman
-        "demo venum",
-
-        # Kannada Roman
-        "demo beku",
-        "డెమో","कॉल बैक","டெமோ","ಡೆಮೊ","ഡെമോ","ডেমো","डेमो","ડેમો","ਡੈਮੋ",
-    ]
-
-
     if any(_keyword_match(clean_message, keyword) for keyword in AFFIRMATIVE_KEYWORDS):
         result = IntentResult(intent="affirmative", confidence=0.94)
         _INTENT_RESULT_CACHE[clean_message] = result
@@ -665,6 +1314,11 @@ async def semantic_classify_intent(
 
     if any(_keyword_match(clean_message, keyword) for keyword in RESTART_KEYWORDS):
         result = IntentResult(intent="restart", confidence=0.94)
+        _INTENT_RESULT_CACHE[clean_message] = result
+        return result
+
+    if any(_keyword_match(clean_message, keyword) for keyword in CALLBACK_KEYWORDS):
+        result = IntentResult(intent="lead_capture", confidence=0.96)
         _INTENT_RESULT_CACHE[clean_message] = result
         return result
 

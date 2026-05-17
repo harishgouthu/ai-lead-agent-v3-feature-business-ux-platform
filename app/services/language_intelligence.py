@@ -155,9 +155,7 @@ class LanguageIntelligenceEngine:
                 ),
             }
 
-        # -----------------------------------
-        # Strong English safeguard
-        # -----------------------------------
+
 
         if self._is_strong_english(
             lowered,
@@ -168,10 +166,6 @@ class LanguageIntelligenceEngine:
                 "script": "roman",
             }
 
-        # -----------------------------------
-        # Native script detection first
-        # MOST reliable for Indian languages
-        # -----------------------------------
 
         for lang, config in (
             self.LANGUAGE_PATTERNS.items()

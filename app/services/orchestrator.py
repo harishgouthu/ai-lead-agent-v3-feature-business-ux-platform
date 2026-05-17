@@ -99,7 +99,29 @@ CONVERSATION_STAGES = {
     "support",
 }
 
-
+LANGUAGE_NAME_MAP = {
+    "english": "en",
+    "telugu": "te",
+    "తెలుగు": "te",
+    "hindi": "hi",
+    "हिंदी": "hi",
+    "tamil": "ta",
+    "தமிழ்": "ta",
+    "kannada": "kn",
+    "ಕನ್ನಡ": "kn",
+    "malayalam": "ml",
+    "മലയാളം": "ml",
+    "marathi": "mr",
+    "मराठी": "mr",
+    "bengali": "bn",
+    "বাংলা": "bn",
+    "gujarati": "gu",
+    "ગુજરાતી": "gu",
+    "punjabi": "pa",
+    "ਪੰਜਾਬੀ": "pa",
+    "odia": "or",
+    "ଓଡ଼ିଆ": "or",
+}
 def _is_frustration_signal(message: str) -> bool:
     msg = str(message or "").strip().lower()
     if not msg:

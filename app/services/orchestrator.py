@@ -34,6 +34,12 @@ from app.services.chat_helpers import (
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.llm import complete, token_count
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
+from app.services.conversation_intelligence import (
+    CTAEligibilityPolicy,
+    ConversationStageEngine,
+    EmotionalIntelligenceEngine,
+    TrustEngine,
+)
 from langdetect import detect, DetectorFactory
 DetectorFactory.seed = 0
 
@@ -2778,7 +2784,14 @@ async def process_chat_message(
             # 🔥 OPTIONAL (helps analytics later)
             context_data["last_intent"] = final_intent
 
-            frustration_detected = _is_frustration_signal(clean_message)
+            emotional_engine = EmotionalIntelligenceEngine()
+            stage_engine = ConversationStageEngine()
+            trust_engine = TrustEngine()
+            cta_policy = CTAEligibilityPolicy()
+
+            emotion = emotional_engine.analyze(clean_message)
+            frustration_detected = emotion.frustration
+            context_data["emotion_primary"] = emotion.primary
             if frustration_detected:
                 context_data["frustration_detected"] = True
                 context_data["awaiting_soft_cta_consent"] = False
@@ -2793,26 +2806,42 @@ async def process_chat_message(
                     context_data["soft_cta_consent_granted"] = False
                 context_data["awaiting_soft_cta_consent"] = False
 
+            trust_metrics = trust_engine.compute(
+                lead_score=lead_score,
+                intent_history=intent_history,
+                emotion=emotion,
+                retrieved_chunks=0,
+            )
+            context_data["trust_score"] = round(trust_metrics.trust_score, 2)
+            context_data["engagement_score"] = round(trust_metrics.engagement_score, 2)
+            context_data["buying_readiness"] = round(trust_metrics.buying_readiness, 2)
+            context_data["conversational_quality"] = round(trust_metrics.conversational_quality, 2)
+            context_data["interaction_depth"] = trust_metrics.interaction_depth
+            context_data["objection_level"] = round(trust_metrics.objection_level, 2)
+
             threshold = getattr(client, "lead_score_threshold", 70)
-            should_soft_cta = (
-                lead_score >= threshold
-                and final_intent in {"pricing", "product_inquiry", "services"}
-                and session.lead_fsm_state == LeadFSMState.idle
-                and not _is_greeting_only(clean_message)
-                and not frustration_detected
-                and not context_data.get("soft_cta_consent_granted")
+            should_soft_cta = cta_policy.should_offer_soft_cta(
+                threshold=threshold,
+                lead_score=lead_score,
+                final_intent=final_intent,
+                fsm_state=session.lead_fsm_state,
+                is_greeting=_is_greeting_only(clean_message),
+                emotion=emotion,
+                context_data=context_data,
+                trust=trust_metrics,
             )
             if should_soft_cta:
                 context_data["soft_cta_active"] = True
                 context_data["awaiting_soft_cta_consent"] = True
                 context_data["soft_cta_prompt_count"] = int(context_data.get("soft_cta_prompt_count", 0) or 0) + 1
 
-            context_data["conversation_stage"] = _resolve_conversation_stage(
+            context_data["conversation_stage"] = stage_engine.resolve(
                 intent=final_intent,
                 context_data=context_data,
                 lead_score=lead_score,
                 lead_fsm_state=session.lead_fsm_state,
-                frustration=frustration_detected,
+                emotion=emotion,
+                trust=trust_metrics,
             )
             session.context_data = context_data
 

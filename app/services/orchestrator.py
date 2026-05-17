@@ -59,7 +59,7 @@ from app.services.lead_fsm import (
 from app.services.lead_fsm.policies import EXPLICIT_LEAD_PHRASES, GREETING_MESSAGES, NO_CONFIRMATIONS, QUESTION_INTENTS, YES_CONFIRMATIONS
 
 from app.services.language_intelligence import (
-    detect_language_route,
+    LanguageIntelligenceEngine,
 )
 
 logger = logging.getLogger(__name__)
@@ -761,10 +761,28 @@ def _build_retrieval_query(message: str, requirement: str | None, history: list[
 
 
 
-def _detect_script_style(text: str) -> str:
+from app.services.language_intelligence import (
+    LanguageIntelligenceEngine,
+)
+
+language_engine = (
+    LanguageIntelligenceEngine()
+)
+
+
+def _detect_script_style(
+    text: str,
+) -> str:
+
     sample = str(text or "")
-    if re.search(r"[ఀ-౿஀-௿ऀ-ॿಀ-೿]", sample):
+
+    if re.search(
+        r"[ఀ-౿஀-௿ऀ-ॿಀ-೿]",
+        sample,
+    ):
+
         return "native"
+
     return "roman"
 
 
@@ -776,13 +794,17 @@ def _detect_user_language(
     msg = str(message or "").strip()
 
     if not msg:
+
         return existing_language or "en"
 
     try:
 
-        result = detect_language_route(
-            text=msg,
-            existing_language=existing_language,
+        result = (
+            language_engine.detect_route(
+                text=msg,
+                fallback_language="en",
+                existing_language=existing_language,
+            )
         )
 
         detected_language = (
@@ -791,12 +813,18 @@ def _detect_user_language(
             or "en"
         )
 
+        detected_script = (
+            result.get("script")
+            or _detect_script_style(msg)
+        )
+
         logger.info(
             "language_detected",
             extra={
                 "message": msg[:80],
                 "detected_language": detected_language,
                 "existing_language": existing_language,
+                "script_type": detected_script,
             },
         )
 
@@ -809,7 +837,6 @@ def _detect_user_language(
         )
 
         return existing_language or "en"
-
 
 def _is_greeting_only(message: str) -> bool:
     val = str(message or "").strip().lower()

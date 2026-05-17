@@ -42,6 +42,15 @@ from app.services.conversation_intelligence import (
     TopicMemoryEngine,
     TrustEngine,
 )
+from app.services.lead_fsm import (
+    LeadConsentEngine,
+    LeadExtractionEngine,
+    LeadInterruptionEngine,
+    LeadRecoveryEngine,
+    LeadRetryEngine,
+    LeadTransitionEngine,
+    LeadValidationEngine,
+)
 from langdetect import detect, DetectorFactory
 DetectorFactory.seed = 0
 
@@ -820,12 +829,7 @@ def _is_greeting_only(message: str) -> bool:
 
 
 def _is_fsm_interrupting_question(intent: str, message: str) -> bool:
-    msg = str(message or "").strip().lower()
-    if not msg:
-        return False
-    if intent in {"general", "services", "pricing", "contact", "documents"} and len(msg.split()) >= 3:
-        return True
-    return any(msg.startswith(p) for p in ("what", "who", "where", "when", "why", "how", "tell me", "explain"))
+    return LeadInterruptionEngine().is_interrupting_question(intent, message)
 
 
 def _extract_structured_requirement(raw_message: str) -> dict[str, Any]:
@@ -1585,6 +1589,15 @@ async def _handle_lead_fsm(
         context_data["lead_data"] = {}
     lead_data: dict[str, Any] = dict(context_data["lead_data"])
     retry_count = int(context_data.get("retry_count", 0) or 0)
+    extraction_engine = LeadExtractionEngine()
+    validation_engine = LeadValidationEngine()
+    transition_engine = LeadTransitionEngine()
+    retry_engine = LeadRetryEngine()
+    recovery_engine = LeadRecoveryEngine()
+    consent_engine = LeadConsentEngine()
+    _ = transition_engine
+    _ = consent_engine
+    context_data = recovery_engine.repair_context(context_data)
 
     should_start_flow = False
     lead_trigger_source = "fallback"
@@ -1801,119 +1814,18 @@ async def _handle_lead_fsm(
         # 🔥 MULTI-FIELD EXTRACTION
         # ─────────────────────────
 
-        text = raw_value.lower()
-
-        # phone
-        phone_candidate = re.search(
-            r"(?:\+?\d[\d\s\-]{8,14}\d)",
-            raw_value
+        extracted = extraction_engine.extract_entities(
+            raw_value,
+            intent,
+            _normalize_phone,
+            _looks_like_requirement_or_buying_signal,
         )
-
-        if phone_candidate:
-            normalized_phone = _normalize_phone(phone_candidate.group())
-
-            if normalized_phone:
-                lead_data["phone"] = normalized_phone
-
-        # name
-        # name
-        if "name" not in lead_data:
-
-            INVALID_NAME_PATTERNS = [
-                r"^what is\s+",
-                r"^who is\s+",
-                r"^tell me about\s+",
-                r"^about\s+",
-                r"^explain\s+",
-                r"^price",
-                r"^pricing",
-                r"^services",
-                r"^contact",
-            ]
-
-            def is_valid_name(value: str) -> bool:
-                val = value.lower().strip()
-
-                if any(re.search(p, val) for p in INVALID_NAME_PATTERNS):
-                    return False
-
-                if any(char.isdigit() for char in val):
-                    return False
-
-                if len(val.split()) > 4:
-                    return False
-
-                return True
-
-            name_match = re.search(
-                r"\b(?:"
-                r"my name is|"
-                r"i am|"
-                r"this is|"
-
-                # Telugu
-                r"naa peru|"
-
-                # Hindi
-                r"mera naam|"
-
-                # Tamil
-                r"en peyar|"
-
-                # Kannada
-                r"nanna hesaru"
-                r")\s+([A-Za-z][A-Za-z' -]{0,48})\b",
-                raw_value,
-                flags=re.IGNORECASE,
-            )
-            if name_match:
-                extracted_name = name_match.group(1).strip(" .,!?")
-
-                if extracted_name and is_valid_name(extracted_name):
-                    lead_data["name"] = extracted_name.title()
-
-            else:
-                words = raw_value.split()
-
-                # Handle: "hareesh 9912897433"
-                if (
-                        len(words) <= 2
-                        and any(char.isdigit() for char in raw_value)
-                ):
-                    INVALID_FIRST_WORDS = {
-                        "give",
-                        "contact",
-                        "details",
-                        "phone",
-                        "pricing",
-                        "services",
-                        "email",
-                        "address",
-                        "call",
-                        "what",
-                        "who",
-                        "tell",
-                        "explain",
-                    }
-                    possible_name = words[0]
-
-                    if (
-                            len(possible_name) > 2
-                            and possible_name.isalpha()
-                            and possible_name.lower() not in INVALID_FIRST_WORDS
-                            and is_valid_name(possible_name)
-                            and not _normalize_phone(possible_name)
-                    ):
-                        lead_data["name"] = possible_name.title()
-        # requirement
-        if (
-            len(raw_value.strip()) > 5
-            and (
-                intent in {"product_inquiry", "lead_capture", "pricing"}
-                or _looks_like_requirement_or_buying_signal(raw_value)
-            )
-        ):
-            lead_data["requirement"] = raw_value
+        if extracted.phone:
+            lead_data["phone"] = extracted.phone
+        if "name" not in lead_data and extracted.name:
+            lead_data["name"] = extracted.name
+        if extracted.requirements:
+            lead_data["requirement"] = extracted.requirements
 
         context_data["lead_data"] = lead_data
 
@@ -1964,9 +1876,9 @@ async def _handle_lead_fsm(
             value = _normalize_phone(raw_value) or ""
             if not value:
                 context_data["validation_error"] = "invalid_phone"
-                retry_count += 1
+                retry_count = retry_engine.increment_retry(retry_count)
                 context_data["retry_count"] = retry_count
-                if retry_count > 3:
+                if retry_engine.retry_limit_reached(retry_count):
                     logger.warning("fsm_retry_limit_reached", extra={"session_id": str(session.id), "state": fsm_state.value})
                     context_data["retry_count"] = 0
                     context_data["next_field"] = required_fields[0]
@@ -1985,27 +1897,10 @@ async def _handle_lead_fsm(
                 return fsm_state, context_data
 
         elif next_field == "name":
-            value = raw_value.strip().title()
+            name_validation = validation_engine.is_valid_name(raw_value)
+            value = name_validation.normalized_value or raw_value.strip().title()
 
-            INVALID_NAME_PATTERNS = [
-                r"^what is\s+",
-                r"^who is\s+",
-                r"^tell me about\s+",
-                r"^about\s+",
-                r"^pricing",
-                r"^services",
-                r"^contact",
-                r"^explain",
-            ]
-
-            if (
-                    len(value) < 2
-                    or any(
-                re.search(pattern, raw_value.lower())
-                for pattern in INVALID_NAME_PATTERNS
-            )
-                    or any(char.isdigit() for char in raw_value)
-            ):
+            if not name_validation.is_valid:
                 context_data["validation_error"] = "invalid_name"
                 retry_count += 1
                 context_data["retry_count"] = retry_count
@@ -2118,9 +2013,9 @@ async def _handle_lead_fsm(
             return fsm_state, context_data
 
         context_data["validation_error"] = "confirm_unclear"
-        retry_count += 1
+        retry_count = retry_engine.increment_retry(retry_count)
         context_data["retry_count"] = retry_count
-        if retry_count > 3:
+        if retry_engine.retry_limit_reached(retry_count):
             logger.warning("fsm_confirm_retry_limit_reached", extra={"session_id": str(session.id)})
             context_data["lead_data"] = {}
             context_data["next_field"] = required_fields[0]

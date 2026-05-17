@@ -291,28 +291,139 @@ def _generate_suggestions_from_chunks(chunks: list[str]) -> list[str]:
 
     return _normalize_suggestions(candidates)
 
-
 def _is_weak_retrieval(
-    chunks: list[str],
-    intent: str = "general"
+    chunks: list[dict[str, Any] | str],
+    intent: str = "general",
 ) -> bool:
+    """
+    Production-safe weak retrieval detector.
+
+    FIXES:
+    ✔ prevents false weak retrieval
+    ✔ allows short but useful chunks
+    ✔ tolerant for services/about/company queries
+    ✔ preserves pricing/contact reliability
+    ✔ multilingual safe
+    ✔ FAQ-safe
+    """
+
+    # ─────────────────────────────────────
+    # 🔴 NO CHUNKS
+    # ─────────────────────────────────────
     if not chunks:
         return True
 
     normalized_intent = str(intent or "").strip().lower()
 
-    # For contact/pricing queries,
-    # even one short chunk is usually enough
-    if normalized_intent in {"contact", "pricing"}:
-        return False
+    # ─────────────────────────────────────
+    # 🔍 CLEAN TEXTS
+    # ─────────────────────────────────────
+    texts: list[str] = []
 
-    # General informational queries need stronger context
-    if len(chunks) == 0:
+    for chunk in chunks:
+
+        if isinstance(chunk, dict):
+            text = str(chunk.get("text", "")).strip()
+        else:
+            text = str(chunk).strip()
+
+        if text:
+            texts.append(text)
+
+    if not texts:
         return True
 
-    avg_len = sum(len((c.get("text", "") if isinstance(c, dict) else str(c)) or "") for c in chunks) / len(chunks)
-    return avg_len < 40
+    # ─────────────────────────────────────
+    # 🔍 CONTENT TYPES
+    # ─────────────────────────────────────
+    chunk_types: set[str] = set()
 
+    for chunk in chunks:
+
+        if isinstance(chunk, dict):
+            ctype = str(chunk.get("type", "")).strip().lower()
+
+            if ctype:
+                chunk_types.add(ctype)
+
+    # ─────────────────────────────────────
+    # 🟢 HIGH VALUE TYPES
+    # NEVER MARK WEAK
+    # ─────────────────────────────────────
+    HIGH_VALUE_TYPES = {
+        "pricing",
+        "contact",
+        "product_detail",
+        "use_cases",
+        "about",
+    }
+
+    if chunk_types.intersection(HIGH_VALUE_TYPES):
+        return False
+
+    # ─────────────────────────────────────
+    # 🔍 LENGTH ANALYSIS
+    # ─────────────────────────────────────
+    avg_len = (
+        sum(len(text) for text in texts)
+        / max(1, len(texts))
+    )
+
+    total_len = sum(len(text) for text in texts)
+
+    # ─────────────────────────────────────
+    # 🟢 GENERAL/SERVICES TOLERANCE
+    # ─────────────────────────────────────
+    if normalized_intent in {
+        "general",
+        "services",
+        "about",
+        "faq",
+    }:
+
+        # conversational chunks are often short
+        if avg_len >= 25:
+            return False
+
+        # multiple chunks still useful
+        if len(texts) >= 2:
+            return False
+
+        # enough total context
+        if total_len >= 80:
+            return False
+
+    # ─────────────────────────────────────
+    # 🔴 STRICT INTENTS
+    # ─────────────────────────────────────
+    if normalized_intent in {
+        "pricing",
+        "contact",
+        "policy",
+    }:
+
+        # strict queries need at least some context
+        if total_len < 20:
+            return True
+
+        return False
+
+    # ─────────────────────────────────────
+    # 🔍 FAQ DOMINATION
+    # ─────────────────────────────────────
+    faq_count = sum(
+        1
+        for ctype in chunk_types
+        if ctype == "faq"
+    )
+
+    if faq_count == len(chunk_types) and avg_len < 25:
+        return True
+
+    # ─────────────────────────────────────
+    # 🟢 DEFAULT SAFE
+    # ─────────────────────────────────────
+    return False
 
 def _filter_chunks_by_intent(intent: str, chunks: list[Any]) -> list[Any]:
     allowed = INTENT_ALLOWED_CHUNK_TYPES.get(str(intent or "").strip().lower())
@@ -763,24 +874,178 @@ def _apply_intent_correction(intent: str, message: str) -> str:
 
     return "general"
 
+def _build_retrieval_query(
+    message: str,
+    requirement: str | None,
+    history: list[str] | None = None,
+) -> str:
+    """
+    Production-safe retrieval query builder.
 
-def _build_retrieval_query(message: str, requirement: str | None, history: list[str] | None = None) -> str:
+    FIXES:
+    ✔ prevents query contamination
+    ✔ avoids lead/contact pollution
+    ✔ preserves semantic intent
+    ✔ safer follow-up handling
+    ✔ multilingual-safe
+    ✔ avoids duplicated phrases
+    ✔ embedding-friendly
+    """
+
+    # ─────────────────────────────────────
+    # 🔍 CLEAN CURRENT MESSAGE
+    # ─────────────────────────────────────
     clean_message = str(message or "").strip()
-    requirement_text = str(requirement or "").strip()
-    is_follow_up = len(clean_message.split()) <= 4 and any(
-        token in clean_message.lower() for token in {"those", "that", "it", "them", "there", "same"}
+
+    clean_message = re.sub(
+        r"\s+",
+        " ",
+        clean_message,
+    ).strip()
+
+    if not clean_message:
+        return ""
+
+    lowered_message = clean_message.lower()
+
+    # ─────────────────────────────────────
+    # 🔍 CLEAN REQUIREMENT
+    # ─────────────────────────────────────
+    requirement_text = str(
+        requirement or ""
+    ).strip()
+
+    requirement_text = re.sub(
+        r"\s+",
+        " ",
+        requirement_text,
+    ).strip()
+
+    # ─────────────────────────────────────
+    # 🔴 TERMS NEVER USED AS RETRIEVAL ANCHORS
+    # ─────────────────────────────────────
+    BANNED_HISTORY_TERMS = {
+        "call me",
+        "contact me",
+        "phone number",
+        "mobile number",
+        "reach me",
+        "consultation",
+        "demo",
+        "book now",
+        "interested",
+    }
+
+    # ─────────────────────────────────────
+    # 🔍 FOLLOW-UP DETECTION
+    # ─────────────────────────────────────
+    FOLLOW_UP_TOKENS = {
+        "those",
+        "that",
+        "it",
+        "them",
+        "there",
+        "same",
+        "these",
+        "this",
+    }
+
+    words = lowered_message.split()
+
+    is_follow_up = (
+        len(words) <= 5
+        and any(token in words for token in FOLLOW_UP_TOKENS)
     )
 
+    query_parts: list[str] = []
+
+    # ─────────────────────────────────────
+    # 🟢 SAFE HISTORY ANCHOR
+    # ─────────────────────────────────────
     if is_follow_up and history:
-        anchor = str(history[-1] or "").strip()
-        if anchor:
-            clean_message = f"{anchor} {clean_message}".strip()
 
-    if requirement_text and requirement_text.lower() not in clean_message.lower():
-        return f"{requirement_text} {clean_message}".strip()
+        # use only recent short semantic history
+        for item in reversed(history[-2:]):
 
-    return clean_message
+            anchor = str(item or "").strip()
 
+            if not anchor:
+                continue
+
+            lowered_anchor = anchor.lower()
+
+            # remove lead contamination
+            if any(
+                banned in lowered_anchor
+                for banned in BANNED_HISTORY_TERMS
+            ):
+                continue
+
+            # avoid huge history injection
+            if len(anchor.split()) > 8:
+                continue
+
+            # avoid duplication
+            if lowered_anchor in lowered_message:
+                continue
+
+            query_parts.append(anchor)
+            break
+
+    # ─────────────────────────────────────
+    # 🟢 CURRENT MESSAGE ALWAYS PRIMARY
+    # ─────────────────────────────────────
+    query_parts.append(clean_message)
+
+    # ─────────────────────────────────────
+    # 🟢 OPTIONAL REQUIREMENT CONTEXT
+    # ─────────────────────────────────────
+    if requirement_text:
+
+        lowered_requirement = requirement_text.lower()
+
+        # avoid contamination
+        if not any(
+            banned in lowered_requirement
+            for banned in BANNED_HISTORY_TERMS
+        ):
+
+            # avoid duplication
+            if lowered_requirement not in lowered_message:
+
+                # keep only small focused requirements
+                if len(requirement_text.split()) <= 12:
+                    query_parts.insert(0, requirement_text)
+
+    # ─────────────────────────────────────
+    # 🔍 FINAL CLEANUP
+    # ─────────────────────────────────────
+    final_query = " ".join(query_parts)
+
+    final_query = re.sub(
+        r"\s+",
+        " ",
+        final_query,
+    ).strip()
+
+    # ─────────────────────────────────────
+    # 🔍 WORD DEDUPLICATION
+    # ─────────────────────────────────────
+    seen: set[str] = set()
+    deduped_words: list[str] = []
+
+    for word in final_query.split():
+
+        normalized = word.lower()
+
+        if normalized not in seen:
+            seen.add(normalized)
+            deduped_words.append(word)
+
+    final_query = " ".join(deduped_words)
+
+    # embedding-safe length
+    return final_query[:300]
 
 
 

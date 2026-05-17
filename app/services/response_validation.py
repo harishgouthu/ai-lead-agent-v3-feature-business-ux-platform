@@ -12,45 +12,289 @@ class ResponseValidationResult:
     confidence_tier: str = "trusted"
 
 
+# ─────────────────────────────────────────────────────────────
+# 🔒 HARD SAFETY RULES
+# ─────────────────────────────────────────────────────────────
+
+DISALLOWED_ENTITIES = {
+    "fake company",
+    "guaranteed returns",
+    "100% guaranteed",
+}
+
+SOFT_GROUNDED_INTENTS = {
+    "general",
+    "services",
+    "about",
+    "faq",
+}
+
+STRICT_INTENTS = {
+    "pricing",
+    "contact",
+    "policy",
+}
+
+GENERIC_UNSAFE_PATTERNS = [
+    r"\bas an ai\b",
+    r"\bi cannot confirm\b",
+    r"\bmaybe try google\b",
+]
+
+
+# ─────────────────────────────────────────────────────────────
+# 🔍 ENTITY CHECK
+# ─────────────────────────────────────────────────────────────
+
 def _contains_disallowed_entity(text: str) -> bool:
-    lowered = text.lower()
-    banned = ["acme corp", "acme corporation", "fake company", "guaranteed returns", "100% guaranteed"]
-    return any(token in lowered for token in banned)
+    lowered = str(text or "").lower()
+
+    return any(
+        token in lowered
+        for token in DISALLOWED_ENTITIES
+    )
 
 
-def _grounding_overlap(response: str, chunks: list[dict[str, Any]]) -> float:
+# ─────────────────────────────────────────────────────────────
+# 🔍 TERM EXTRACTION
+# ─────────────────────────────────────────────────────────────
+
+def _extract_terms(text: str) -> set[str]:
+    return {
+        t
+        for t in re.findall(
+            r"[\w\u0900-\u0D7F]{3,}",
+            str(text or "").lower(),
+        )
+        if len(t) >= 3
+    }
+
+
+# ─────────────────────────────────────────────────────────────
+# 🔍 GROUNDING OVERLAP
+# ─────────────────────────────────────────────────────────────
+
+def _grounding_overlap(
+    response: str,
+    chunks: list[dict[str, Any]],
+) -> float:
+    """
+    Measures semantic grounding overlap between:
+    - response
+    - retrieved chunks
+
+    FINAL FIX:
+    ✔ more tolerant
+    ✔ avoids false blocking
+    ✔ works for conversational paraphrasing
+    """
+
     if not chunks:
         return 0.0
-    response_terms = {t for t in re.findall(r"[\w\u0900-\u0D7F]{4,}", response.lower())}
-    chunk_terms: set[str] = set()
-    for chunk in chunks[:4]:
-        chunk_terms.update(re.findall(r"[\w\u0900-\u0D7F]{4,}", str(chunk.get("text", "")).lower()))
-    if not response_terms or not chunk_terms:
-        return 0.0
-    return len(response_terms & chunk_terms) / max(1, len(response_terms))
 
+    response_terms = _extract_terms(response)
+
+    if not response_terms:
+        return 0.0
+
+    chunk_terms: set[str] = set()
+
+    for chunk in chunks[:5]:
+        chunk_terms.update(
+            _extract_terms(
+                chunk.get("text", "")
+            )
+        )
+
+    if not chunk_terms:
+        return 0.0
+
+    overlap = len(response_terms & chunk_terms)
+
+    return overlap / max(1, min(len(response_terms), 40))
+
+
+# ─────────────────────────────────────────────────────────────
+# 🔍 LANGUAGE DETECTION
+# ─────────────────────────────────────────────────────────────
 
 def _has_native_script(text: str) -> bool:
-    return bool(re.search(r"[\u0900-\u0D7F]", text))
+    return bool(
+        re.search(r"[\u0900-\u0D7F]", str(text or ""))
+    )
 
 
-def validate_response(*, candidate_text: str, user_language: str, retrieved_chunks: list[dict[str, Any]], empty_result_fallback: str) -> ResponseValidationResult:
+# ─────────────────────────────────────────────────────────────
+# 🔍 GENERIC FALLBACK DETECTION
+# ─────────────────────────────────────────────────────────────
+
+def _contains_generic_unsafe_fallback(text: str) -> bool:
+    lowered = str(text or "").lower()
+
+    return any(
+        re.search(pattern, lowered)
+        for pattern in GENERIC_UNSAFE_PATTERNS
+    )
+
+
+# ─────────────────────────────────────────────────────────────
+# 🔍 RETRIEVAL STRENGTH
+# ─────────────────────────────────────────────────────────────
+
+def _retrieval_strength(
+    chunks: list[dict[str, Any]],
+) -> str:
+    """
+    Lightweight retrieval confidence heuristic.
+
+    ✔ avoids aggressive blocking
+    ✔ supports short service chunks
+    ✔ tolerant for conversational AI
+    """
+
+    if not chunks:
+        return "empty"
+
+    lengths = [
+        len(str(chunk.get("text", "")).strip())
+        for chunk in chunks
+    ]
+
+    avg_len = sum(lengths) / max(1, len(lengths))
+
+    if avg_len >= 120:
+        return "strong"
+
+    if avg_len >= 40:
+        return "moderate"
+
+    return "weak"
+
+
+# ─────────────────────────────────────────────────────────────
+# ✅ MAIN VALIDATOR
+# ─────────────────────────────────────────────────────────────
+
+def validate_response(
+    *,
+    candidate_text: str,
+    user_language: str,
+    retrieved_chunks: list[dict[str, Any]],
+    empty_result_fallback: str,
+    intent: str | None = None,
+) -> ResponseValidationResult:
+
     text = str(candidate_text or "").strip()
+    normalized_intent = str(intent or "general").strip().lower()
+
+    # ─────────────────────────────────────
+    # 🔴 EMPTY RESPONSE
+    # ─────────────────────────────────────
     if not text:
-        return ResponseValidationResult(text=empty_result_fallback, blocked_reason="empty", confidence_tier="blocked")
+        return ResponseValidationResult(
+            text=empty_result_fallback,
+            blocked_reason="empty",
+            confidence_tier="blocked",
+        )
 
+    # ─────────────────────────────────────
+    # 🔴 HARD ENTITY SAFETY
+    # ─────────────────────────────────────
     if _contains_disallowed_entity(text):
-        return ResponseValidationResult(text=empty_result_fallback, blocked_reason="hallucinated_entity", confidence_tier="blocked")
+        return ResponseValidationResult(
+            text=empty_result_fallback,
+            blocked_reason="hallucinated_entity",
+            confidence_tier="blocked",
+        )
 
-    overlap = _grounding_overlap(text, retrieved_chunks) if retrieved_chunks else 0.0
-    if retrieved_chunks and overlap < 0.06:
-        return ResponseValidationResult(text=empty_result_fallback, blocked_reason="weak_grounding", confidence_tier="unsafe")
+    # ─────────────────────────────────────
+    # 🔍 RETRIEVAL ANALYSIS
+    # ─────────────────────────────────────
+    overlap = (
+        _grounding_overlap(text, retrieved_chunks)
+        if retrieved_chunks
+        else 0.0
+    )
 
-    if user_language == "en" and _has_native_script(text):
-        return ResponseValidationResult(text=empty_result_fallback, blocked_reason="language_drift", confidence_tier="unsafe")
+    retrieval_strength = _retrieval_strength(
+        retrieved_chunks
+    )
 
-    if user_language != "en" and re.search(r"\b(as an ai|i cannot confirm|maybe try google)\b", text.lower()):
-        return ResponseValidationResult(text=empty_result_fallback, blocked_reason="generic_unsafe_fallback", confidence_tier="warning")
+    # ─────────────────────────────────────
+    # 🔴 STRICT VALIDATION
+    # pricing/contact/policy only
+    # ─────────────────────────────────────
+    if normalized_intent in STRICT_INTENTS:
 
-    tier = "trusted" if overlap >= 0.12 or not retrieved_chunks else "warning"
-    return ResponseValidationResult(text=text, blocked_reason=None, confidence_tier=tier)
+        if retrieved_chunks and overlap < 0.04:
+            return ResponseValidationResult(
+                text=empty_result_fallback,
+                blocked_reason="weak_grounding",
+                confidence_tier="unsafe",
+            )
+
+    # ─────────────────────────────────────
+    # 🟢 SOFT VALIDATION
+    # services/general/about/faq
+    # ─────────────────────────────────────
+    elif normalized_intent in SOFT_GROUNDED_INTENTS:
+
+        # NEVER hard-block conversational summaries
+        # unless retrieval is truly empty
+
+        if (
+            retrieval_strength == "empty"
+            and overlap < 0.01
+        ):
+            return ResponseValidationResult(
+                text=empty_result_fallback,
+                blocked_reason="no_grounding",
+                confidence_tier="warning",
+            )
+
+    # ─────────────────────────────────────
+    # 🔴 LANGUAGE DRIFT
+    # ─────────────────────────────────────
+    if (
+        user_language == "en"
+        and _has_native_script(text)
+    ):
+        return ResponseValidationResult(
+            text=empty_result_fallback,
+            blocked_reason="language_drift",
+            confidence_tier="unsafe",
+        )
+
+    # ─────────────────────────────────────
+    # 🔴 GENERIC AI FALLBACK
+    # ─────────────────────────────────────
+    if (
+        user_language != "en"
+        and _contains_generic_unsafe_fallback(text)
+    ):
+        return ResponseValidationResult(
+            text=empty_result_fallback,
+            blocked_reason="generic_unsafe_fallback",
+            confidence_tier="warning",
+        )
+
+    # ─────────────────────────────────────
+    # ✅ CONFIDENCE TIERS
+    # ─────────────────────────────────────
+    if overlap >= 0.12:
+        tier = "trusted"
+
+    elif overlap >= 0.04:
+        tier = "moderate"
+
+    elif retrieved_chunks:
+        tier = "soft"
+
+    else:
+        tier = "warning"
+
+    return ResponseValidationResult(
+        text=text,
+        blocked_reason=None,
+        confidence_tier=tier,
+    )

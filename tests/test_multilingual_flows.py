@@ -55,3 +55,42 @@ def test_response_validation_grounding_tiers():
     chunks = [{"text": "Contact support at +91-9000000000 for callback booking."}]
     result = validate_response(candidate_text="Contact support at +91-9000000000 for callback booking", user_language="en", retrieved_chunks=chunks, empty_result_fallback="fallback")
     assert result.confidence_tier in {"trusted", "warning"}
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message,expected", [
+    ("అవును", "affirmative"),
+    ("हाँ", "affirmative"),
+    ("ஆம்", "affirmative"),
+    ("ಹೌದು", "affirmative"),
+    ("లేదు", "negative"),
+    ("नहीं", "negative"),
+    ("இல்லை", "negative"),
+    ("ഇല്ല", "negative"),
+    ("restart", "restart"),
+    ("మళ్లీ మొదలు", "restart"),
+    ("malli modalu", "restart"),
+    ("dobara", "restart"),
+])
+async def test_multilingual_confirmation_and_restart_intents(message, expected):
+    result = await semantic_classify_intent(message)
+    assert result.intent == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message,expected", [
+    ("please ನನಗೆ ಕರೆ ಮಾಡಿ", "lead_capture"),
+    ("నాకు కాల్ చేయండి", "lead_capture"),
+    ("मुझे कॉल करें", "lead_capture"),
+    ("ನನಗೆ ಕರೆ ಮಾಡಿ", "lead_capture"),
+    ("phone number కావాలి", "contact"),
+    ("ఫోన్ నంబర్ ఇవ్వండి", "contact"),
+    ("संपर्क विवरण भेजें", "contact"),
+    ("தொடர்பு எண் வேண்டும்", "contact"),
+    ("price enti", "pricing"),
+    ("ధర ఎంత", "pricing"),
+    ("कीमत बताओ", "pricing"),
+    ("ಬೆಲೆ ಎಷ್ಟು", "pricing"),
+])
+async def test_multilingual_deterministic_keyword_routing(message, expected):
+    result = await semantic_classify_intent(message)
+    assert result.intent == expected

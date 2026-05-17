@@ -794,7 +794,6 @@ def _detect_user_language(
     msg = str(message or "").strip()
 
     if not msg:
-
         return existing_language or "en"
 
     try:
@@ -821,7 +820,7 @@ def _detect_user_language(
         logger.info(
             "language_detected",
             extra={
-                "message": msg[:80],
+                "user_message": msg[:80],
                 "detected_language": detected_language,
                 "existing_language": existing_language,
                 "script_type": detected_script,
@@ -833,7 +832,11 @@ def _detect_user_language(
     except Exception:
 
         logger.exception(
-            "language_detection_failed"
+            "language_detection_failed",
+            extra={
+                "user_message": msg[:80],
+                "existing_language": existing_language,
+            },
         )
 
         return existing_language or "en"

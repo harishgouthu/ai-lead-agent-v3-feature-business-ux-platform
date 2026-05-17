@@ -36,7 +36,9 @@ from app.routers import (
 from app.rag.vector_store import vector_store
 
 from app.services.intent import initialize_intent_embeddings
-
+from app.services.language_intelligence import (
+    LanguageIntelligenceEngine,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -141,10 +143,13 @@ async def lifespan(app: FastAPI):
             except Exception:
 
                 logger.exception(
-                    "vector_index_load_failed"
+                    "vector_index_load_failed",
+                    client_id=client_id,
                 )
 
-
+    # -----------------------------------
+    # Semantic intent preload
+    # -----------------------------------
     try:
 
         logger.info(
@@ -163,6 +168,30 @@ async def lifespan(app: FastAPI):
             "semantic_intent_preload_failed"
         )
 
+    # -----------------------------------
+    # FastText language model preload
+    # -----------------------------------
+    try:
+
+        logger.info(
+            "fasttext_language_model_init_begin"
+        )
+
+        from app.services.language_intelligence import (
+            LanguageIntelligenceEngine,
+        )
+
+        LanguageIntelligenceEngine()
+
+        logger.info(
+            "fasttext_language_model_init_complete"
+        )
+
+    except Exception:
+
+        logger.exception(
+            "fasttext_language_model_init_failed"
+        )
 
     logger.info(
         "startup_complete",

@@ -43,14 +43,19 @@ from app.services.conversation_intelligence import (
     TrustEngine,
 )
 from app.services.lead_fsm import (
+    LeadCollectionCoordinator,
+    LeadConfirmationEngine,
     LeadConsentEngine,
     LeadExtractionEngine,
+    LeadFlowDecisionEngine,
+    LeadFSMContext,
     LeadInterruptionEngine,
     LeadRecoveryEngine,
     LeadRetryEngine,
     LeadTransitionEngine,
     LeadValidationEngine,
 )
+from app.services.lead_fsm.policies import EXPLICIT_LEAD_PHRASES, GREETING_MESSAGES, NO_CONFIRMATIONS, QUESTION_INTENTS, YES_CONFIRMATIONS
 from langdetect import detect, DetectorFactory
 DetectorFactory.seed = 0
 
@@ -78,54 +83,6 @@ INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
     "services": {"product_detail", "use_cases"}
 }
 
-YES_CONFIRMATIONS = {
-    # English
-    "yes",
-    "y",
-    "confirm",
-    "ok",
-    "okay",
-    "sure",
-
-    # Telugu
-    "avunu",
-    "sare",
-    "ok andi",
-
-    # Hindi
-    "haan",
-    "ha",
-    "theek hai",
-
-    # Tamil
-    "aama",
-    "seri",
-
-    # Kannada
-    "howdu",
-    "sari",
-}
-
-NO_CONFIRMATIONS = {
-    # English
-    "no",
-    "n",
-    "edit",
-    "change",
-
-    # Telugu
-    "kaadu",
-    "vaddu",
-
-    # Hindi
-    "nahi",
-
-    # Tamil
-    "illa",
-
-    # Kannada
-    "beda",
-}
 
 CONVERSATION_STAGES = {
     "discovery",
@@ -1549,7 +1506,8 @@ async def _handle_lead_fsm(
 
     fsm_state = session.lead_fsm_state
     context_data_raw = session.context_data if isinstance(session.context_data, dict) else {}
-    context_data: dict[str, Any] = dict(context_data_raw)
+    context = LeadFSMContext.from_dict(context_data_raw)
+    context_data: dict[str, Any] = context.to_dict()
     consent_granted = bool(context_data.get("soft_cta_consent_granted"))
     required_fields = _get_required_fields(client)
 
@@ -1560,16 +1518,9 @@ async def _handle_lead_fsm(
         return fsm_state, context_data
 
     raw_value = str(message or "").strip()
-    GREETING_MESSAGES = {
-        "hi",
-        "hello",
-        "hey",
-        "good morning",
-        "good evening",
-        "/start",
-    }
+    flow_engine = LeadFlowDecisionEngine()
 
-    if raw_value.lower().strip() in GREETING_MESSAGES:
+    if flow_engine.is_pure_greeting_only(raw_value):
 
         # Reset accidental collecting state
         if fsm_state == LeadFSMState.collecting:
@@ -1587,7 +1538,7 @@ async def _handle_lead_fsm(
     if not isinstance(context_data["lead_data"], dict):
         logger.warning("fsm_lead_data_corruption_detected", extra={"session_id": str(session.id)})
         context_data["lead_data"] = {}
-    lead_data: dict[str, Any] = dict(context_data["lead_data"])
+    lead_data: dict[str, Any] = dict(context.lead_data)
     retry_count = int(context_data.get("retry_count", 0) or 0)
     extraction_engine = LeadExtractionEngine()
     validation_engine = LeadValidationEngine()
@@ -1599,126 +1550,27 @@ async def _handle_lead_fsm(
     _ = consent_engine
     context_data = recovery_engine.repair_context(context_data)
 
-    should_start_flow = False
-    lead_trigger_source = "fallback"
-    llm_skipped_reason = None
-    if not is_low_intent:
-        if intent == "lead_capture":
-            should_start_flow = True
-            lead_trigger_source = "intent"
-            llm_skipped_reason = "intent"
-
-        elif intent == "contact":
-            should_start_flow = False
-            lead_trigger_source = "contact_info_intent"
-            llm_skipped_reason = "contact_info_intent"
-
-
-        elif (len(raw_value.split()) <= 2 and intent not in {"lead_capture","contact","pricing","product_inquiry",}):
-            should_start_flow = False
-            lead_trigger_source = "short_message_guard"
-            llm_skipped_reason = "intent"
-        elif (
-                intent == "product_inquiry"
-                and intent_confidence >= 0.90
-                and len(raw_value.split()) >= 4
-                and raw_value.lower().strip() not in {
-                    "hi",
-                    "hello",
-                    "hey",
-                    "ok",
-                    "thanks",
-                    "thank you",
-                    "phone",
-                    "contact",
-                    "details",
-                    "services",
-                }):
-
-            should_start_flow = consent_granted
-            lead_trigger_source = "semantic_product_interest_consent_gated"
-        elif skip_llm_trigger:
-            should_start_flow = False
-            lead_trigger_source = "noise_guard"
-            llm_skipped_reason = "intent"
-        else:
-            should_start_flow = await should_trigger_lead_flow(raw_value, intent)
-            if should_start_flow and intent != "lead_capture" and not consent_granted:
-                should_start_flow = False
-                lead_trigger_source = "llm_consent_gated"
-            else:
-                lead_trigger_source = "llm"
-    else:
-        llm_skipped_reason = "intent"
-
-    EXPLICIT_LEAD_PHRASES = {
-        # ---------------------------------------------------------
-        # English
-        # ---------------------------------------------------------
-
-        "call me",
-        "contact me",
-        "reach me",
-        "callback",
-        "call back",
-
-        "need demo",
-        "want demo",
-        "book demo",
-        "schedule demo",
-
-        "need consultation",
-        "consultation required",
-
-        "talk to sales",
-        "speak with sales",
-        "connect to sales",
-
-        "speak with advisor",
-        "talk to advisor",
-
-        "book appointment",
-        "schedule meeting",
-
-        "interested in buying",
-        "i want to buy",
-
-        # ---------------------------------------------------------
-        # Roman Telugu
-        # ---------------------------------------------------------
-
-        "demo kavali",
-        "callback kavali",
-        "call cheyyandi",
-        "sales tho matladali",
-        "consultation kavali",
-        "meeting arrange cheyyandi",
-
-        # ---------------------------------------------------------
-        # Roman Hindi
-        # ---------------------------------------------------------
-
-        "mujhe call karo",
-        "demo chahiye",
-        "consultation chahiye",
-        "sales se baat karni hai",
-
-        # ---------------------------------------------------------
-        # Tamil
-        # ---------------------------------------------------------
-
-        "demo venum",
-        "call pannunga",
-        "sales pesanum",
-
-        # ---------------------------------------------------------
-        # Kannada
-        # ---------------------------------------------------------
-
-        "demo beku",
-        "call madi",
-        "sales jothe mathadbeku",
-    }
+    llm_skipped_reason = "intent" if is_low_intent else None
+    llm_decision = False
+    llm_used = False
+    if not (is_low_intent or skip_llm_trigger or intent in {"lead_capture", "contact"}):
+        llm_used = True
+        llm_decision = await should_trigger_lead_flow(raw_value, intent)
+    should_start_flow = flow_engine.should_start_lead_flow(
+        message=raw_value,
+        intent=intent,
+        intent_confidence=intent_confidence,
+        is_low_intent=is_low_intent,
+        skip_llm_trigger=skip_llm_trigger,
+        consent_granted=consent_granted,
+        llm_decision=llm_decision,
+    )
+    lead_trigger_source = flow_engine.classify_trigger_source(
+        message=raw_value,
+        intent=intent,
+        llm_used=llm_used,
+        started=should_start_flow,
+    )
 
     if (
             not should_start_flow
@@ -1765,9 +1617,8 @@ async def _handle_lead_fsm(
             extra={"session_id": str(session.id), "from_state": "idle", "to_state": "collecting", "event": "lead_flow_started"},
         )
 
-        context_data["lead_data"] = {}
-        context_data["next_field"] = required_fields[0]
-        return fsm_state, context_data
+        context.reset(required_fields[0])
+        return fsm_state, context.to_dict()
 
     # ─────────────────────────────
     # 🟡 COLLECTING
@@ -1775,14 +1626,6 @@ async def _handle_lead_fsm(
     if fsm_state == LeadFSMState.collecting:
 
         # 🔥 ONLY reset if no data collected AND bot is not actively waiting for a field
-        QUESTION_INTENTS = {
-            "general",
-            "pricing",
-            "services",
-            "contact",
-            "product_inquiry",
-        }
-
         if (
                 intent in QUESTION_INTENTS
                 and not lead_data

@@ -1,5 +1,9 @@
 from .consent import LeadConsentEngine
+from .collection import LeadCollectionCoordinator
+from .confirmation import LeadConfirmationEngine
+from .context import LeadFSMContext
 from .extraction import LeadExtractionEngine
+from .flow_decision import LeadFlowDecisionEngine
 from .interruption import LeadInterruptionEngine
 from .recovery import LeadRecoveryEngine
 from .retry import LeadRetryEngine
@@ -14,4 +18,8 @@ __all__ = [
     "LeadInterruptionEngine",
     "LeadRecoveryEngine",
     "LeadConsentEngine",
+    "LeadFlowDecisionEngine",
+    "LeadFSMContext",
+    "LeadCollectionCoordinator",
+    "LeadConfirmationEngine",
 ]

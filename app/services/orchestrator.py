@@ -36,8 +36,10 @@ from app.services.llm import complete, token_count
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
 from app.services.conversation_intelligence import (
     CTAEligibilityPolicy,
+    ContextualCTAEngine,
     ConversationStageEngine,
     EmotionalIntelligenceEngine,
+    TopicMemoryEngine,
     TrustEngine,
 )
 from langdetect import detect, DetectorFactory
@@ -2744,6 +2746,13 @@ async def process_chat_message(
 
             intent_history = _update_intent_history(context_data, final_intent)
             context_data["requirement_profile"] = _extract_structured_requirement(clean_message)
+            topic_memory_engine = TopicMemoryEngine()
+            context_data = topic_memory_engine.update(
+                context_data=context_data,
+                message=clean_message,
+                intent=final_intent,
+                requirement_profile=context_data.get("requirement_profile"),
+            )
             scoring_message = (
                 context_data.get("lead_requirement")
                 or clean_message
@@ -2788,6 +2797,7 @@ async def process_chat_message(
             stage_engine = ConversationStageEngine()
             trust_engine = TrustEngine()
             cta_policy = CTAEligibilityPolicy()
+            contextual_cta_engine = ContextualCTAEngine()
 
             emotion = emotional_engine.analyze(clean_message)
             frustration_detected = emotion.frustration
@@ -2834,6 +2844,12 @@ async def process_chat_message(
                 context_data["soft_cta_active"] = True
                 context_data["awaiting_soft_cta_consent"] = True
                 context_data["soft_cta_prompt_count"] = int(context_data.get("soft_cta_prompt_count", 0) or 0) + 1
+                context_data["soft_cta_prompt_text"] = contextual_cta_engine.compose(
+                    final_intent=final_intent,
+                    context_data=context_data,
+                    emotion=emotion,
+                    trust=trust_metrics,
+                )
 
             context_data["conversation_stage"] = stage_engine.resolve(
                 intent=final_intent,
@@ -2962,7 +2978,11 @@ async def process_chat_message(
             requirement_context = str(lead_data.get("requirement") or "").strip()
 
             history_seed = context_data.get("retrieval_topic_history") or []
-            retrieval_query = _build_retrieval_query(clean_message, requirement_context, history_seed)
+            retrieval_query = topic_memory_engine.build_retrieval_query(
+                message=clean_message,
+                requirement=requirement_context,
+                topic_memory=context_data.get("topic_memory"),
+            ) if context_data.get("topic_memory") else _build_retrieval_query(clean_message, requirement_context, history_seed)
 
             if not skip_retrieval:
                 try:
@@ -3071,8 +3091,9 @@ async def process_chat_message(
             # 🔥 FINAL RESPONSE GUARANTEE (PRODUCTION HYBRID AI + RETRIEVAL)
             if not assistant_text:
                 if context_data.get("awaiting_soft_cta_consent"):
+                    cta_prompt = str(context_data.get("soft_cta_prompt_text") or "").strip()
                     assistant_text = (
-                        "Would you like our team to contact you with tailored pricing/options details? "
+                        f"{cta_prompt or 'Would you like our team to contact you with tailored pricing/options details?'} "
                         "Reply YES if you'd like that, or NO to continue here."
                     )
                     llm_skipped = True

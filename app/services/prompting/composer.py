@@ -40,24 +40,26 @@ class PromptComposer:
             self.memory.build(context),
         ]
 
+        module_text = "\n\n".join(module_blocks)
+
         return f"""
-You are an AI assistant for {context.client_name}.
+        You are an AI assistant for {context.client_name}.
 
-{"\n\n".join(module_blocks)}
+        {module_text}
 
-Instruction: {context.intent_hint}
+        Instruction: {context.intent_hint}
 
-===== CONTEXT =====
-{chunks_text}
+        ===== CONTEXT =====
+        {chunks_text}
 
-===== HISTORY =====
-{history_text}
+        ===== HISTORY =====
+        {history_text}
 
-===== USER MESSAGE =====
-{safe_message}
+        ===== USER MESSAGE =====
+        {safe_message}
 
-===== FINAL ANSWER =====
-"""
+        ===== FINAL ANSWER =====
+        """
 
     @staticmethod
     def _format_chunks(chunks: list[object]) -> str:

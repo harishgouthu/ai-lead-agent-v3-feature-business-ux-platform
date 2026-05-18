@@ -341,10 +341,26 @@ def _is_weak_retrieval(
     for chunk in chunks:
 
         if isinstance(chunk, dict):
-            ctype = str(chunk.get("type", "")).strip().lower()
+
+            ctype = str(
+                chunk.get("type", "")
+            ).strip().lower()
 
             if ctype:
                 chunk_types.add(ctype)
+
+    # ─────────────────────────────────────
+    # 🔍 LENGTH ANALYSIS
+    # ─────────────────────────────────────
+    avg_len = (
+        sum(len(text) for text in texts)
+        / max(1, len(texts))
+    )
+
+    total_len = sum(
+        len(text)
+        for text in texts
+    )
 
     # ─────────────────────────────────────
     # 🟢 HIGH VALUE TYPES
@@ -358,18 +374,11 @@ def _is_weak_retrieval(
         "about",
     }
 
-    if chunk_types.intersection(HIGH_VALUE_TYPES) and total_len >= 40:
+    if (
+        chunk_types.intersection(HIGH_VALUE_TYPES)
+        and total_len >= 40
+    ):
         return False
-
-    # ─────────────────────────────────────
-    # 🔍 LENGTH ANALYSIS
-    # ─────────────────────────────────────
-    avg_len = (
-        sum(len(text) for text in texts)
-        / max(1, len(texts))
-    )
-
-    total_len = sum(len(text) for text in texts)
 
     # ─────────────────────────────────────
     # 🟢 GENERAL/SERVICES TOLERANCE
@@ -414,18 +423,23 @@ def _is_weak_retrieval(
     faq_count = sum(
         1
         for chunk in chunks
-        for ctype in [str(chunk.get("type", "")).strip().lower() if isinstance(chunk, dict) else ""]
-        if ctype == "faq"
+        if isinstance(chunk, dict)
+        and str(
+            chunk.get("type", "")
+        ).strip().lower() == "faq"
     )
 
-    if faq_count == len(chunks) and avg_len < 25:
+    # all FAQ + tiny chunks = weak
+    if (
+        faq_count == len(chunks)
+        and avg_len < 25
+    ):
         return True
 
     # ─────────────────────────────────────
     # 🟢 DEFAULT SAFE
     # ─────────────────────────────────────
     return False
-
 def _filter_chunks_by_intent(intent: str, chunks: list[Any]) -> list[Any]:
     allowed = INTENT_ALLOWED_CHUNK_TYPES.get(str(intent or "").strip().lower())
     if not allowed:
@@ -727,7 +741,10 @@ def _apply_intent_correction(intent: str, message: str) -> str:
     # ------------------------------------------------------------------
 
     LEAD_ACTION_KEYWORDS = {
+
+        # ─────────────────────────────────────
         # English
+        # ─────────────────────────────────────
         "call me",
         "contact me",
         "reach me",
@@ -738,24 +755,79 @@ def _apply_intent_correction(intent: str, message: str) -> str:
         "want demo",
         "schedule meeting",
         "book appointment",
+        "talk to sales",
+        "connect me",
+        "sales call",
+        "arrange a call",
+        "need consultation",
+        "consultation",
+        "speak with advisor",
+        "speak with sales",
 
-        # Telugu
+        # ─────────────────────────────────────
+        # Telugu (Roman)
+        # ─────────────────────────────────────
         "demo kavali",
         "callback kavali",
         "call cheyyandi",
         "sales tho matladali",
+        "consultation kavali",
+        "phone cheyyandi",
+        "naku call cheyyandi",
+        "call kavali",
+        "matladali",
 
-        # Hindi
+        # ─────────────────────────────────────
+        # Telugu (Native Script)
+        # ─────────────────────────────────────
+        "కాల్ చెయ్యండి",
+        "నాకు కాల్ చేయండి",
+        "కాల్ చేయండి",
+        "డెమో కావాలి",
+        "నాకు డెమో కావాలి",
+        "సేల్స్ తో మాట్లాడాలి",
+        "ఫోన్ చేయండి",
+        "సంప్రదించండి",
+        "మాట్లాడాలి",
+
+        # ─────────────────────────────────────
+        # Hindi (Roman)
+        # ─────────────────────────────────────
         "mujhe call karo",
         "demo chahiye",
+        "sales se baat karni hai",
+        "mujhe contact karo",
+        "call kariye",
 
-        # Tamil
+        # ─────────────────────────────────────
+        # Hindi (Native Script)
+        # ─────────────────────────────────────
+        "मुझे कॉल करो",
+        "डेमो चाहिए",
+        "मुझसे संपर्क करें",
+        "सेल्स से बात करनी है",
+        "कॉल कीजिए",
+
+        # ─────────────────────────────────────
+        # Tamil (Roman)
+        # ─────────────────────────────────────
         "demo venum",
         "call pannunga",
+        "contact pannunga",
 
-        # Kannada
+        # ─────────────────────────────────────
+        # Tamil (Native Script)
+        # ─────────────────────────────────────
+        "டெமோ வேண்டும்",
+        "கால் பண்ணுங்கள்",
+        "தொடர்பு கொள்ளுங்கள்",
+
+        # ─────────────────────────────────────
+        # Kannada (Roman)
+        # ─────────────────────────────────────
         "demo beku",
         "call madi",
+
         # Native Telugu / Hindi / Tamil / Kannada / Malayalam / Marathi
         "కాల్ చెయ్యండి",
         "మాకు కాల్ చేయండి",
@@ -771,6 +843,29 @@ def _apply_intent_correction(intent: str, message: str) -> str:
         "ഡെമോ വേണം",
         "मला कॉल करा",
         "डेमो पाहिजे",
+
+        "contact madi",
+
+        # ─────────────────────────────────────
+        # Kannada (Native Script)
+        # ─────────────────────────────────────
+        "ಡೆಮೊ ಬೇಕು",
+        "ಕಾಲ್ ಮಾಡಿ",
+        "ಸಂಪರ್ಕಿಸಿ",
+
+        # ─────────────────────────────────────
+        # Malayalam
+        # ─────────────────────────────────────
+        "ഡെമോ വേണം",
+        "വിളിക്കൂ",
+        "ബന്ധപ്പെടുക",
+
+        # ─────────────────────────────────────
+        # Marathi
+        # ─────────────────────────────────────
+        "मला कॉल करा",
+        "डेमो पाहिजे",
+        "संपर्क करा",
     }
 
     # ------------------------------------------------------------------

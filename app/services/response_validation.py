@@ -162,10 +162,12 @@ def _retrieval_strength(
 
     avg_len = sum(lengths) / max(1, len(lengths))
 
-    if avg_len >= 120:
+    total_len = sum(lengths)
+
+    if avg_len >= 120 or total_len >= 240:
         return "strong"
 
-    if avg_len >= 40:
+    if avg_len >= 40 or total_len >= 80 or len(chunks) >= 2:
         return "moderate"
 
     return "weak"
@@ -226,7 +228,7 @@ def validate_response(
     # ─────────────────────────────────────
     if normalized_intent in STRICT_INTENTS:
 
-        if retrieved_chunks and overlap < 0.04:
+        if retrieved_chunks and overlap < 0.02 and retrieval_strength == "weak":
             return ResponseValidationResult(
                 text=empty_result_fallback,
                 blocked_reason="weak_grounding",
@@ -258,6 +260,7 @@ def validate_response(
     if (
         user_language == "en"
         and _has_native_script(text)
+        and normalized_intent in STRICT_INTENTS
     ):
         return ResponseValidationResult(
             text=empty_result_fallback,

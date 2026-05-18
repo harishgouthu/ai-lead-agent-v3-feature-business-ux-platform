@@ -26,6 +26,12 @@ EXPLICIT_LEAD_PHRASES = {
     "mujhe call karo", "demo chahiye", "consultation chahiye", "sales se baat karni hai",
     "demo venum", "call pannunga", "sales pesanum",
     "demo beku", "call madi", "sales jothe mathadbeku",
+    "కాల్ చెయ్యండి", "మాకు కాల్ చేయండి", "డెమో కావాలి",
+    "मुझे कॉल करो", "कॉल कीजिए", "डेमो चाहिए",
+    "கால் பண்ணுங்கள்", "டெமோ வேண்டும்",
+    "ನನಗೆ ಕರೆ ಮಾಡಿ", "ಡೆಮೋ ಬೇಕು",
+    "വിളിക്കൂ", "ഡെമോ വേണം",
+    "मला कॉल करा", "डेमो पाहिजे",
 }
 
 YES_CONFIRMATIONS = {

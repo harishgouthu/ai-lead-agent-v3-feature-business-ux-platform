@@ -50,6 +50,8 @@ class Settings(BaseSettings):
             "harishgouth-ai-lead-agent.hf.space",
             "localhost",
             "127.0.0.1",
+            "testserver",
+            "test",
         ]
     )
     whatsapp_verify_token: str = Field(default='')

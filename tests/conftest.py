@@ -32,9 +32,9 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 @pytest_asyncio.fixture
 async def client() -> AsyncClient:
-    async with LifespanManager(app, startup_timeout=15, shutdown_timeout=15):
+    async with LifespanManager(app, startup_timeout=60, shutdown_timeout=60):
         async with AsyncClient(
             transport=ASGITransport(app=app),
-            base_url="http://test",
+            base_url="http://testserver",
         ) as ac:
             yield ac

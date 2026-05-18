@@ -346,32 +346,46 @@ def create_app() -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
 
     @app.middleware("http")
-    async def request_size_guard(request: Request, call_next):
+    async def request_size_guard(
+            request: Request,
+            call_next,
+    ):
         content_length = request.headers.get("content-length")
+
         if content_length is not None:
             try:
                 if int(content_length) > MAX_REQUEST_BODY_BYTES:
                     return JSONResponse(
                         status_code=413,
-                        content=_error_payload("Request payload too large.", "REQUEST_TOO_LARGE"),
+                        content=_error_payload(
+                            "Request payload too large.",
+                            "REQUEST_TOO_LARGE",
+                        ),
                     )
+
             except ValueError:
-                return JSONResponse(
-                    status_code=400,
-                    content=_error_payload("Invalid Content-Length header.", "BAD_REQUEST"),
+                logger.warning(
+                    "invalid_content_length_header",
+                    content_length=content_length,
                 )
+
         return await call_next(request)
 
     @app.middleware("http")
     async def dynamic_client_cors(request: Request, call_next):
+
         if request.method == "OPTIONS":
             return await call_next(request)
+
         response = await call_next(request)
+
         origin = request.headers.get("origin")
+
         if not origin:
             return response
 
         client_id = request.path_params.get("client_id")
+
         if not client_id:
             return response
 
@@ -379,15 +393,30 @@ def create_app() -> FastAPI:
             async with sessionmanager.session() as session:
                 client = (
                     await session.execute(
-                        select(Client).where(Client.id == client_id, Client.is_active.is_(True))
+                        select(Client).where(
+                            Client.id == client_id,
+                            Client.is_active.is_(True),
+                        )
                     )
                 ).scalar_one_or_none()
-            if client and isinstance(client.allowed_origins, list) and origin in client.allowed_origins:
+
+            if (
+                    client
+                    and isinstance(client.allowed_origins, list)
+                    and origin in client.allowed_origins
+            ):
                 response.headers["Access-Control-Allow-Origin"] = origin
                 response.headers["Vary"] = "Origin"
+
         except Exception as exc:
-            logger.warning("dynamic_client_cors_failed", error=str(exc))
+            logger.warning(
+                "dynamic_client_cors_failed",
+                error=str(exc),
+            )
+
         return response
+
+
 
     @app.middleware("http")
     async def request_logging(request: Request, call_next):

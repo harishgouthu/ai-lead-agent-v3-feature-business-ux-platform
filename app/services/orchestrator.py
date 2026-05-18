@@ -34,6 +34,7 @@ from app.services.chat_helpers import (
 from app.services.prompting import PromptComposer, PromptContext
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.llm import complete, token_count
+from app.services.prompting.builders import _build_prompt
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
 from app.services.conversation_intelligence import (
     CTAEligibilityPolicy,
@@ -63,9 +64,20 @@ from app.services.language_intelligence import (
 )
 from app.services.control_router import route_control_message
 from app.services.response_validation import validate_response
-
+from app.services.orchestration.session_pipeline import (
+    SessionPipeline,
+)
+from app.services.orchestration.intent_pipeline import (
+    IntentPipeline,
+)
+from app.services.orchestration.response_pipeline import (
+    ResponsePipeline,
+)
 logger = logging.getLogger(__name__)
 
+session_pipeline = SessionPipeline()
+intent_pipeline = IntentPipeline()
+response_pipeline = ResponsePipeline()
 # ── Intent normalization ───────────────────────────────────────────────────────
 _INTENT_MAP: dict[str, str] = {
 
@@ -115,12 +127,7 @@ _INTENT_MAP: dict[str, str] = {
     "HELP": "support",
     "SUPPORT_REQUEST": "support",
 }
-INTENT_PROMPT_HINTS = {
-    "general": "Provide helpful and clear information.",
-    "pricing": "Focus on pricing details clearly.",
-    "contact": "Provide contact details clearly.",
-    "services": "Explain services clearly.",
-}
+
 INTENT_ALLOWED_CHUNK_TYPES: dict[str, set[str]] = {
     "pricing": {"pricing"},
     "contact": {"contact"},
@@ -981,20 +988,6 @@ def _should_use_retrieval_first_answer(
     }
 
     return normalized_intent in SAFE_RETRIEVAL_INTENTS
-
-def _build_retrieval_first_answer(client_name: str, retrieved_chunks: list[Any]) -> str:
-    bullets = []
-    for chunk in retrieved_chunks[:2]:
-        chunk_text = chunk.get("text", "") if isinstance(chunk, dict) else str(chunk)
-        c = " ".join(str(chunk_text).split())[:220].rstrip()
-        if c:
-            bullets.append(f"- {c}")
-
-    if not bullets:
-        return f"For {client_name}, here’s what I found."
-
-    return f"For {client_name}, here’s what I found:\n" + "\n".join(bullets)
-
 
 def _coerce_intent_result(
     classification: Any,
@@ -2486,31 +2479,6 @@ def _build_weak_retrieval_response(intent: str, client_name: str) -> tuple[str, 
         "Could you clarify what you need help with (services, pricing, or contact)?",
         None,
     )
-
-def _build_prompt(
-    client,
-    message,
-    history,
-    retrieved_chunks,
-    intent,
-    fsm_state=None,
-    requirement_context: str | None = None,
-    context_data: dict | None = None,
-):
-    intent_hint = INTENT_PROMPT_HINTS.get(intent, INTENT_PROMPT_HINTS["general"])
-    composer = PromptComposer()
-    context = PromptContext(
-        client_name=getattr(client, "name", "the client"),
-        message=message,
-        history=history or [],
-        retrieved_chunks=retrieved_chunks or [],
-        intent=intent,
-        intent_hint=intent_hint,
-        fsm_state=fsm_state,
-        requirement_context=requirement_context,
-        context_data=context_data or {},
-    )
-    return composer.compose(context)
 
 def _get_required_fields(client: Client) -> list[str]:
     """
@@ -4104,109 +4072,112 @@ async def process_chat_message(
                     suggestions=[],
                 )
 
-            control_decision = route_control_message(clean_message)
+            control_decision = route_control_message(
+                clean_message
+            )
+
+            session_result = await session_pipeline.run(
+                db,
+                client_id=client_id,
+                session_external_id=session_external_id,
+                channel=channel,
+                clean_message=clean_message,
+                control_decision=control_decision,
+            )
 
             # ---------------- SESSION ----------------
+
             session = (
-                await db.execute(
-                    select(ChatSession)
-                    .with_for_update()
-                    .where(
-                        ChatSession.client_id == client_id,
-                        ChatSession.external_id == session_external_id,
-                    )
-                )
-            ).scalar_one_or_none()
+                session_result.session
+            )
 
-            if session is None:
-                session = ChatSession(
-                    client_id=client_id,
-                    external_id=session_external_id,
-                    channel=channel,
-                    lead_fsm_state=LeadFSMState.idle,
-                    context_data={"initial_query": clean_message},  # ✅ ADD THIS
-                )
-                db.add(session)
-                await db.flush()
-            session_id = str(session.id)
+            session_id = (
+                session_result.session_id
+            )
 
-            # 🔥 SINGLE SOURCE OF TRUTH
-            context_data = dict(session.context_data or {})
+            context_data = (
+                session_result.context_data
+            )
 
-            existing_lang = context_data.get("user_language")
-            detected_language = _detect_user_language(clean_message, existing_lang)
-            if control_decision.action == "language_switch" and control_decision.language:
-                context_data["user_language"] = control_decision.language
-                context_data["language_lock"] = True
-                context_data["language_lock_source"] = "explicit_user_command"
-            elif context_data.get("language_lock") and existing_lang:
-                context_data["user_language"] = str(existing_lang)
-            else:
-                context_data["user_language"] = detected_language
-            context_data["script_type"] = _detect_script_style(clean_message)
-            context_data["control_action"] = control_decision.action
-            context_data["authoritative_language"] = context_data.get("user_language", "en")
-            logger.info("language_state_resolved", extra={"client_id": client_id, "session_id": session_id, "language": context_data.get("user_language"), "language_lock": bool(context_data.get("language_lock")), "control_action": control_decision.action})
+            logger.info(
+                "language_state_resolved",
+                extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
+                    "language": context_data.get(
+                        "user_language"
+                    ),
+                    "language_lock": bool(
+                        context_data.get(
+                            "language_lock"
+                        )
+                    ),
+                    "control_action": (
+                        control_decision.action
+                    ),
+                },
+            )
 
-            # ─────────────────────────────
-            # 🔥 SAVE CONTEXT
-            # ─────────────────────────────
-            session.context_data = context_data
-
-            # ensure initial_query always exists
-            if isinstance(session.context_data, dict):
-                session.context_data.setdefault("initial_query", clean_message)
-
-            prev_fsm_state = session.lead_fsm_state
+            prev_fsm_state = (
+                session.lead_fsm_state
+            )
 
             user_message = ChatMessage(
                 session_id=session_id,
                 role=MessageRole.user,
                 content=clean_message,
-                tokens_used=token_count(clean_message),
+                tokens_used=token_count(
+                    clean_message
+                ),
             )
+
             db.add(user_message)
+
             await db.flush()
+
             logger.info(
                 "chat_user_message_persisted",
-                extra={"client_id": client_id, "session_id": session_id, "message_id": int(user_message.id)},
+                extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
+                    "message_id": int(
+                        user_message.id
+                    ),
+                },
+            )
+            # ---------------- INTENT ----------------
+            intent_result = await intent_pipeline.run(
+                context_data=context_data,
+                clean_message=clean_message,
+                control_decision=control_decision,
+                normalize_intent=_normalize_intent,
+                apply_intent_correction=_apply_intent_correction,
             )
 
-            # ---------------- INTENT ----------------
-            control_intent_map = {
-                "affirmative": "affirmative",
-                "negative": "negative",
-                "restart": "restart",
-                "lead_capture": "lead_capture",
-                "pricing": "pricing",
-                "continue": "general",
-            }
-            if control_decision.action in control_intent_map:
-                raw_intent = control_intent_map[control_decision.action]
-                intent_confidence = 0.99
-                semantic_result = IntentResult(intent=raw_intent, confidence=intent_confidence)
-                logger.info("control_router_intent_override", extra={"client_id": client_id, "session_id": session_id, "action": control_decision.action, "intent": raw_intent})
-            else:
-                semantic_result = await semantic_classify_intent(clean_message)
-                raw_intent = semantic_result.intent
-                intent_confidence = semantic_result.confidence
+            final_intent = (
+                intent_result.final_intent
+            )
 
-            normalized_intent = _normalize_intent(raw_intent)
-            final_intent = _apply_intent_correction(normalized_intent, clean_message)
-            context_data["semantic_intent"] = raw_intent
-            context_data["intent_confidence"] = intent_confidence
-            context_data["intent_example"] = semantic_result.matched_example
-            context_data["intent_scores"] = semantic_result.similarity_scores
-            if final_intent != normalized_intent:
-                logger.info(
-                    "intent_override_applied",
-                    extra={
-                        "client_id": client_id,
-                        "session_id": session_id,
-                        "original_intent": normalized_intent,
-                        "final_intent": final_intent,
-                    },
-                )
+            intent_confidence = (
+                intent_result.intent_confidence
+            )
+
+            context_data = (
+                intent_result.context_data
+            )
+
+            is_noise_guard = (
+                intent_result.is_noise_guard
+            )
+            logger.info(
+                "intent_resolved",
+                extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
+                    "final_intent": final_intent,
+                    "intent_confidence": intent_confidence,
+                },
+            )
 
             lead_keywords = getattr(client, "lead_keywords", None)
 
@@ -4238,10 +4209,7 @@ async def process_chat_message(
                                 "reason": "lead_keyword_match",
                             },
                         )
-            is_noise_guard = (
-                len(clean_message.split()) <= 1
-                or clean_message_lower in {"hi", "ok", "yes", "thanks", "thank you"}
-            )
+
             if final_intent in {"product_inquiry", "lead_capture"} and not is_noise_guard:
                 # 🔥 FIX: always override with latest meaningful message
                 context_data["lead_requirement"] = clean_message
@@ -4266,6 +4234,10 @@ async def process_chat_message(
                 intent_history,
                 intent_confidence,
             )
+            lead_score = max(
+                lead_score,
+                intent_result.lead_score,
+            )
 
             # 🔥 FIX: boost high intent phrases
             if (
@@ -4278,11 +4250,7 @@ async def process_chat_message(
             ):
                 lead_score = max(lead_score, 80)
 
-            # 🔥 FIX
-            if is_noise_guard:
-                lead_score = 0
 
-            # ✅ UPDATED
             context_data["lead_score"] = lead_score
 
             if lead_score >= 80:
@@ -4428,6 +4396,7 @@ async def process_chat_message(
                 )
 
             # ---------------- RESPONSE INIT ----------------
+            response_result = await response_pipeline.run()
             assistant_text = ""
             llm_skipped = False
             captured_lead_data = {}
@@ -4633,7 +4602,10 @@ async def process_chat_message(
                         },
                     )
 
-            weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)
+            weak_retrieval = _is_weak_retrieval(
+                retrieved_chunks,
+                final_intent,
+            )
 
             # 🔥 FETCH LAST MESSAGES FOR CONTEXT (FIX)
             history = (
@@ -4668,55 +4640,47 @@ async def process_chat_message(
                     },
                 )
 
-            if final_intent == "contact" and not retrieved_chunks:
-                assistant_text = _empty_result_response("contact", client_name)
-                llm_skipped = True
+            response_result = await response_pipeline.run(
+                weak_retrieval=weak_retrieval,
+                assistant_text=assistant_text,
+                final_intent=final_intent,
+                retrieved_chunks=retrieved_chunks,
+                empty_result_response=_empty_result_response(
+                    "contact",
+                    client_name,
+                ),
+                context_data=context_data,
+                client=client,
+                client_name=client_name,
+                formatted_history=formatted_history,
+                clean_message=clean_message,
+                requirement_context=requirement_context,
+                fsm_state=(
+                    session.lead_fsm_state.value
+                    if session.lead_fsm_state
+                    else None
+                ),
+            )
+
+            assistant_text = (
+                response_result.assistant_text
+            )
+
+            llm_skipped = (
+                response_result.llm_skipped
+            )
 
 
 
 
             # 🔥 FINAL RESPONSE GUARANTEE (PRODUCTION HYBRID AI + RETRIEVAL)
             if not assistant_text:
-                if context_data.get("awaiting_soft_cta_consent"):
-                    cta_prompt = str(context_data.get("soft_cta_prompt_text") or "").strip()
-                    assistant_text = (
-                        f"{cta_prompt or 'Would you like our team to contact you with tailored pricing/options details?'} "
-                        "Reply YES if you'd like that, or NO to continue here."
-                    )
-                    llm_skipped = True
 
                 # 🟢 If retrieval is strong → use it + LLM rewrite (multilingual + natural)
-                if not assistant_text and retrieved_chunks and not weak_retrieval:
 
-                    base_answer = _build_retrieval_first_answer(
-                        client_name,
-                        retrieved_chunks
-                    )
-
-                    prompt = _build_prompt(
-                        client,
-                        base_answer,
-                        history=formatted_history,
-                        retrieved_chunks=[],
-                        intent=final_intent,
-                        fsm_state=None,
-                        requirement_context="",
-                        context_data=context_data,
-                    )
-
-                    try:
-                        assistant_text = await complete(
-                            prompt,
-                            fallback_message=base_answer,
-                        )
-                    except Exception:
-                        logger.exception("llm_rewrite_failed")
-                        assistant_text = base_answer
-
-                    llm_skipped = False
 
                 # 🔵 Else → full LLM response (AI reasoning + multilingual)
-                elif not assistant_text:
+                if not assistant_text:
 
                     prompt = _build_prompt(
                         client,

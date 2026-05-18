@@ -613,24 +613,16 @@ async def initialize_intent_embeddings() -> None:
                 # Deduplicate embeddings
                 # -----------------------------------
 
-                dedupe_key = (
-                    f"{intent}:{cleaned}"
-                )
+                dedupe_key = f"{intent}:{cleaned}"
 
                 if dedupe_key in seen_texts:
                     continue
 
-                seen_texts.add(
-                    dedupe_key
-                )
+                seen_texts.add(dedupe_key)
 
-                all_cleaned_texts.append(
-                    cleaned
-                )
+                all_cleaned_texts.append(cleaned)
 
-                intent_mapping.append(
-                    intent
-                )
+                intent_mapping.append(intent)
 
         # ---------------------------------------------------
         # Safety guard
@@ -646,9 +638,9 @@ async def initialize_intent_embeddings() -> None:
 
         logger.info(
             "intent_embedding_generation_begin",
-            total_examples=len(
-                all_cleaned_texts
-            ),
+            extra={
+                "total_examples": len(all_cleaned_texts),
+            },
         )
 
         # ---------------------------------------------------
@@ -669,9 +661,7 @@ async def initialize_intent_embeddings() -> None:
                 BATCH_SIZE,
             ):
 
-                batch_start = (
-                    time.perf_counter()
-                )
+                batch_start = time.perf_counter()
 
                 batch = all_cleaned_texts[
                     start_idx:start_idx + BATCH_SIZE
@@ -679,21 +669,19 @@ async def initialize_intent_embeddings() -> None:
 
                 logger.info(
                     "intent_embedding_batch_begin",
-                    batch_size=len(batch),
-                    start_index=start_idx,
+                    extra={
+                        "batch_size": len(batch),
+                        "start_index": start_idx,
+                    },
                 )
 
                 # -----------------------------------
                 # Generate embeddings in executor
                 # -----------------------------------
 
-                batch_embeddings = (
-                    await loop.run_in_executor(
-                        None,
-                        lambda b=batch: (
-                            embed_passages(b)
-                        ),
-                    )
+                batch_embeddings = await loop.run_in_executor(
+                    None,
+                    lambda b=batch: embed_passages(b),
                 )
 
                 # -----------------------------------
@@ -702,34 +690,70 @@ async def initialize_intent_embeddings() -> None:
 
                 if (
                     not batch_embeddings
-                    or len(batch_embeddings)
-                    != len(batch)
+                    or len(batch_embeddings) != len(batch)
                 ):
 
                     logger.error(
                         "intent_embedding_batch_mismatch",
-                        expected=len(batch),
-                        actual=len(
-                            batch_embeddings
-                            or []
-                        ),
+                        extra={
+                            "expected": len(batch),
+                            "actual": len(
+                                batch_embeddings or []
+                            ),
+                        },
+                    )
+
+                    continue
+
+                validated_embeddings: list[np.ndarray] = []
+
+                for emb in batch_embeddings:
+
+                    try:
+
+                        arr = np.asarray(
+                            emb,
+                            dtype=np.float32,
+                        )
+
+                        if arr.size == 0:
+                            continue
+
+                        validated_embeddings.append(arr)
+
+                    except Exception:
+
+                        logger.exception(
+                            "intent_embedding_vector_validation_failed"
+                        )
+
+                if not validated_embeddings:
+
+                    logger.warning(
+                        "intent_embedding_batch_empty_after_validation",
+                        extra={
+                            "batch_size": len(batch),
+                            "start_index": start_idx,
+                        },
                     )
 
                     continue
 
                 all_embeddings.extend(
-                    batch_embeddings
+                    validated_embeddings
                 )
 
                 logger.info(
                     "intent_embedding_batch_complete",
-                    batch_size=len(batch),
-                    duration_ms=int(
-                        (
-                            time.perf_counter()
-                            - batch_start
-                        ) * 1000
-                    ),
+                    extra={
+                        "batch_size": len(batch),
+                        "duration_ms": int(
+                            (
+                                time.perf_counter()
+                                - batch_start
+                            ) * 1000
+                        ),
+                    },
                 )
 
         except Exception:
@@ -748,12 +772,14 @@ async def initialize_intent_embeddings() -> None:
 
             logger.error(
                 "intent_embedding_count_mismatch",
-                embedding_count=len(
-                    all_embeddings
-                ),
-                text_count=len(
-                    all_cleaned_texts
-                ),
+                extra={
+                    "embedding_count": len(
+                        all_embeddings
+                    ),
+                    "text_count": len(
+                        all_cleaned_texts
+                    ),
+                },
             )
 
             return
@@ -762,41 +788,44 @@ async def initialize_intent_embeddings() -> None:
         # Map embeddings back to intents
         # ---------------------------------------------------
 
-        for i, emb in enumerate(
-            all_embeddings
-        ):
+        for i, emb in enumerate(all_embeddings):
 
             intent = intent_mapping[i]
 
-            if (
-                intent
-                not in _EXAMPLE_EMBEDDINGS
-            ):
+            if intent not in _EXAMPLE_EMBEDDINGS:
+
+                _EXAMPLE_EMBEDDINGS[intent] = []
+
+                _EXAMPLE_TEXTS[intent] = []
+
+            try:
+
+                arr = np.asarray(
+                    emb,
+                    dtype=np.float32,
+                )
+
+                arr = _normalize_vector(arr)
 
                 _EXAMPLE_EMBEDDINGS[
                     intent
-                ] = []
+                ].append(arr)
 
                 _EXAMPLE_TEXTS[
                     intent
-                ] = []
+                ].append(
+                    all_cleaned_texts[i]
+                )
 
-            arr = np.asarray(
-                emb,
-                dtype=np.float32,
-            )
+            except Exception:
 
-            arr = _normalize_vector(arr)
-
-            _EXAMPLE_EMBEDDINGS[
-                intent
-            ].append(arr)
-
-            _EXAMPLE_TEXTS[
-                intent
-            ].append(
-                all_cleaned_texts[i]
-            )
+                logger.exception(
+                    "intent_embedding_mapping_failed",
+                    extra={
+                        "intent": intent,
+                        "index": i,
+                    },
+                )
 
         # ---------------------------------------------------
         # Persist cache
@@ -820,18 +849,20 @@ async def initialize_intent_embeddings() -> None:
 
         logger.info(
             "intent_embedding_initialization_complete",
-            total_embeddings=len(
-                all_embeddings
-            ),
-            total_intents=len(
-                _EXAMPLE_EMBEDDINGS
-            ),
-            duration_ms=int(
-                (
-                    time.perf_counter()
-                    - start_time
-                ) * 1000
-            ),
+            extra={
+                "total_embeddings": len(
+                    all_embeddings
+                ),
+                "total_intents": len(
+                    _EXAMPLE_EMBEDDINGS
+                ),
+                "duration_ms": int(
+                    (
+                        time.perf_counter()
+                        - start_time
+                    ) * 1000
+                ),
+            },
         )
 
 # -------------------------------------------------------------------

@@ -358,7 +358,7 @@ def _is_weak_retrieval(
         "about",
     }
 
-    if chunk_types.intersection(HIGH_VALUE_TYPES):
+    if chunk_types.intersection(HIGH_VALUE_TYPES) and total_len >= 40:
         return False
 
     # ─────────────────────────────────────
@@ -413,11 +413,12 @@ def _is_weak_retrieval(
     # ─────────────────────────────────────
     faq_count = sum(
         1
-        for ctype in chunk_types
+        for chunk in chunks
+        for ctype in [str(chunk.get("type", "")).strip().lower() if isinstance(chunk, dict) else ""]
         if ctype == "faq"
     )
 
-    if faq_count == len(chunk_types) and avg_len < 25:
+    if faq_count == len(chunks) and avg_len < 25:
         return True
 
     # ─────────────────────────────────────
@@ -755,6 +756,21 @@ def _apply_intent_correction(intent: str, message: str) -> str:
         # Kannada
         "demo beku",
         "call madi",
+        # Native Telugu / Hindi / Tamil / Kannada / Malayalam / Marathi
+        "కాల్ చెయ్యండి",
+        "మాకు కాల్ చేయండి",
+        "డెమో కావాలి",
+        "मुझे कॉल करो",
+        "कॉल कीजिए",
+        "डेमो चाहिए",
+        "கால் பண்ணுங்கள்",
+        "டெமோ வேண்டும்",
+        "ನನಗೆ ಕರೆ ಮಾಡಿ",
+        "ಡೆಮೋ ಬೇಕು",
+        "വിളിക്കൂ",
+        "ഡെമോ വേണം",
+        "मला कॉल करा",
+        "डेमो पाहिजे",
     }
 
     # ------------------------------------------------------------------
@@ -1015,7 +1031,7 @@ def _build_retrieval_query(
 
                 # keep only small focused requirements
                 if len(requirement_text.split()) <= 12:
-                    query_parts.insert(0, requirement_text)
+                    query_parts.append(requirement_text)
 
     # ─────────────────────────────────────
     # 🔍 FINAL CLEANUP
@@ -1222,6 +1238,19 @@ def _compute_lead_score(
 
         # Kannada
         "beku",
+        # Native Telugu / Hindi / Tamil / Kannada / Malayalam / Marathi
+        "కాల్ చెయ్యండి",
+        "డెమో కావాలి",
+        "మुझे कॉल करो",
+        "डेमो चाहिए",
+        "கால் பண்ணுங்கள்",
+        "டெமோ வேண்டும்",
+        "ನನಗೆ ಕರೆ ಮಾಡಿ",
+        "ಡೆಮೋ ಬೇಕು",
+        "വിളിക്കൂ",
+        "ഡെമോ വേണം",
+        "मला कॉल करा",
+        "डेमो पाहिजे",
     }
 
     if any(signal in text for signal in EXPLICIT_BUYING_SIGNALS):
@@ -1480,6 +1509,21 @@ async def should_trigger_lead_flow(
         # Kannada
         "demo beku",
         "call madi",
+        # Native Telugu / Hindi / Tamil / Kannada / Malayalam / Marathi
+        "కాల్ చెయ్యండి",
+        "మాకు కాల్ చేయండి",
+        "డెమో కావాలి",
+        "मुझे कॉल करो",
+        "कॉल कीजिए",
+        "डेमो चाहिए",
+        "கால் பண்ணுங்கள்",
+        "டெமோ வேண்டும்",
+        "ನನಗೆ ಕರೆ ಮಾಡಿ",
+        "ಡೆಮೋ ಬೇಕು",
+        "വിളിക്കൂ",
+        "ഡെമോ വേണം",
+        "मला कॉल करा",
+        "डेमो पाहिजे",
     }
 
     if any(
@@ -1697,7 +1741,7 @@ async def _handle_lead_fsm(
     llm_used = False
     if not (is_low_intent or skip_llm_trigger or intent in {"lead_capture", "contact"}):
         llm_used = True
-        llm_decision = await should_trigger_lead_flow(raw_value, intent)
+        llm_decision = await should_trigger_lead_flow(raw_value, intent, intent_confidence)
     should_start_flow = flow_engine.should_start_lead_flow(
         message=raw_value,
         intent=intent,
@@ -2854,6 +2898,91 @@ async def process_chat_message(
                     f"Thanks {name}! Our team will contact you shortly.\n\n"
                     f"You can also ask about pricing, services, or availability."
                 )
+                phone = _normalize_phone(captured_lead_data.get("phone") or "")
+                name = str(captured_lead_data.get("name") or "").strip()
+                requirement = (
+                    str(captured_lead_data.get("requirement") or "").strip()
+                    or str(context_data.get("lead_requirement") or "").strip()
+                    or clean_message
+                )
+                context_data["lead_capture_completed"] = True
+
+                if phone and name:
+                    existing_lead = (
+                        await db.execute(
+                            select(Lead).where(
+                                Lead.client_id == client_id,
+                                Lead.phone == phone,
+                            )
+                        )
+                    ).scalars().first()
+
+                    stmt = insert(Lead).values(
+                        client_id=client_id,
+                        session_id=session_id,
+                        name=name,
+                        phone=phone,
+                        requirement=requirement,
+                        source=channel,
+                        is_repeat=bool(existing_lead),
+                        last_message=requirement,
+                        lead_type=context_data.get("lead_type"),
+                        lead_score=context_data.get("lead_score"),
+                    )
+                    stmt = stmt.on_conflict_do_update(
+                        index_elements=["client_id", "phone"],
+                        set_={
+                            "name": name,
+                            "requirement": requirement if requirement else Lead.requirement,
+                            "last_message": requirement,
+                            "is_repeat": True,
+                            "updated_at": func.now(),
+                            "lead_type": context_data.get("lead_type"),
+                            "lead_score": context_data.get("lead_score"),
+                        },
+                    ).returning(Lead.id)
+                    lead_id = (await db.execute(stmt)).scalar_one()
+                    context_data["captured_lead_id"] = int(lead_id)
+                    context_data["last_known_phone"] = phone
+                    context_data["last_known_name"] = name
+
+                    try:
+                        from app.services.notification import notify_lead_captured
+                        lead_row = (
+                            await db.execute(select(Lead).where(Lead.id == lead_id))
+                        ).scalars().first()
+                        if lead_row:
+                            await notify_lead_captured(client_id, lead_row)
+                    except Exception:
+                        logger.exception("lead_capture_notification_failed")
+
+                context_data["last_captured_lead"] = captured_lead_data
+                context_data["lead_data"] = {}
+                context_data.pop("next_field", None)
+                context_data.pop("validation_error", None)
+                session.lead_fsm_state = LeadFSMState.idle
+                session.context_data = context_data
+
+                db.add(
+                    ChatMessage(
+                        session_id=session_id,
+                        role=MessageRole.assistant,
+                        content=assistant_text,
+                        tokens_used=token_count(assistant_text),
+                    )
+                )
+                await db.commit()
+                return ChatResponse(
+                    session_id=session_id,
+                    message=assistant_text,
+                    intent=final_intent,
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                    is_lead_captured=True,
+                    lead_data={},
+                )
             # ---------------- RETRIEVAL CONTROL ----------------
             # 🔥 FIX: unified skip_retrieval block
             skip_retrieval = (
@@ -3079,6 +3208,7 @@ async def process_chat_message(
                 user_language=str(context_data.get("user_language", "en")),
                 retrieved_chunks=retrieved_chunks,
                 empty_result_fallback=_empty_result_response(final_intent, client_name),
+                intent=final_intent,
             )
             if validation.blocked_reason:
                 logger.warning(

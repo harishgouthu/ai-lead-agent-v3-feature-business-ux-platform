@@ -689,10 +689,9 @@ async def initialize_intent_embeddings() -> None:
                 # -----------------------------------
 
                 if (
-                    not batch_embeddings
-                    or len(batch_embeddings) != len(batch)
+                        batch_embeddings is None
+                        or len(batch_embeddings) != len(batch)
                 ):
-
                     logger.error(
                         "intent_embedding_batch_mismatch",
                         extra={

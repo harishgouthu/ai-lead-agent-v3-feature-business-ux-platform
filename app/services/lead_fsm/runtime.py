@@ -1,0 +1,659 @@
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import (
+    ChatSession,
+    Client,
+    LeadCaptureMode,
+    LeadFSMState,
+)
+
+from app.services.intent import IntentResult
+from app.services.fsm import (
+    FSMTransitionRequest,
+    transition_fsm,
+)
+
+from app.services.lead_fsm import (
+    LeadExtractionEngine,
+    LeadFlowDecisionEngine,
+    LeadFSMContext,
+    LeadRecoveryEngine,
+    LeadRetryEngine,
+    LeadValidationEngine,
+)
+
+from app.services.lead_fsm.policies import (
+    EXPLICIT_LEAD_PHRASES,
+    NO_CONFIRMATIONS,
+    YES_CONFIRMATIONS,
+)
+from app.services.orchestration.helpers.lead import get_required_fields, is_lead_complete
+from app.services.orchestration.helpers.normalization import normalize_phone
+from app.services.policies.lead_policy import should_trigger_lead_flow, looks_like_requirement_or_buying_signal
+
+logger = logging.getLogger(__name__)
+
+async def _handle_lead_fsm(
+    db: AsyncSession,
+    session: ChatSession,
+    message: str,
+    intent: str,
+    intent_confidence: float,
+    client: Client,
+    is_low_intent: bool = False,
+    skip_llm_trigger: bool = False,
+) -> tuple[LeadFSMState, dict[str, Any]]:
+
+    # -------------------------------------------------------------------------
+    # INITIAL STATE
+    # -------------------------------------------------------------------------
+
+    fsm_state = session.lead_fsm_state
+
+    context_data_raw = (
+        session.context_data
+        if isinstance(session.context_data, dict)
+        else {}
+    )
+
+    context = LeadFSMContext.from_dict(
+        context_data_raw
+    )
+
+    context_data: dict[str, Any] = (
+        context.to_dict()
+    )
+
+    consent_granted = bool(
+        context_data.get(
+            "soft_cta_consent_granted"
+        )
+    )
+
+    required_fields = get_required_fields(
+        client
+    )
+
+    # -------------------------------------------------------------------------
+    # SAFETY: EMPTY CONFIG PROTECTION
+    # -------------------------------------------------------------------------
+
+    if not required_fields:
+
+        logger.error(
+            "fsm_required_fields_empty",
+            extra={
+                "session_id": str(session.id),
+            },
+        )
+
+        return fsm_state, context_data
+
+    # -------------------------------------------------------------------------
+    # EARLY EXIT
+    # -------------------------------------------------------------------------
+
+    if (
+        client.lead_capture_mode
+        == LeadCaptureMode.disabled
+    ):
+        return fsm_state, context_data
+
+    if fsm_state == LeadFSMState.captured:
+        return fsm_state, context_data
+
+    raw_value = str(
+        message or ""
+    ).strip()
+
+    normalized_message = re.sub(
+        r"\s+",
+        " ",
+        raw_value.lower(),
+    ).strip()
+
+    if not normalized_message:
+        return fsm_state, context_data
+
+    flow_engine = LeadFlowDecisionEngine()
+
+    # -------------------------------------------------------------------------
+    # SAFE GREETING HANDLING
+    # -------------------------------------------------------------------------
+
+    if flow_engine.is_pure_greeting_only(
+        raw_value
+    ):
+
+        if (
+            fsm_state
+            == LeadFSMState.collecting
+            and not context_data.get(
+                "lead_data"
+            )
+            and not context_data.get(
+                "next_field"
+            )
+        ):
+
+            logger.info(
+                "fsm_reset_from_empty_greeting",
+                extra={
+                    "session_id": str(session.id),
+                },
+            )
+
+            fsm_state = LeadFSMState.idle
+
+            context_data["lead_data"] = {}
+
+            context_data["next_field"] = None
+
+        return fsm_state, context_data
+
+    # -------------------------------------------------------------------------
+    # INIT
+    # -------------------------------------------------------------------------
+
+    context_data.setdefault(
+        "lead_data",
+        {},
+    )
+
+    if not isinstance(
+        context_data["lead_data"],
+        dict,
+    ):
+
+        logger.warning(
+            "fsm_lead_data_corruption_detected",
+            extra={
+                "session_id": str(session.id),
+            },
+        )
+
+        context_data["lead_data"] = {}
+
+    extraction_engine = (
+        LeadExtractionEngine()
+    )
+
+    validation_engine = (
+        LeadValidationEngine()
+    )
+
+    retry_engine = LeadRetryEngine()
+
+    recovery_engine = (
+        LeadRecoveryEngine()
+    )
+
+    # -------------------------------------------------------------------------
+    # RECOVERY ENGINE
+    # -------------------------------------------------------------------------
+
+    context_data = (
+        recovery_engine.repair_context(
+            context_data
+        )
+    )
+
+    lead_data: dict[str, Any] = dict(
+        context_data.get(
+            "lead_data",
+            {},
+        )
+    )
+
+    retry_count = int(
+        context_data.get(
+            "retry_count",
+            0,
+        ) or 0
+    )
+
+    # -------------------------------------------------------------------------
+    # SAFE NEXT FIELD VALIDATION
+    # -------------------------------------------------------------------------
+
+    next_field = context_data.get(
+        "next_field"
+    )
+
+    if (
+        next_field
+        and next_field
+        not in required_fields
+        and next_field != "confirm"
+    ):
+
+        logger.warning(
+            "fsm_invalid_next_field_detected",
+            extra={
+                "next_field": next_field,
+                "session_id": str(session.id),
+            },
+        )
+
+        context_data["next_field"] = (
+            required_fields[0]
+        )
+
+    # -------------------------------------------------------------------------
+    # LLM ROUTING
+    # -------------------------------------------------------------------------
+
+    llm_decision = False
+
+    llm_used = False
+
+    LLM_BYPASS_INTENTS = {
+
+        "lead_capture",
+        "contact",
+        "affirmative",
+        "negative",
+        "pricing",
+        "product_inquiry",
+        "services",
+        "faq",
+    }
+
+    if not (
+        is_low_intent
+        or skip_llm_trigger
+        or intent in LLM_BYPASS_INTENTS
+    ):
+
+        llm_used = True
+
+        llm_decision = (
+            await should_trigger_lead_flow(
+                raw_value,
+                intent,
+                intent_confidence,
+            )
+        )
+
+    should_start_flow = (
+        flow_engine.should_start_lead_flow(
+            message=raw_value,
+            intent=intent,
+            intent_confidence=intent_confidence,
+            is_low_intent=is_low_intent,
+            skip_llm_trigger=skip_llm_trigger,
+            consent_granted=consent_granted,
+            llm_decision=llm_decision,
+        )
+    )
+
+    lead_trigger_source = (
+        flow_engine.classify_trigger_source(
+            message=raw_value,
+            intent=intent,
+            llm_used=llm_used,
+            started=should_start_flow,
+        )
+    )
+
+    # -------------------------------------------------------------------------
+    # EXPLICIT FALLBACK RECOVERY
+    # -------------------------------------------------------------------------
+
+    if (
+        not should_start_flow
+        and fsm_state == LeadFSMState.idle
+        and any(
+            phrase in normalized_message
+            for phrase in EXPLICIT_LEAD_PHRASES
+        )
+    ):
+
+        should_start_flow = True
+
+        lead_trigger_source = "fallback"
+
+    # -------------------------------------------------------------------------
+    # INFORMATIONAL SAFETY GUARD
+    # -------------------------------------------------------------------------
+
+    INFORMATIONAL_PREFIXES = {
+
+        "what",
+        "who",
+        "how",
+        "when",
+        "where",
+        "why",
+        "explain",
+        "difference",
+        "compare",
+    }
+
+    if (
+        intent in {
+            "general",
+            "documents",
+        }
+        and intent_confidence < 0.75
+    ):
+
+        first_word = (
+            normalized_message.split()[0]
+            if normalized_message.split()
+            else ""
+        )
+
+        if (
+            first_word
+            in INFORMATIONAL_PREFIXES
+            and not any(
+                p in normalized_message
+                for p in EXPLICIT_LEAD_PHRASES
+            )
+        ):
+
+            should_start_flow = False
+
+    logger.info(
+        "fsm_lead_trigger_evaluated",
+        extra={
+            "session_id": str(session.id),
+            "intent": intent,
+            "should_start_flow": should_start_flow,
+            "lead_trigger_source": lead_trigger_source,
+            "llm_used": llm_used,
+        },
+    )
+
+    # -------------------------------------------------------------------------
+    # START FLOW
+    # -------------------------------------------------------------------------
+
+    if (
+        fsm_state == LeadFSMState.idle
+        and should_start_flow
+    ):
+
+        fsm_state, _ = await transition_fsm(
+            db,
+            FSMTransitionRequest(
+                session=session,
+                from_state=LeadFSMState.idle,
+                to_state=LeadFSMState.collecting,
+                event_type="lead_flow_started",
+                payload={"intent": intent},
+            ),
+        )
+
+        logger.info(
+            "fsm_transition",
+            extra={
+                "session_id": str(session.id),
+                "from_state": "idle",
+                "to_state": "collecting",
+            },
+        )
+
+        context.reset(required_fields[0])
+
+        return fsm_state, context.to_dict()
+
+    # -------------------------------------------------------------------------
+    # COLLECTING
+    # -------------------------------------------------------------------------
+
+    if fsm_state == LeadFSMState.collecting:
+
+        extracted = (
+            extraction_engine.extract_entities(
+                raw_value,
+                intent,
+                normalize_phone,
+                looks_like_requirement_or_buying_signal,
+            )
+        )
+
+        # ---------------------------------------------------------------------
+        # SAFE ENTITY MERGE
+        # ---------------------------------------------------------------------
+
+        if (
+            extracted.phone
+            and not lead_data.get("phone")
+        ):
+
+            lead_data["phone"] = (
+                extracted.phone
+            )
+
+        if (
+            extracted.name
+            and not lead_data.get("name")
+        ):
+
+            cleaned_name = (
+                str(extracted.name)
+                .strip()
+            )
+
+            if len(cleaned_name) >= 2:
+
+                lead_data["name"] = (
+                    cleaned_name
+                )
+
+        if extracted.requirements:
+
+            existing_requirement = str(
+                lead_data.get(
+                    "requirement",
+                    "",
+                )
+            ).strip()
+
+            if not existing_requirement:
+
+                lead_data["requirement"] = (
+                    extracted.requirements
+                )
+
+        context_data["lead_data"] = lead_data
+
+        has_name = bool(
+            str(
+                lead_data.get(
+                    "name",
+                    "",
+                )
+            ).strip()
+        )
+
+        has_phone = bool(
+            str(
+                lead_data.get(
+                    "phone",
+                    "",
+                )
+            ).strip()
+        )
+
+        # ---------------------------------------------------------------------
+        # AUTO FIELD ADVANCE
+        # ---------------------------------------------------------------------
+
+        if has_name and not has_phone:
+
+            context_data["next_field"] = "phone"
+
+            return fsm_state, context_data
+
+        if has_phone and not has_name:
+
+            context_data["next_field"] = "name"
+
+            return fsm_state, context_data
+
+        # ---------------------------------------------------------------------
+        # AUTO COMPLETE
+        # ---------------------------------------------------------------------
+
+        if is_lead_complete(
+                lead_data,
+                required_fields,
+        ):
+            context_data["next_field"] = None
+
+            context_data["retry_count"] = 0
+
+            context_data.pop(
+                "validation_error",
+                None,
+            )
+
+            logger.info(
+                "fsm_auto_capture_completed",
+                extra={
+                    "session_id": str(session.id),
+                    "lead_data": lead_data,
+                },
+            )
+
+            fsm_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=session,
+                    from_state=LeadFSMState.collecting,
+                    to_state=LeadFSMState.captured,
+                    event_type="lead_auto_captured",
+                    payload={
+                        "lead_keys": list(
+                            lead_data.keys()
+                        )
+                    },
+                ),
+            )
+
+            return fsm_state, context_data
+
+    # -------------------------------------------------------------------------
+    # CONFIRMING
+    # -------------------------------------------------------------------------
+
+    if fsm_state == LeadFSMState.confirming:
+
+        confirm = re.sub(
+            r"\s+",
+            " ",
+            normalized_message,
+        ).strip()
+
+        confirm = re.sub(
+            r"[^\w\s\u0C00-\u0C7F\u0900-\u097F\u0B80-\u0BFF\u0C80-\u0CFF]",
+            "",
+            confirm,
+        ).strip()
+
+        normalized_yes = {
+            str(v).strip().lower()
+            for v in YES_CONFIRMATIONS
+        }
+
+        normalized_no = {
+            str(v).strip().lower()
+            for v in NO_CONFIRMATIONS
+        }
+
+        if confirm in normalized_yes:
+
+            fsm_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=session,
+                    from_state=LeadFSMState.confirming,
+                    to_state=LeadFSMState.captured,
+                    event_type="lead_confirmed",
+                    payload={"intent": intent},
+                ),
+            )
+
+            return fsm_state, context_data
+
+        elif confirm in normalized_no:
+
+            context_data["lead_data"] = {}
+
+            context_data["next_field"] = (
+                required_fields[0]
+            )
+
+            context_data["retry_count"] = 0
+
+            context_data.pop(
+                "validation_error",
+                None,
+            )
+
+            fsm_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=session,
+                    from_state=LeadFSMState.confirming,
+                    to_state=LeadFSMState.collecting,
+                    event_type="lead_declined",
+                ),
+            )
+
+            return fsm_state, context_data
+
+        context_data[
+            "validation_error"
+        ] = "confirm_unclear"
+
+        retry_count = (
+            retry_engine.increment_retry(
+                retry_count
+            )
+        )
+
+        context_data[
+            "retry_count"
+        ] = retry_count
+
+        if (
+            retry_engine.retry_limit_reached(
+                retry_count
+            )
+        ):
+
+            context_data["lead_data"] = {}
+
+            context_data["next_field"] = (
+                required_fields[0]
+            )
+
+            context_data["retry_count"] = 0
+
+            fsm_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=session,
+                    from_state=LeadFSMState.confirming,
+                    to_state=LeadFSMState.collecting,
+                    event_type="lead_confirm_retry_reset",
+                ),
+            )
+
+            return fsm_state, context_data
+
+        return fsm_state, context_data
+
+
+
+    return fsm_state, context_data

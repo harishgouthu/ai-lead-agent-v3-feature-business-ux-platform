@@ -3446,21 +3446,33 @@ async def _handle_lead_fsm(
         # ---------------------------------------------------------------------
 
         if _is_lead_complete(
-            lead_data,
-            required_fields,
+                lead_data,
+                required_fields,
         ):
-
-            context_data["next_field"] = "confirm"
+            context_data["next_field"] = None
 
             context_data["retry_count"] = 0
+
+            context_data.pop(
+                "validation_error",
+                None,
+            )
+
+            logger.info(
+                "fsm_auto_capture_completed",
+                extra={
+                    "session_id": str(session.id),
+                    "lead_data": lead_data,
+                },
+            )
 
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
                     session=session,
                     from_state=LeadFSMState.collecting,
-                    to_state=LeadFSMState.confirming,
-                    event_type="all_fields_collected",
+                    to_state=LeadFSMState.captured,
+                    event_type="lead_auto_captured",
                     payload={
                         "lead_keys": list(
                             lead_data.keys()

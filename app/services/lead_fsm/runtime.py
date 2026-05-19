@@ -13,7 +13,7 @@ from app.db.models import (
     LeadFSMState,
 )
 
-from app.services.intent import IntentResult
+from app.services.intent.classifier  import IntentResult
 from app.services.fsm import (
     FSMTransitionRequest,
     transition_fsm,

@@ -22,9 +22,13 @@ from app.db.models import (
 from app.db.session import AsyncSessionLocal
 from app.schemas.chat import ChatResponse
 from app.services.intent.history import update_intent_history
-
+from app.services.lead_fsm.responses import build_fsm_assistant_response
 from app.services.orchestration.constants import INTENT_ALLOWED_CHUNK_TYPES, INJECTION_PATTERNS, SAFE_FALLBACK_MESSAGE
-from app.services.orchestration.helpers.guards import is_soft_cta_consent_message, is_greeting_only
+from app.services.orchestration.helpers.guards import (
+    is_soft_cta_consent_message,
+    is_greeting_only,
+    is_fsm_interrupting_question,
+)
 from app.services.orchestration.helpers.normalization import normalize_suggestions, normalize_phone, normalize_intent, \
     normalize_user_message
 from app.services.orchestration.helpers.response import empty_result_response
@@ -377,7 +381,7 @@ async def process_chat_message(
             session.context_data = context_data
 
             # ---------------- FSM ----------------
-            if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming} and _is_fsm_interrupting_question(final_intent, clean_message):
+            if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming} and is_fsm_interrupting_question(final_intent, clean_message):
                 context_data["fsm_paused_state"] = session.lead_fsm_state.value
                 session.lead_fsm_state, _ = await transition_fsm(
                     db,

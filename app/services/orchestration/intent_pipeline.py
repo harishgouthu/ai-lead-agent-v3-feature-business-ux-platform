@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from app.services.intent import (
+from app.services.intent.classifier import (
     semantic_classify_intent,
 )
 

@@ -3,7 +3,7 @@ from typing import Any
 from app.db.models import LeadFSMState
 
 
-def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, context_data: dict[str, Any]) -> str | None:
+def build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, context_data: dict[str, Any]) -> str | None:
     retry_count = int(context_data.get("retry_count", 0) or 0)
     validation_error = str(context_data.get("validation_error") or "")
     if fsm_state == LeadFSMState.collecting:

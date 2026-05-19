@@ -1,7 +1,7 @@
 import logging
 from typing import Any
 
-from app.services.intent import IntentResult
+from app.services.intent.classifier import IntentResult
 
 logger = logging.getLogger(__name__)
 

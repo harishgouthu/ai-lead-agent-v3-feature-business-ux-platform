@@ -110,7 +110,6 @@ def _normalize_vector(
 # ---------------------------------------------------
 # REAL BATCH EMBEDDING
 # ---------------------------------------------------
-
 def _embed_batch(
     texts: list[str],
 ) -> np.ndarray:
@@ -120,12 +119,12 @@ def _embed_batch(
     batch_start = time.perf_counter()
 
     # ---------------------------------------------------
-    # Cleanup + dedupe
+    # Cleanup ONLY
+    # NEVER dedupe here.
+    # Embedding count/order must remain stable.
     # ---------------------------------------------------
 
     cleaned_texts: list[str] = []
-
-    seen: set[str] = set()
 
     for text in texts:
 
@@ -133,11 +132,6 @@ def _embed_batch(
 
         if not cleaned:
             continue
-
-        if cleaned in seen:
-            continue
-
-        seen.add(cleaned)
 
         cleaned_texts.append(cleaned)
 
@@ -209,12 +203,12 @@ def _embed_batch(
             # ---------------------------------------------------
 
             if (
-                not response
+                response is None
                 or not hasattr(
                     response,
                     "embeddings",
                 )
-                or not response.embeddings
+                or response.embeddings is None
             ):
 
                 raise ValueError(
@@ -227,14 +221,16 @@ def _embed_batch(
             ):
 
                 raise ValueError(
-                    "Embedding count mismatch"
+                    f"Embedding count mismatch: "
+                    f"expected={len(current_batch)} "
+                    f"actual={len(response.embeddings)}"
                 )
 
             # ---------------------------------------------------
-            # Vector normalization
+            # Vector validation
             # ---------------------------------------------------
 
-            vectors = []
+            vectors: list[np.ndarray] = []
 
             for emb in response.embeddings:
 
@@ -244,20 +240,42 @@ def _embed_batch(
                     None,
                 )
 
+                if vector is None:
+
+                    raise ValueError(
+                        "Embedding vector missing"
+                    )
+
+                arr = np.asarray(
+                    vector,
+                    dtype=np.float32,
+                )
+
                 if (
-                    not vector
-                    or len(vector)
+                    arr.ndim != 1
+                    or arr.shape[0]
                     != EMBEDDING_DIM
                 ):
 
                     raise ValueError(
-                        "Invalid embedding dimension"
+                        f"Invalid embedding dimension: "
+                        f"{arr.shape}"
                     )
 
-                vectors.append(
-                    _normalize_vector(
-                        vector
-                    )
+                arr = _normalize_vector(arr)
+
+                vectors.append(arr)
+
+            # ---------------------------------------------------
+            # Final alignment safety
+            # ---------------------------------------------------
+
+            if len(vectors) != len(current_batch):
+
+                raise ValueError(
+                    f"Validated vector mismatch: "
+                    f"expected={len(current_batch)} "
+                    f"actual={len(vectors)}"
                 )
 
             SEMANTIC_EMBEDDINGS_AVAILABLE = True
@@ -289,31 +307,6 @@ def _embed_batch(
 
             SEMANTIC_EMBEDDINGS_AVAILABLE = False
 
-            # ---------------------------------------------------
-            # Adaptive batch shrinking
-            # ---------------------------------------------------
-
-            if len(current_batch) > 8:
-
-                reduced_size = max(
-                    8,
-                    len(current_batch) // 2,
-                )
-
-                logger.warning(
-                    "intent_embedding_batch_shrinking",
-                    extra={
-                        "old_batch_size": len(
-                            current_batch
-                        ),
-                        "new_batch_size": reduced_size,
-                    },
-                )
-
-                current_batch = current_batch[
-                    :reduced_size
-                ]
-
             sleep_time = min(
                 BASE_DELAY * (2 ** attempt),
                 10,
@@ -337,7 +330,7 @@ def _embed_batch(
     # Final degraded-mode fallback
     # ---------------------------------------------------
 
-    logger.exception(
+    logger.error(
         "intent_embedding_batch_failed",
         extra={
             "error": str(last_error),
@@ -354,7 +347,7 @@ def _embed_batch(
     )
 
     # ---------------------------------------------------
-    # Return safe zero vectors instead of crashing
+    # Return safe fallback vectors
     # ---------------------------------------------------
 
     return np.zeros(

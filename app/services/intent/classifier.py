@@ -547,6 +547,8 @@ async def initialize_intent_embeddings() -> None:
 
     global _INITIALIZED
 
+    EXPECTED_DIM = 3072
+
     # ---------------------------------------------------
     # Fast cache path
     # ---------------------------------------------------
@@ -574,7 +576,6 @@ async def initialize_intent_embeddings() -> None:
 
         # ---------------------------------------------------
         # Intents that should NEVER use semantic embeddings
-        # Deterministic routing is enough
         # ---------------------------------------------------
 
         DETERMINISTIC_ONLY_INTENTS = {
@@ -585,19 +586,13 @@ async def initialize_intent_embeddings() -> None:
         }
 
         # ---------------------------------------------------
-        # Flatten + deduplicate examples
+        # Flatten examples
         # ---------------------------------------------------
 
         all_cleaned_texts: list[str] = []
         intent_mapping: list[str] = []
 
-        seen_texts: set[str] = set()
-
         for intent, examples in INTENT_EXAMPLES.items():
-
-            # -----------------------------------
-            # Skip deterministic-only intents
-            # -----------------------------------
 
             if intent in DETERMINISTIC_ONLY_INTENTS:
                 continue
@@ -609,17 +604,9 @@ async def initialize_intent_embeddings() -> None:
                 if not cleaned:
                     continue
 
-                # -----------------------------------
-                # Deduplicate embeddings
-                # -----------------------------------
-
-                dedupe_key = f"{intent}:{cleaned}"
-
-                if dedupe_key in seen_texts:
-                    continue
-
-                seen_texts.add(dedupe_key)
-
+                # IMPORTANT:
+                # Never dedupe here.
+                # Positional alignment MUST remain stable.
                 all_cleaned_texts.append(cleaned)
 
                 intent_mapping.append(intent)
@@ -675,29 +662,32 @@ async def initialize_intent_embeddings() -> None:
                     },
                 )
 
-                # -----------------------------------
-                # Generate embeddings in executor
-                # -----------------------------------
+                # ---------------------------------------------------
+                # Generate embeddings
+                # ---------------------------------------------------
 
                 batch_embeddings = await loop.run_in_executor(
                     None,
                     lambda b=batch: embed_passages(b),
                 )
 
-                # -----------------------------------
-                # Safety validation
-                # -----------------------------------
+                # ---------------------------------------------------
+                # Validation
+                # ---------------------------------------------------
 
                 if (
-                        batch_embeddings is None
-                        or len(batch_embeddings) != len(batch)
+                    batch_embeddings is None
+                    or len(batch_embeddings) != len(batch)
                 ):
+
                     logger.error(
                         "intent_embedding_batch_mismatch",
                         extra={
                             "expected": len(batch),
-                            "actual": len(
-                                batch_embeddings or []
+                            "actual": (
+                                len(batch_embeddings)
+                                if batch_embeddings is not None
+                                else 0
                             ),
                         },
                     )
@@ -715,8 +705,30 @@ async def initialize_intent_embeddings() -> None:
                             dtype=np.float32,
                         )
 
-                        if arr.size == 0:
+                        # ---------------------------------------------------
+                        # Strong vector validation
+                        # ---------------------------------------------------
+
+                        if (
+                            arr.size == 0
+                            or arr.ndim != 1
+                            or arr.shape[0] != EXPECTED_DIM
+                        ):
+
+                            logger.warning(
+                                "invalid_intent_embedding_vector",
+                                extra={
+                                    "shape": getattr(
+                                        arr,
+                                        "shape",
+                                        None,
+                                    ),
+                                },
+                            )
+
                             continue
+
+                        arr = _normalize_vector(arr)
 
                         validated_embeddings.append(arr)
 
@@ -726,6 +738,10 @@ async def initialize_intent_embeddings() -> None:
                             "intent_embedding_vector_validation_failed"
                         )
 
+                # ---------------------------------------------------
+                # Empty batch safety
+                # ---------------------------------------------------
+
                 if not validated_embeddings:
 
                     logger.warning(
@@ -733,6 +749,24 @@ async def initialize_intent_embeddings() -> None:
                         extra={
                             "batch_size": len(batch),
                             "start_index": start_idx,
+                        },
+                    )
+
+                    continue
+
+                # ---------------------------------------------------
+                # Alignment safety
+                # ---------------------------------------------------
+
+                if len(validated_embeddings) != len(batch):
+
+                    logger.warning(
+                        "intent_embedding_partial_batch_loss",
+                        extra={
+                            "expected": len(batch),
+                            "validated": len(
+                                validated_embeddings
+                            ),
                         },
                     )
 

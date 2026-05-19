@@ -419,24 +419,25 @@ async def _handle_lead_fsm(
                 looks_like_requirement_or_buying_signal,
             )
         )
+        logger.info(
+            "fsm_extraction_debug",
+            extra={
+                "raw_value": raw_value,
+                "extracted_name": extracted.name,
+                "extracted_phone": extracted.phone,
+                "lead_data_before": lead_data,
+            },
+        )
 
         # ---------------------------------------------------------------------
         # SAFE ENTITY MERGE
         # ---------------------------------------------------------------------
 
-        if (
-            extracted.phone
-            and not lead_data.get("phone")
-        ):
-
+        if extracted.phone:
             lead_data["phone"] = (
                 extracted.phone
             )
-
-        if (
-            extracted.name
-            and not lead_data.get("name")
-        ):
+        if extracted.name:
 
             cleaned_name = (
                 str(extracted.name)
@@ -444,7 +445,6 @@ async def _handle_lead_fsm(
             )
 
             if len(cleaned_name) >= 2:
-
                 lead_data["name"] = (
                     cleaned_name
                 )

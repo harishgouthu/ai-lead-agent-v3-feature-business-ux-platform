@@ -2531,6 +2531,8 @@ def _get_required_fields(client: Client) -> list[str]:
 
 def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> bool:
     return all(str(lead_data.get(f, "")).strip() for f in required_fields)
+
+
 async def should_trigger_lead_flow(
     message: str,
     intent: str,
@@ -2696,7 +2698,7 @@ async def should_trigger_lead_flow(
         logger.info(
             "lead_trigger_blocked_information_query",
             extra={
-                "message": normalized_message,
+                "user_message": normalized_message,
                 "intent": normalized_intent,
             },
         )
@@ -2769,7 +2771,7 @@ async def should_trigger_lead_flow(
         logger.info(
             "lead_trigger_explicit_signal",
             extra={
-                "message": normalized_message,
+                "user_message": normalized_message,
                 "intent": normalized_intent,
             },
         )
@@ -2850,7 +2852,7 @@ async def should_trigger_lead_flow(
         logger.info(
             "lead_trigger_blocked_short_message",
             extra={
-                "message": normalized_message,
+                "user_message": normalized_message,
                 "intent": normalized_intent,
             },
         )
@@ -2976,6 +2978,7 @@ NO
         )
 
         return False
+
 # ── FSM handler ────────────────────────────────────────────────────────────────
 async def _handle_lead_fsm(
     db: AsyncSession,

@@ -7,6 +7,7 @@ import re
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.config import get_settings
 from app.db.models import (
     ChannelEnum,
     ChatMessage,
@@ -24,6 +25,7 @@ from app.services.orchestration.helpers.guards import (
     is_greeting_only,
     is_fsm_interrupting_question,
 )
+from app.services.orchestration.helpers.fsm_resume import is_fsm_resume_candidate
 from app.services.orchestration.helpers.normalization import normalize_phone, normalize_intent, \
     normalize_user_message
 from app.services.orchestration.helpers.response import empty_result_response
@@ -406,10 +408,24 @@ async def process_chat_message(
                 await db.flush()
 
             # 🔥 FSM RESUME HANDLING
+                logger.info(
+                    "fsm_paused",
+                    extra={
+                        "client_id": client_id,
+                        "session_id": session_id,
+                        "intent": final_intent,
+                        "paused_state": context_data.get("fsm_paused_state"),
+                        "next_field": context_data.get("fsm_paused_next_field"),
+                    },
+                )
+
             elif (
                     session.lead_fsm_state
                     == LeadFSMState.paused
                     and clean_message
+                    and is_fsm_resume_candidate(
+                clean_message
+            )
                     and not is_fsm_interrupting_question(
                 final_intent,
                 clean_message,
@@ -456,6 +472,17 @@ async def process_chat_message(
                 await db.flush()
 
             # 🔥 MAIN FSM HANDLER
+                logger.info(
+                    "fsm_resumed",
+                    extra={
+                        "client_id": client_id,
+                        "session_id": session_id,
+                        "intent": final_intent,
+                        "resumed_state": session.lead_fsm_state.value,
+                        "next_field": context_data.get("next_field"),
+                    },
+                )
+
             session.lead_fsm_state, context_data = (
                 await _handle_lead_fsm(
                     db=db,
@@ -630,6 +657,18 @@ async def process_chat_message(
                 )
                 await db.commit()
 
+                logger.info(
+                    "lead_capture_completed",
+                    extra={
+                        "client_id": client_id,
+                        "session_id": session_id,
+                        "lead_id": context_data.get("captured_lead_id"),
+                        "lead_type": context_data.get("lead_type"),
+                        "lead_score": context_data.get("lead_score"),
+                        "is_repeat": bool(existing_lead) if phone and name else None,
+                    },
+                )
+
                 if lead_row_for_notification:
                     try:
                         from app.services.notification import notify_lead_captured
@@ -671,6 +710,9 @@ async def process_chat_message(
 
             retrieved_chunks = []
             retrieved_chunk_ids = []
+            retrieval_timeout = float(
+                getattr(get_settings(), "RETRIEVAL_TIMEOUT", 8) or 8
+            )
 
             # Extract requirement context (single source of truth)
             canonical_lead_data = (
@@ -706,7 +748,7 @@ async def process_chat_message(
                                 requirement_context=requirement_context,
                             ),
                         ),
-                        timeout=5,
+                        timeout=retrieval_timeout,
                     )
 
                     retrieval_trace_id = retrieval.trace_id if retrieval else None
@@ -741,6 +783,8 @@ async def process_chat_message(
                             "client_id": client_id,
                             "session_id": session_id,
                             "intent": final_intent,
+                            "timeout_seconds": retrieval_timeout,
+                            "query": retrieval_query,
                         },
                     )
                 except Exception:
@@ -819,6 +863,18 @@ async def process_chat_message(
 
             llm_skipped = (
                 response_result.llm_skipped
+            )
+
+            logger.info(
+                "response_pipeline_completed",
+                extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
+                    "intent": final_intent,
+                    "llm_skipped": llm_skipped,
+                    "weak_retrieval": response_result.weak_retrieval,
+                    "retrieved_chunks": len(retrieved_chunks),
+                },
             )
 
 

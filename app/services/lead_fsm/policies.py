@@ -48,7 +48,7 @@ YES_CONFIRMATIONS = {
 }
 NO_CONFIRMATIONS = {
     "no", "n", "edit", "change", "cancel",
-    "kaadu", "vaddu", "కాదు", "వద్దు",
+    "kaadu", "vaddu", "ಕాదు", "కాదు", "వద్దు",
     "nahi", "नहीं",
     "illa", "இல்லை",
     "beda", "ಬೇಡ",

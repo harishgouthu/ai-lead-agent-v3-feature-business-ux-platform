@@ -1502,11 +1502,17 @@ def _keyword_match(
     if not text or not keyword:
         return False
 
-    # Native-script keywords and phrases must work in mixed-script messages.
-    # Word-boundary regexes are unreliable across Indic scripts, so use exact
-    # normalized substring matching for any non-ASCII keyword.
+    # Native-script phrases must work in mixed-script messages, but single
+    # tokens need script-aware boundaries so "मत" does not match "कीमत".
     if _has_non_ascii(keyword):
-        return keyword in text
+        if " " in keyword:
+            return keyword in text
+        return bool(
+            re.search(
+                rf"(?<![\w\u0900-\u0D7F]){re.escape(keyword)}(?![\w\u0900-\u0D7F])",
+                text,
+            )
+        )
 
     # Multi-word Romanized phrases should match naturally inside mixed text.
     if " " in keyword:

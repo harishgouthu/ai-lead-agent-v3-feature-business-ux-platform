@@ -20,6 +20,8 @@ DISALLOWED_ENTITIES = {
     "fake company",
     "guaranteed returns",
     "100% guaranteed",
+    "100% returns",
+    "guarantees 100% returns",
 }
 
 SOFT_GROUNDED_INTENTS = {
@@ -209,6 +211,15 @@ def validate_response(
             confidence_tier="blocked",
         )
 
+    # Block responses that drift into native Indic scripts when the active
+    # user language is English, even for soft intents.
+    if user_language == "en" and _has_native_script(text):
+        return ResponseValidationResult(
+            text=empty_result_fallback,
+            blocked_reason="language_drift",
+            confidence_tier="unsafe",
+        )
+
     # ─────────────────────────────────────
     # 🔍 RETRIEVAL ANALYSIS
     # ─────────────────────────────────────
@@ -257,17 +268,6 @@ def validate_response(
     # ─────────────────────────────────────
     # 🔴 LANGUAGE DRIFT
     # ─────────────────────────────────────
-    if (
-        user_language == "en"
-        and _has_native_script(text)
-        and normalized_intent in STRICT_INTENTS
-    ):
-        return ResponseValidationResult(
-            text=empty_result_fallback,
-            blocked_reason="language_drift",
-            confidence_tier="unsafe",
-        )
-
     # ─────────────────────────────────────
     # 🔴 GENERIC AI FALLBACK
     # ─────────────────────────────────────

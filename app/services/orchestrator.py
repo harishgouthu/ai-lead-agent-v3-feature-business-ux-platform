@@ -551,51 +551,62 @@ async def process_chat_message(
                 )
 
                 try:
-                    session.lead_fsm_state = (
-                        LeadFSMState(paused_state)
-                    )
+                    target_state = LeadFSMState(paused_state)
                 except Exception:
-                    session.lead_fsm_state = (
-                        LeadFSMState.collecting
-                    )
+                    target_state = LeadFSMState.collecting
 
-                context_data["next_field"] = (
-                    paused_next_field
+                session.lead_fsm_state, _ = await transition_fsm(
+                    db,
+                    FSMTransitionRequest(
+                        session=session,
+                        from_state=LeadFSMState.paused,
+                        to_state=target_state,
+                        event_type="lead_flow_resumed",
+                        payload={
+                            "intent": final_intent,
+                        },
+                    ),
                 )
 
-                context_data["fsm_paused"] = False
+            context_data["next_field"] = (
+                paused_next_field
+            )
 
-                context_data.pop(
-                    "fsm_paused_state",
-                    None,
-                )
+            context_data.pop(
+                "fsm_paused",
+                None,
+            )
 
-                context_data.pop(
-                    "fsm_paused_next_field",
-                    None,
-                )
+            context_data.pop(
+                "fsm_paused_state",
+                None,
+            )
 
-                context_data.pop(
-                    "fsm_paused_at",
-                    None,
-                )
+            context_data.pop(
+                "fsm_paused_next_field",
+                None,
+            )
 
-                session.context_data = context_data
+            context_data.pop(
+                "fsm_paused_at",
+                None,
+            )
 
-                await db.flush()
+            session.context_data = context_data
+
+            await db.flush()
 
             # 🔥 MAIN FSM HANDLER
-                logger.info(
-                    "fsm_resumed",
-                    extra={
-                        "client_id": client_id,
-                        "session_id": session_id,
-                        "intent": final_intent,
-                        "resumed_state": session.lead_fsm_state.value,
-                        "next_field": context_data.get("next_field"),
-                    },
-                )
-
+            logger.info(
+                "fsm_resumed",
+                extra={
+                    "client_id": client_id,
+                    "session_id": session_id,
+                    "intent": final_intent,
+                    "resumed_state": session.lead_fsm_state.value,
+                    "next_field": context_data.get("next_field"),
+                },
+            )
             session.lead_fsm_state, context_data = (
                 await _handle_lead_fsm(
                     db=db,

@@ -51,6 +51,11 @@ VALID_STATE_TRANSITIONS: dict[LeadFSMState, set[LeadFSMState]] = {
         LeadFSMState.collecting,   # user declined → re-collect
         LeadFSMState.idle,         # reset on non-lead intent
     },
+    LeadFSMState.paused: {
+        LeadFSMState.collecting,
+        LeadFSMState.confirming,
+        LeadFSMState.idle,
+    },
     LeadFSMState.captured: set(),  # terminal — no further transitions
 }
 

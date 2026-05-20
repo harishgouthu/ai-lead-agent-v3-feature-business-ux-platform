@@ -640,23 +640,117 @@ def _should_skip_retrieval(
         return True
     return False
 
-
 async def _persist_user_message(
     db: AsyncSession,
     *,
     session_id: str,
     clean_message: str,
+    request_fingerprint: str,
 ) -> ChatMessage:
-    user_message = ChatMessage(
-        session_id=session_id,
-        role=MessageRole.user,
-        content=clean_message,
-        tokens_used=token_count(clean_message),
-    )
-    db.add(user_message)
-    await db.flush()
-    return user_message
 
+    normalized_message = (
+        clean_message.strip()
+    )
+
+    idempotency_source = "\x1f".join(
+        [
+            "user_message",
+            session_id,
+            request_fingerprint,
+            normalized_message.lower(),
+        ]
+    )
+
+    idempotency_key = hashlib.sha256(
+        idempotency_source.encode("utf-8")
+    ).hexdigest()
+
+    existing_message = (
+        await db.execute(
+            select(ChatMessage)
+            .where(
+                ChatMessage.idempotency_key
+                == idempotency_key
+            )
+            .limit(1)
+        )
+    ).scalars().first()
+
+    if existing_message is not None:
+
+        logger.info(
+            "duplicate_user_message_reused",
+            extra=_log_extra(
+                session_id=session_id,
+                fingerprint=request_fingerprint[:12],
+                message_id=existing_message.id,
+            ),
+        )
+
+        return existing_message
+
+    try:
+
+        async with db.begin_nested():
+
+            user_message = ChatMessage(
+                session_id=session_id,
+                role=MessageRole.user,
+                content=normalized_message,
+                tokens_used=token_count(
+                    normalized_message
+                ),
+                created_at=datetime.now(
+                    timezone.utc
+                ),
+                idempotency_key=idempotency_key,
+            )
+
+            db.add(user_message)
+
+            await db.flush()
+
+            return user_message
+
+    except IntegrityError as exc:
+
+        logger.warning(
+            "duplicate_user_message_blocked",
+            extra=_log_extra(
+                session_id=session_id,
+                fingerprint=request_fingerprint[:12],
+                error_type=type(exc).__name__,
+            ),
+        )
+
+        existing_message = (
+            await db.execute(
+                select(ChatMessage)
+                .where(
+                    ChatMessage.idempotency_key
+                    == idempotency_key
+                )
+                .limit(1)
+            )
+        ).scalars().first()
+
+        if existing_message is not None:
+            return existing_message
+
+        raise
+
+    except SQLAlchemyError as exc:
+
+        logger.exception(
+            "user_message_persistence_failed",
+            extra=_log_extra(
+                session_id=session_id,
+                fingerprint=request_fingerprint[:12],
+                error_type=type(exc).__name__,
+            ),
+        )
+
+        raise
 
 async def _expire_paused_fsm_if_needed(
     db: AsyncSession,

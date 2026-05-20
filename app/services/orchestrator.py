@@ -11,7 +11,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -361,50 +361,160 @@ async def _add_assistant_message_once(
     dedupe_window_seconds: int,
     max_chars: int,
 ) -> bool:
+
     sanitized_text = _sanitize_assistant_text(
         assistant_text,
         fallback=SAFE_FALLBACK_MESSAGE,
         max_chars=max_chars,
     )
+
     now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(seconds=dedupe_window_seconds)
-    existing_message_id = (
-        await db.execute(
-            select(ChatMessage.id)
-            .where(
-                ChatMessage.session_id == session_id,
-                ChatMessage.role == MessageRole.assistant,
-                ChatMessage.content == sanitized_text,
-                ChatMessage.created_at >= cutoff,
-            )
-            .order_by(ChatMessage.id.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
 
-    if existing_message_id is not None:
-        return False
+    cutoff = now - timedelta(
+        seconds=dedupe_window_seconds
+    )
 
-    idempotency_bucket = int(now.timestamp() // max(1, dedupe_window_seconds))
+    # 🔥 deterministic replay-safe idempotency bucket
+    idempotency_bucket = int(
+        now.timestamp()
+        // max(1, dedupe_window_seconds)
+    )
+
+    text_hash = hashlib.sha256(
+        sanitized_text.encode("utf-8")
+    ).hexdigest()
+
     idempotency_source = "\x1f".join(
         [
             session_id,
             request_fingerprint,
             stage,
             str(idempotency_bucket),
-            hashlib.sha256(sanitized_text.encode("utf-8")).hexdigest(),
+            text_hash,
         ]
     )
-    db.add(
-        ChatMessage(
-            session_id=session_id,
-            role=MessageRole.assistant,
-            content=sanitized_text,
-            tokens_used=token_count(sanitized_text),
-            idempotency_key=hashlib.sha256(idempotency_source.encode("utf-8")).hexdigest(),
+
+    idempotency_key = hashlib.sha256(
+        idempotency_source.encode("utf-8")
+    ).hexdigest()
+
+    # 🔥 primary dedupe via idempotency key
+    existing_message_id = (
+        await db.execute(
+            select(ChatMessage.id)
+            .where(
+                ChatMessage.idempotency_key
+                == idempotency_key
+            )
+            .limit(1)
         )
+    ).scalar_one_or_none()
+
+    if existing_message_id is not None:
+
+        logger.info(
+            "assistant_message_duplicate_skipped",
+            extra=_log_extra(
+                session_id=session_id,
+                stage=stage,
+                fingerprint=request_fingerprint[:12],
+            ),
+        )
+
+        return False
+
+    # 🔥 secondary content-window dedupe
+    recent_duplicate_message_id = (
+        await db.execute(
+            select(ChatMessage.id)
+            .where(
+                ChatMessage.session_id
+                == session_id,
+                ChatMessage.role
+                == MessageRole.assistant,
+                ChatMessage.content
+                == sanitized_text,
+                ChatMessage.created_at
+                >= cutoff,
+            )
+            .order_by(
+                ChatMessage.id.desc()
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if recent_duplicate_message_id is not None:
+
+        logger.info(
+            "assistant_message_content_duplicate_skipped",
+            extra=_log_extra(
+                session_id=session_id,
+                stage=stage,
+                fingerprint=request_fingerprint[:12],
+            ),
+        )
+
+        return False
+
+    try:
+
+        # 🔥 nested transaction protects outer orchestration state
+        async with db.begin_nested():
+
+            db.add(
+                ChatMessage(
+                    session_id=session_id,
+                    role=MessageRole.assistant,
+                    content=sanitized_text,
+                    tokens_used=token_count(
+                        sanitized_text
+                    ),
+                    created_at=now,
+                    idempotency_key=idempotency_key,
+                )
+            )
+
+            await db.flush()
+
+    except IntegrityError as exc:
+
+        logger.warning(
+            "assistant_message_duplicate_blocked",
+            extra=_log_extra(
+                session_id=session_id,
+                stage=stage,
+                fingerprint=request_fingerprint[:12],
+                error_type=type(exc).__name__,
+            ),
+        )
+
+        return False
+
+    except SQLAlchemyError as exc:
+
+        logger.exception(
+            "assistant_message_persistence_failed",
+            extra=_log_extra(
+                session_id=session_id,
+                stage=stage,
+                fingerprint=request_fingerprint[:12],
+                error_type=type(exc).__name__,
+            ),
+        )
+
+        raise
+
+    logger.info(
+        "assistant_message_persisted",
+        extra=_log_extra(
+            session_id=session_id,
+            stage=stage,
+            fingerprint=request_fingerprint[:12],
+            idempotency_key=idempotency_key[:16],
+        ),
     )
-    await db.flush()
+
     return True
 
 
@@ -1438,14 +1548,16 @@ async def _handle_captured_lead(
         db,
         session_id=session_id,
         assistant_text=assistant_text,
-        request_fingerprint=request_fingerprint
-        or hashlib.sha256(f"{session_id}:captured".encode("utf-8")).hexdigest(),
+        request_fingerprint=request_fingerprint,
         stage="lead_capture",
         dedupe_window_seconds=_settings_int(
             "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
             _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
         ),
-        max_chars=max_response_chars,
+        max_chars=_settings_int(
+            "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
+            _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
+        ),
     )
 
     await _commit_shielded(db)
@@ -1466,7 +1578,6 @@ async def _handle_captured_lead(
             assistant_inserted=assistant_inserted,
         ),
     )
-
     # 🔥 notification deduplication
     notification_sent = bool(
         state.context_data.get(

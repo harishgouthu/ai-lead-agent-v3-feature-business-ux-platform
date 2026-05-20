@@ -121,6 +121,7 @@ class LeadFSMState(str, enum.Enum):
     collecting = "COLLECTING"
     confirming = "CONFIRMING"
     captured   = "CAPTURED"
+    paused     = "PAUSED"
 
 
 class LeadStatus(str, enum.Enum):

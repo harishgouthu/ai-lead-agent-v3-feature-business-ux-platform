@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 import re
 
@@ -73,6 +74,91 @@ stage_engine = ConversationStageEngine()
 trust_engine = TrustEngine()
 cta_policy = CTAEligibilityPolicy()
 contextual_cta_engine = ContextualCTAEngine()
+
+_TRANSIENT_CONTEXT_KEYS = {
+    "frustration_detected",
+}
+
+
+def _utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _is_fsm_pause_expired(context_data: dict, timeout_minutes: int) -> bool:
+    paused_at = _parse_datetime(context_data.get("fsm_paused_at"))
+    if not paused_at:
+        return True
+    age_seconds = (datetime.now(timezone.utc) - paused_at).total_seconds()
+    return age_seconds > max(1, int(timeout_minutes or 30)) * 60
+
+
+def _clear_paused_fsm_context(context_data: dict) -> dict:
+    context_data["fsm_paused"] = False
+    context_data.pop("fsm_paused_state", None)
+    context_data.pop("fsm_paused_next_field", None)
+    context_data.pop("fsm_paused_at", None)
+    context_data.pop("next_field", None)
+    context_data.pop("validation_error", None)
+    context_data.pop("retry_count", None)
+    return context_data
+
+
+def _append_once(text: str, addition: str) -> str:
+    base = str(text or "").rstrip()
+    suffix = str(addition or "").strip()
+    if not suffix or suffix.lower() in base.lower():
+        return base
+    return f"{base}\n\n{suffix}" if base else suffix
+
+
+def cleanup_transient_context(context_data: dict, *, fsm_state: LeadFSMState | None) -> dict:
+    cleaned = dict(context_data or {})
+    is_active_fsm = fsm_state in {
+        LeadFSMState.collecting,
+        LeadFSMState.confirming,
+        LeadFSMState.paused,
+    }
+
+    for key in _TRANSIENT_CONTEXT_KEYS:
+        cleaned.pop(key, None)
+
+    if not is_active_fsm:
+        for key in (
+            "validation_error",
+            "retry_count",
+            "fsm_paused_state",
+            "fsm_paused_next_field",
+            "fsm_paused_at",
+        ):
+            cleaned.pop(key, None)
+
+    history = list(cleaned.get("retrieval_topic_history") or [])
+    cleaned["retrieval_topic_history"] = history[-4:]
+
+    topic_memory = dict(cleaned.get("topic_memory") or {})
+    if topic_memory:
+        topic_memory["recent_topics"] = list(topic_memory.get("recent_topics") or [])[-8:]
+        topic_memory["recommendations"] = list(topic_memory.get("recommendations") or [])[-5:]
+        graph = dict(topic_memory.get("graph") or {})
+        topic_memory["graph"] = {
+            key: list(value or [])[-6:]
+            for key, value in list(graph.items())[-8:]
+        }
+        cleaned["topic_memory"] = topic_memory
+
+    return cleaned
 
 async def process_chat_message(
     db: AsyncSession,
@@ -359,6 +445,27 @@ async def process_chat_message(
             context_data = dict(session.context_data or {})
             context_data.setdefault("lead_data", {})
 
+            if (
+                session.lead_fsm_state == LeadFSMState.paused
+                and context_data.get("fsm_paused")
+                and _is_fsm_pause_expired(
+                    context_data,
+                    getattr(get_settings(), "FSM_PAUSE_TIMEOUT_MINUTES", 30),
+                )
+            ):
+                context_data = _clear_paused_fsm_context(context_data)
+                context_data["lead_data"] = {}
+                session.lead_fsm_state = LeadFSMState.idle
+                session.context_data = context_data
+                await db.flush()
+                logger.info(
+                    "fsm_pause_expired",
+                    extra={
+                        "client_id": client_id,
+                        "session_id": session_id,
+                    },
+                )
+
             # 🔥 FSM INTERRUPTION HANDLING
             if (
                     session.lead_fsm_state
@@ -384,6 +491,7 @@ async def process_chat_message(
 
                 # mark paused
                 context_data["fsm_paused"] = True
+                context_data["fsm_paused_at"] = _utcnow_iso()
 
                 session.context_data = context_data
 
@@ -464,6 +572,11 @@ async def process_chat_message(
 
                 context_data.pop(
                     "fsm_paused_next_field",
+                    None,
+                )
+
+                context_data.pop(
+                    "fsm_paused_at",
                     None,
                 )
 
@@ -645,6 +758,10 @@ async def process_chat_message(
                 context_data.pop("next_field", None)
                 context_data.pop("validation_error", None)
                 session.lead_fsm_state = LeadFSMState.idle
+                context_data = cleanup_transient_context(
+                    context_data,
+                    fsm_state=session.lead_fsm_state,
+                )
                 session.context_data = context_data
 
                 db.add(
@@ -713,6 +830,8 @@ async def process_chat_message(
             retrieval_timeout = float(
                 getattr(get_settings(), "RETRIEVAL_TIMEOUT", 8) or 8
             )
+            retrieval_timed_out = False
+            weak_retrieval = False
 
             # Extract requirement context (single source of truth)
             canonical_lead_data = (
@@ -723,7 +842,8 @@ async def process_chat_message(
             lead_data = dict(canonical_lead_data)
             requirement_context = str(lead_data.get("requirement") or "").strip()
 
-            history_seed = context_data.get("retrieval_topic_history") or []
+            history_seed = list(context_data.get("retrieval_topic_history") or [])[-4:]
+            context_data["retrieval_topic_history"] = history_seed
             if fsm_paused_for_retrieval:
                 retrieval_query = clean_message
             else:
@@ -777,6 +897,10 @@ async def process_chat_message(
                         )
 
                 except asyncio.TimeoutError:
+                    retrieved_chunks = []
+                    retrieved_chunk_ids = []
+                    retrieval_timed_out = True
+                    weak_retrieval = True
                     logger.exception(
                         "retrieval_timeout",
                         extra={
@@ -797,10 +921,11 @@ async def process_chat_message(
                         },
                     )
 
-            weak_retrieval = is_weak_retrieval(
-                retrieved_chunks,
-                final_intent,
-            )
+            if not weak_retrieval:
+                weak_retrieval = retrieval_timed_out or is_weak_retrieval(
+                    retrieved_chunks,
+                    final_intent,
+                )
 
             # 🔥 FETCH LAST MESSAGES FOR CONTEXT (FIX)
             history = (
@@ -915,17 +1040,6 @@ async def process_chat_message(
                 if not assistant_text:
                     assistant_text = empty_result_response(final_intent, client_name)
 
-            if (
-                final_intent == "product_inquiry"
-                and session.lead_fsm_state == LeadFSMState.idle
-                and context_data.get("lead_score", 0) >= 60
-                and not context_data.get("awaiting_soft_cta_consent")
-            ):
-                assistant_text += "\n\nWould you like our team to contact you with the best options?"
-
-            if context_data.get("lead_type") == "HOT":
-                assistant_text += "\n\nWe can connect you immediately if you'd like."
-
             validation = validate_response(
                 candidate_text=assistant_text,
                 user_language=str(context_data.get("user_language", "en")),
@@ -940,6 +1054,23 @@ async def process_chat_message(
                 )
             assistant_text = validation.text
 
+            if (
+                final_intent == "product_inquiry"
+                and session.lead_fsm_state == LeadFSMState.idle
+                and context_data.get("lead_score", 0) >= 60
+                and not context_data.get("awaiting_soft_cta_consent")
+            ):
+                assistant_text = _append_once(
+                    assistant_text,
+                    "Would you like our team to contact you with the best options?",
+                )
+
+            if context_data.get("lead_type") == "HOT":
+                assistant_text = _append_once(
+                    assistant_text,
+                    "We can connect you immediately if you'd like.",
+                )
+
             # ---------------- SAVE ----------------
             db.add(
                 ChatMessage(
@@ -951,6 +1082,10 @@ async def process_chat_message(
             )
 
             # ---------------- CONTEXT PERSISTENCE ----------------
+            context_data = cleanup_transient_context(
+                context_data,
+                fsm_state=session.lead_fsm_state,
+            )
             session.context_data = context_data
             await db.commit()
 

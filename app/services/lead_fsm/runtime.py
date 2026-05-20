@@ -39,6 +39,74 @@ from app.services.policies.lead_policy import should_trigger_lead_flow, looks_li
 
 logger = logging.getLogger(__name__)
 
+flow_engine = LeadFlowDecisionEngine()
+extraction_engine = LeadExtractionEngine()
+validation_engine = LeadValidationEngine()
+retry_engine = LeadRetryEngine()
+recovery_engine = LeadRecoveryEngine()
+
+
+def _merge_requirement(existing: str | None, new_value: str | None, limit: int = 5) -> str | None:
+    new_requirement = re.sub(r"\s+", " ", str(new_value or "")).strip()
+    if not new_requirement:
+        return str(existing or "").strip() or None
+
+    parts: list[str] = []
+    seen: set[str] = set()
+
+    for raw_part in str(existing or "").split("|"):
+        part = re.sub(r"\s+", " ", raw_part).strip()
+        if not part:
+            continue
+        key = part.lower()
+        if key not in seen:
+            parts.append(part)
+            seen.add(key)
+
+    key = new_requirement.lower()
+    if key not in seen:
+        parts.append(new_requirement)
+
+    return " | ".join(parts[-limit:])
+
+
+def _extract_trigger_name(raw_value: str) -> str | None:
+    match = re.search(
+        r"\b(?:call me|contact me|callback|call back)\s+([A-Za-z][A-Za-z' -]{1,48})\b",
+        str(raw_value or ""),
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return None
+
+    candidate = match.group(1).strip(" .,!?")
+    candidate = re.sub(
+        r"\b(?:today|tomorrow|morning|afternoon|evening|night|please|pls)\b.*$",
+        "",
+        candidate,
+        flags=re.IGNORECASE,
+    ).strip(" .,!?")
+
+    if not candidate or len(candidate.split()) > 3:
+        return None
+
+    if not extraction_engine._is_valid_name_candidate(candidate):
+        return None
+
+    return candidate.title()
+
+
+def _has_initial_lead_detail(raw_value: str) -> bool:
+    return bool(
+        extraction_engine.extract_phone(raw_value, normalize_phone)
+        or extraction_engine.extract_email(raw_value)
+        or re.search(
+            r"\b(?:my name is|i am|this is|naa peru|mera naam|en peyar|nanna hesaru)\s+",
+            str(raw_value or ""),
+            flags=re.IGNORECASE,
+        )
+    )
+
 async def _handle_lead_fsm(
     db: AsyncSession,
     session: ChatSession,
@@ -121,8 +189,6 @@ async def _handle_lead_fsm(
     if not normalized_message:
         return fsm_state, context_data
 
-    flow_engine = LeadFlowDecisionEngine()
-
     # -------------------------------------------------------------------------
     # SAFE GREETING HANDLING
     # -------------------------------------------------------------------------
@@ -179,20 +245,6 @@ async def _handle_lead_fsm(
         )
 
         context_data["lead_data"] = {}
-
-    extraction_engine = (
-        LeadExtractionEngine()
-    )
-
-    validation_engine = (
-        LeadValidationEngine()
-    )
-
-    retry_engine = LeadRetryEngine()
-
-    recovery_engine = (
-        LeadRecoveryEngine()
-    )
 
     # -------------------------------------------------------------------------
     # RECOVERY ENGINE
@@ -309,6 +361,16 @@ async def _handle_lead_fsm(
     if (
         not should_start_flow
         and fsm_state == LeadFSMState.idle
+        and _has_initial_lead_detail(raw_value)
+    ):
+
+        should_start_flow = True
+
+        lead_trigger_source = "initial_lead_detail"
+
+    if (
+        not should_start_flow
+        and fsm_state == LeadFSMState.idle
         and any(
             phrase in normalized_message
             for phrase in EXPLICIT_LEAD_PHRASES
@@ -402,8 +464,10 @@ async def _handle_lead_fsm(
         )
 
         context.reset(required_fields[0])
-
-        return fsm_state, context.to_dict()
+        context_data = context.to_dict()
+        context_data.setdefault("lead_data", {})
+        lead_data = dict(context_data.get("lead_data") or {})
+        retry_count = 0
 
     # -------------------------------------------------------------------------
     # COLLECTING
@@ -449,20 +513,16 @@ async def _handle_lead_fsm(
                     cleaned_name
                 )
 
+        if not lead_data.get("name"):
+            trigger_name = _extract_trigger_name(raw_value)
+            if trigger_name:
+                lead_data["name"] = trigger_name
+
         if extracted.requirements:
-
-            existing_requirement = str(
-                lead_data.get(
-                    "requirement",
-                    "",
-                )
-            ).strip()
-
-            if not existing_requirement:
-
-                lead_data["requirement"] = (
-                    extracted.requirements
-                )
+            lead_data["requirement"] = _merge_requirement(
+                lead_data.get("requirement"),
+                extracted.requirements,
+            )
 
         context_data["lead_data"] = lead_data
 

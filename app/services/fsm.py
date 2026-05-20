@@ -43,6 +43,7 @@ VALID_STATE_TRANSITIONS: dict[LeadFSMState, set[LeadFSMState]] = {
     },
     LeadFSMState.collecting: {
         LeadFSMState.confirming,
+        LeadFSMState.paused,
         LeadFSMState.idle,         # reset on non-lead intent
     },
     LeadFSMState.confirming: {

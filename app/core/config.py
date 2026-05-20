@@ -78,6 +78,7 @@ class Settings(BaseSettings):
 
     SESSION_TIMEOUT_HOURS: int = Field(default=24)
     RETRIEVAL_TIMEOUT: float = Field(default=8.0)
+    FSM_PAUSE_TIMEOUT_MINUTES: int = Field(default=30)
 
     # ── Supabase Storage ─────────────────────────────────────
     supabase_url: str = Field(default="")

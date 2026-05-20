@@ -4,38 +4,32 @@ import asyncio
 import logging
 import re
 
-from sqlalchemy import Integer, cast, func, select
-from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import (
-    Analytics,
     ChannelEnum,
     ChatMessage,
-    ChatSession,
     Client,
     Lead,
-    LeadCaptureMode,
     LeadFSMState,
     MessageRole,
-   TelegramIntegration,
 )
-from app.db.session import AsyncSessionLocal
 from app.schemas.chat import ChatResponse
 from app.services.intent.history import update_intent_history
 from app.services.lead_fsm.responses import build_fsm_assistant_response
-from app.services.orchestration.constants import INTENT_ALLOWED_CHUNK_TYPES, INJECTION_PATTERNS, SAFE_FALLBACK_MESSAGE
+from app.services.orchestration.constants import SAFE_FALLBACK_MESSAGE
 from app.services.orchestration.helpers.guards import (
     is_soft_cta_consent_message,
     is_greeting_only,
     is_fsm_interrupting_question,
 )
-from app.services.orchestration.helpers.normalization import normalize_suggestions, normalize_phone, normalize_intent, \
+from app.services.orchestration.helpers.normalization import normalize_phone, normalize_intent, \
     normalize_user_message
 from app.services.orchestration.helpers.response import empty_result_response
 from app.services.orchestration.helpers.retrieval import build_retrieval_query, is_weak_retrieval
 from app.services.policies.intent_policy import apply_intent_correction
 from app.services.policies.lead_policy import compute_lead_score
-from app.services.prompting import PromptComposer, PromptContext
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.llm import complete, token_count
 from app.services.prompting.builders import _build_prompt
@@ -49,24 +43,8 @@ from app.services.conversation_intelligence import (
     TopicMemoryEngine,
     TrustEngine,
 )
-from app.services.lead_fsm import (
-    LeadCollectionCoordinator,
-    LeadConfirmationEngine,
-    LeadConsentEngine,
-    LeadExtractionEngine,
-    LeadFlowDecisionEngine,
-    LeadFSMContext,
-    LeadInterruptionEngine,
-    LeadRecoveryEngine,
-    LeadRetryEngine,
-    LeadTransitionEngine,
-    LeadValidationEngine,
-)
-from app.services.lead_fsm.policies import EXPLICIT_LEAD_PHRASES, GREETING_MESSAGES, NO_CONFIRMATIONS, QUESTION_INTENTS, YES_CONFIRMATIONS
+from app.services.lead_fsm.policies import NO_CONFIRMATIONS, YES_CONFIRMATIONS
 
-from app.services.language_intelligence import (
-    LanguageIntelligenceEngine,
-)
 from app.services.control_router import route_control_message
 from app.services.response_validation import validate_response
 from app.services.orchestration.session_pipeline import (
@@ -82,15 +60,17 @@ from app.services.lead_fsm.runtime import (
     _handle_lead_fsm,
 )
 
-from app.services.language_helpers import (
-    detect_script_style,
-    detect_user_language,
-)
 logger = logging.getLogger(__name__)
 
 session_pipeline = SessionPipeline()
 intent_pipeline = IntentPipeline()
 response_pipeline = ResponsePipeline()
+topic_memory_engine = TopicMemoryEngine()
+emotional_engine = EmotionalIntelligenceEngine()
+stage_engine = ConversationStageEngine()
+trust_engine = TrustEngine()
+cta_policy = CTAEligibilityPolicy()
+contextual_cta_engine = ContextualCTAEngine()
 
 async def process_chat_message(
     db: AsyncSession,
@@ -265,7 +245,6 @@ async def process_chat_message(
 
             intent_history = update_intent_history(context_data, final_intent)
             context_data["requirement_profile"] = extract_structured_requirement(clean_message)
-            topic_memory_engine = TopicMemoryEngine()
             context_data = topic_memory_engine.update(
                 context_data=context_data,
                 message=clean_message,
@@ -311,12 +290,6 @@ async def process_chat_message(
 
             # 🔥 OPTIONAL (helps analytics later)
             context_data["last_intent"] = final_intent
-
-            emotional_engine = EmotionalIntelligenceEngine()
-            stage_engine = ConversationStageEngine()
-            trust_engine = TrustEngine()
-            cta_policy = CTAEligibilityPolicy()
-            contextual_cta_engine = ContextualCTAEngine()
 
             emotion = emotional_engine.analyze(clean_message)
             frustration_detected = emotion.frustration
@@ -379,59 +352,176 @@ async def process_chat_message(
                 trust=trust_metrics,
             )
             session.context_data = context_data
-
             # ---------------- FSM ----------------
-            if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming} and is_fsm_interrupting_question(final_intent, clean_message):
-                context_data["fsm_paused_state"] = session.lead_fsm_state.value
-                session.lead_fsm_state, _ = await transition_fsm(
-                    db,
-                    FSMTransitionRequest(
-                        session=session,
-                        from_state=session.lead_fsm_state,
-                        to_state=LeadFSMState.idle,
-                        event_type="lead_flow_paused_user_interruption",
-                        payload={"intent": final_intent},
-                    ),
+
+            context_data = dict(session.context_data or {})
+            context_data.setdefault("lead_data", {})
+
+            # 🔥 FSM INTERRUPTION HANDLING
+            if (
+                    session.lead_fsm_state
+                    in {
+                LeadFSMState.collecting,
+                LeadFSMState.confirming,
+            }
+                    and is_fsm_interrupting_question(
+                final_intent,
+                clean_message,
+            )
+            ):
+
+                # save current FSM state
+                context_data["fsm_paused_state"] = (
+                    session.lead_fsm_state.value
                 )
 
-            session.lead_fsm_state, context_data = await _handle_lead_fsm(
-                db=db,
-                session=session,
-                message=clean_message,
-                intent=final_intent,
-                intent_confidence=intent_confidence,
-                client=client,
-                is_low_intent=False,
-                skip_llm_trigger=is_noise_guard,
+                # save current next field
+                context_data["fsm_paused_next_field"] = (
+                    context_data.get("next_field")
+                )
+
+                # mark paused
+                context_data["fsm_paused"] = True
+
+                session.context_data = context_data
+
+                # 🔥 IMPORTANT:
+                # move to paused instead of idle
+                session.lead_fsm_state, _ = (
+                    await transition_fsm(
+                        db,
+                        FSMTransitionRequest(
+                            session=session,
+                            from_state=session.lead_fsm_state,
+                            to_state=LeadFSMState.paused,
+                            event_type="lead_flow_paused_user_interruption",
+                            payload={
+                                "intent": final_intent,
+                                "message": clean_message,
+                            },
+                        ),
+                    )
+                )
+
+                await db.flush()
+
+            # 🔥 FSM RESUME HANDLING
+            elif (
+                    session.lead_fsm_state
+                    == LeadFSMState.paused
+                    and clean_message
+                    and not is_fsm_interrupting_question(
+                final_intent,
+                clean_message,
+            )
+            ):
+
+                paused_state = context_data.get(
+                    "fsm_paused_state",
+                    LeadFSMState.collecting.value,
+                )
+
+                paused_next_field = context_data.get(
+                    "fsm_paused_next_field",
+                    "phone",
+                )
+
+                try:
+                    session.lead_fsm_state = (
+                        LeadFSMState(paused_state)
+                    )
+                except Exception:
+                    session.lead_fsm_state = (
+                        LeadFSMState.collecting
+                    )
+
+                context_data["next_field"] = (
+                    paused_next_field
+                )
+
+                context_data["fsm_paused"] = False
+
+                context_data.pop(
+                    "fsm_paused_state",
+                    None,
+                )
+
+                context_data.pop(
+                    "fsm_paused_next_field",
+                    None,
+                )
+
+                session.context_data = context_data
+
+                await db.flush()
+
+            # 🔥 MAIN FSM HANDLER
+            session.lead_fsm_state, context_data = (
+                await _handle_lead_fsm(
+                    db=db,
+                    session=session,
+                    message=clean_message,
+                    intent=final_intent,
+                    intent_confidence=intent_confidence,
+                    client=client,
+                    is_low_intent=False,
+                    skip_llm_trigger=is_noise_guard,
+                )
             )
 
             context_data = dict(context_data or {})
             context_data.setdefault("lead_data", {})
-            if context_data.get("soft_cta_active") and session.lead_fsm_state != LeadFSMState.idle:
+
+            # disable soft CTA during FSM
+            if (
+                    context_data.get("soft_cta_active")
+                    and session.lead_fsm_state
+                    != LeadFSMState.idle
+            ):
                 context_data["soft_cta_active"] = False
-            # 🔥 FIX: prevent noise fallback
-            if not context_data.get("lead_requirement"):
-                if not is_noise_guard:
-                    context_data["lead_requirement"] = clean_message
+
+            # 🔥 prevent noisy requirement overwrite
+            if (
+                    not context_data.get("lead_requirement")
+                    and not is_noise_guard
+                    and len(clean_message.split()) >= 3
+            ):
+                context_data["lead_requirement"] = (
+                    clean_message
+                )
 
             session.context_data = context_data
+
             await db.flush()
+
             # ---------------- FSM PRIORITY GUARD ----------------
-            if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
-                assistant_text = build_fsm_assistant_response(
-                    client_name,
-                    session.lead_fsm_state,
-                    context_data,
-                ) or "Please share your name and phone number."
+
+            if session.lead_fsm_state in {
+                LeadFSMState.collecting,
+                LeadFSMState.confirming,
+            }:
+                assistant_text = (
+                        build_fsm_assistant_response(
+                            client_name,
+                            session.lead_fsm_state,
+                            context_data,
+                        )
+                        or "Please share your name and phone number."
+                )
+
                 db.add(
                     ChatMessage(
                         session_id=session_id,
                         role=MessageRole.assistant,
                         content=assistant_text,
-                        tokens_used=token_count(assistant_text),
+                        tokens_used=token_count(
+                            assistant_text
+                        ),
                     )
                 )
+
                 await db.commit()
+
                 return ChatResponse(
                     session_id=session_id,
                     message=assistant_text,
@@ -441,11 +531,13 @@ async def process_chat_message(
                     retrieval_trace_id=None,
                     suggestions=[],
                     is_lead_captured=False,
-                    lead_data=context_data.get("lead_data", {}),
+                    lead_data=context_data.get(
+                        "lead_data",
+                        {},
+                    ),
                 )
 
             # ---------------- RESPONSE INIT ----------------
-            response_result = await response_pipeline.run()
             assistant_text = ""
             llm_skipped = False
             captured_lead_data = {}
@@ -477,6 +569,7 @@ async def process_chat_message(
                 )
                 context_data["lead_capture_completed"] = True
 
+                lead_row_for_notification = None
                 if phone and name:
                     existing_lead = (
                         await db.execute(
@@ -516,15 +609,9 @@ async def process_chat_message(
                     context_data["last_known_phone"] = phone
                     context_data["last_known_name"] = name
 
-                    try:
-                        from app.services.notification import notify_lead_captured
-                        lead_row = (
-                            await db.execute(select(Lead).where(Lead.id == lead_id))
-                        ).scalars().first()
-                        if lead_row:
-                            await notify_lead_captured(client_id, lead_row)
-                    except Exception:
-                        logger.exception("lead_capture_notification_failed")
+                    lead_row_for_notification = (
+                        await db.execute(select(Lead).where(Lead.id == lead_id))
+                    ).scalars().first()
 
                 context_data["last_captured_lead"] = captured_lead_data
                 context_data["lead_data"] = {}
@@ -542,6 +629,14 @@ async def process_chat_message(
                     )
                 )
                 await db.commit()
+
+                if lead_row_for_notification:
+                    try:
+                        from app.services.notification import notify_lead_captured
+                        await notify_lead_captured(client_id, lead_row_for_notification)
+                    except Exception:
+                        logger.exception("lead_capture_notification_failed")
+
                 return ChatResponse(
                     session_id=session_id,
                     message=assistant_text,
@@ -555,6 +650,7 @@ async def process_chat_message(
                 )
             # ---------------- RETRIEVAL CONTROL ----------------
             # 🔥 FIX: unified skip_retrieval block
+            fsm_paused_for_retrieval = bool(context_data.get("fsm_paused"))
             skip_retrieval = (
                     is_noise_guard
                     or final_intent in {"lead_capture"}
@@ -562,9 +658,12 @@ async def process_chat_message(
                         LeadFSMState.collecting,
                         LeadFSMState.confirming,
                     )
-                    or prev_fsm_state in (
-                        LeadFSMState.collecting,
-                        LeadFSMState.confirming,
+                    or (
+                        prev_fsm_state in (
+                            LeadFSMState.collecting,
+                            LeadFSMState.confirming,
+                        )
+                        and not fsm_paused_for_retrieval
                     )
             )
 
@@ -583,11 +682,14 @@ async def process_chat_message(
             requirement_context = str(lead_data.get("requirement") or "").strip()
 
             history_seed = context_data.get("retrieval_topic_history") or []
-            retrieval_query = topic_memory_engine.build_retrieval_query(
-                message=clean_message,
-                requirement=requirement_context,
-                topic_memory=context_data.get("topic_memory"),
-            ) if context_data.get("topic_memory") else build_retrieval_query(clean_message, requirement_context, history_seed)
+            if fsm_paused_for_retrieval:
+                retrieval_query = clean_message
+            else:
+                retrieval_query = topic_memory_engine.build_retrieval_query(
+                    message=clean_message,
+                    requirement=requirement_context,
+                    topic_memory=context_data.get("topic_memory"),
+                ) if context_data.get("topic_memory") else build_retrieval_query(clean_message, requirement_context, history_seed)
 
             if not skip_retrieval:
                 try:
@@ -792,160 +894,9 @@ async def process_chat_message(
                 )
             )
 
-            # ---------------- LEAD EXTRACTION / UPSERT / NOTIFICATION ----------------
-            # ✅ UPDATED
-            phone = (
-                normalize_phone(captured_lead_data.get("phone") or "")
-                or normalize_phone(context_data.get("last_known_phone") or "")
-            )
-            name = (captured_lead_data.get("name") or "").strip()
-            requirement = (
-                (captured_lead_data.get("requirement") or "").strip()
-                or context_data.get("lead_requirement")
-                or context_data.get("initial_query")
-            )
-
-            existing_lead = None
-            if (
-                lead_just_captured
-                and captured_lead_data.get("phone")
-                and captured_lead_data.get("name")
-                and phone
-            ):
-                logger.info("lead_captured", extra={"phone": phone})
-                existing_lead = (
-                    await db.execute(
-                        select(Lead).where(
-                            Lead.client_id == client_id,
-                            Lead.phone == phone,
-                        )
-                    )
-                ).scalars().first()
-
-                stmt = insert(Lead).values(
-                    client_id=client_id,
-                    session_id=session_id,
-                    name=name,
-                    phone=phone,
-                    requirement=requirement,
-                    source=channel,
-                    is_repeat=bool(existing_lead),
-                    # ✅ UPDATED
-                    last_message=requirement,
-                    lead_type=context_data.get("lead_type"),
-                    lead_score=context_data.get("lead_score"),
-                )
-
-                stmt = stmt.on_conflict_do_update(
-                    index_elements=["client_id", "phone"],
-                    set_={
-                        "name": name,
-                        "requirement": requirement if requirement else Lead.requirement,
-                        # ✅ UPDATED
-                        "last_message": requirement,
-                        "is_repeat": True,
-                        "updated_at": func.now(),
-                        "lead_type": context_data.get("lead_type"),
-                        "lead_score": context_data.get("lead_score"),
-                    },
-                )
-                await db.execute(stmt)
-                logger.info("lead_upsert_done", extra={"phone": phone})
-
-                context_data["last_known_phone"] = phone
-                context_data["last_known_name"] = name
-                context_data["last_captured_lead"] = captured_lead_data
-                session.context_data = context_data
-
-                session.lead_fsm_state = LeadFSMState.idle
-                context_data["lead_data"] = {}
-                context_data.pop("next_field", None)
-                context_data.pop("validation_error", None)
-                session.context_data = context_data
-            else:
-                session.context_data = context_data
-
-            integration = (
-                await db.execute(
-                    select(TelegramIntegration).where(
-                        TelegramIntegration.client_id == client_id,
-                        TelegramIntegration.is_active.is_(True),
-                    )
-                )
-            ).scalars().first()
+            # ---------------- CONTEXT PERSISTENCE ----------------
+            session.context_data = context_data
             await db.commit()
-
-            already_notified = context_data.get("last_notified_phone") == phone
-
-            # 🔥 FIX: ensure notification always triggers after capture
-            if (
-                    (lead_just_captured or session.lead_fsm_state == LeadFSMState.idle)
-                    and phone
-                    and name
-                    and not already_notified
-            ):
-                try:
-                    from app.services.telegram import get_telegram_service
-                    from app.core.encryption import decrypt_token
-
-                    # 🔥 FIX: integration safety handling
-                    if not integration:
-                        owner_chat_id = None
-                        token = None
-                    else:
-                        owner_chat_id = integration.owner_chat_id
-                        encrypted_token = integration.encrypted_bot_token
-                        token = decrypt_token(encrypted_token) if encrypted_token else None
-
-                    if owner_chat_id and token:
-                        telegram = get_telegram_service(token)
-
-                        # ✅ UPDATED
-                        lead_type = context_data.get("lead_type", "UNKNOWN")
-
-                        tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
-                        tag = f"{tag} ({lead_type.upper()})"
-
-                        # ✅ UPDATED
-                        lead_message = (
-                            captured_lead_data.get("requirement")
-                            or context_data.get("lead_requirement")
-                            or context_data.get("initial_query")
-                        )
-                        intent = context_data.get("last_intent", "unknown")
-
-                        text = (
-                            f"{tag}\n\n"
-                            f"👤 Name: {name}\n"
-                            f"📞 Phone: {phone}\n"
-                            f"🎯 Intent: {intent}\n"
-                            f"🎯 Requirement: {lead_message}\n"
-                            f"📊 Score: {context_data.get('lead_score')}\n"
-                        )
-
-                        await telegram.send_text(
-                            chat_id=owner_chat_id,
-                            text=text,
-                        )
-
-                        # ✅ persist notification state
-                        context_data["last_notified_phone"] = phone
-                        session.context_data = context_data
-
-                        await db.commit()
-
-                        logger.info(
-                            "owner_notified",
-                            extra={
-                                "phone": phone,
-                                "lead_type": lead_type,
-                                "score": context_data.get("lead_score"),
-                            },
-                        )
-
-                except Exception:
-                    logger.exception("telegram_notification_failed")
-
 
             return ChatResponse(
                 session_id=session_id,
@@ -957,7 +908,7 @@ async def process_chat_message(
                 suggestions=[],
                 is_lead_captured=lead_just_captured,
                 lead_data=context_data.get("lead_data", {})
-            )
+                )
 
     except Exception:
             await db.rollback()

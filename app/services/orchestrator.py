@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import re
 from typing import Any, Iterable, Mapping, Sequence
@@ -105,6 +107,10 @@ _MAX_CONTEXT_STRING_CHARS = 600
 _MAX_PROMPT_HISTORY_TOKENS = 900
 _MAX_PROMPT_RETRIEVAL_CHARS = 2400
 _MAX_RETRIEVAL_CHUNK_CHARS = 700
+_DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS = 45
+_DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS = 90
+_DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS = 12000
+_INVALID_TEXT_RESPONSES = {"none", "null", "undefined"}
 
 
 @dataclass(slots=True)
@@ -124,12 +130,29 @@ class OrchestrationState:
             data["lead_data"] = {}
         return cls(session=session, context_data=data)
 
-    def replace(self, context_data: Mapping[str, Any] | None) -> dict[str, Any]:
-        self.context_data = dict(context_data or {})
-        self.context_data.setdefault("lead_data", {})
-        if not isinstance(self.context_data["lead_data"], dict):
+    def replace(
+            self,
+            context_data: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+
+        if context_data:
+            self.context_data.update(
+                dict(context_data)
+            )
+
+        self.context_data.setdefault(
+            "lead_data",
+            {},
+        )
+
+        if not isinstance(
+                self.context_data["lead_data"],
+                dict,
+        ):
             self.context_data["lead_data"] = {}
+
         self.persist()
+
         return self.context_data
 
     def persist(self) -> None:
@@ -237,6 +260,152 @@ def _truncate_text(text: Any, max_chars: int) -> str:
     if len(normalized) <= max_chars:
         return normalized
     return normalized[: max(0, max_chars - 3)].rstrip() + "..."
+
+
+def _stable_request_fingerprint(
+    *,
+    client_id: str,
+    session_external_id: str,
+    channel: ChannelEnum,
+    clean_message: str,
+) -> str:
+    normalized_message = " ".join(str(clean_message or "").lower().split())
+    raw = "\x1f".join(
+        [
+            str(client_id or ""),
+            str(session_external_id or ""),
+            str(getattr(channel, "value", channel) or ""),
+            normalized_message,
+        ]
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _settings_int(name: str, default: int) -> int:
+    try:
+        configured = getattr(get_settings(), name, None)
+        if configured is None:
+            configured = os.environ.get(name)
+        value = int(configured or default)
+    except (TypeError, ValueError):
+        return default
+    return max(1, value)
+
+
+def _is_replay_duplicate(
+    *,
+    context_data: Mapping[str, Any],
+    request_fingerprint: str,
+    replay_window_seconds: int,
+    now: datetime,
+) -> tuple[bool, float | None]:
+    last_fingerprint = str(context_data.get("last_request_fingerprint") or "").strip()
+    if not last_fingerprint or last_fingerprint != request_fingerprint:
+        return False, None
+
+    last_seen_at = _parse_datetime(
+        str(context_data.get("last_request_fingerprint_at") or "")
+    )
+    if not last_seen_at:
+        return False, None
+
+    age_seconds = max(0.0, (now - last_seen_at).total_seconds())
+    return age_seconds <= replay_window_seconds, age_seconds
+
+
+def _coerce_valid_intent(value: Any, *, fallback: str = "general") -> str:
+    if not isinstance(value, str):
+        return fallback
+    intent = value.strip()
+    if not intent or intent.lower() in _INVALID_TEXT_RESPONSES:
+        return fallback
+    return intent
+
+
+def _coerce_confidence(value: Any) -> float:
+    try:
+        return max(0.0, min(1.0, float(value or 0.0)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _sanitize_assistant_text(
+    value: Any,
+    *,
+    fallback: str,
+    max_chars: int,
+) -> str:
+    if not isinstance(value, str):
+        value = "" if value is None else str(value)
+    text = value.strip()
+    if not text or text.lower() in _INVALID_TEXT_RESPONSES:
+        text = fallback
+    return _truncate_text(text, max_chars)
+
+
+async def _commit_shielded(db: AsyncSession) -> None:
+    await asyncio.shield(db.commit())
+
+
+async def _rollback_shielded(db: AsyncSession) -> None:
+    await asyncio.shield(db.rollback())
+
+
+async def _add_assistant_message_once(
+    db: AsyncSession,
+    *,
+    session_id: str,
+    assistant_text: str,
+    request_fingerprint: str,
+    stage: str,
+    dedupe_window_seconds: int,
+    max_chars: int,
+) -> bool:
+    sanitized_text = _sanitize_assistant_text(
+        assistant_text,
+        fallback=SAFE_FALLBACK_MESSAGE,
+        max_chars=max_chars,
+    )
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=dedupe_window_seconds)
+    existing_message_id = (
+        await db.execute(
+            select(ChatMessage.id)
+            .where(
+                ChatMessage.session_id == session_id,
+                ChatMessage.role == MessageRole.assistant,
+                ChatMessage.content == sanitized_text,
+                ChatMessage.created_at >= cutoff,
+            )
+            .order_by(ChatMessage.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if existing_message_id is not None:
+        return False
+
+    idempotency_bucket = int(now.timestamp() // max(1, dedupe_window_seconds))
+    idempotency_source = "\x1f".join(
+        [
+            session_id,
+            request_fingerprint,
+            stage,
+            str(idempotency_bucket),
+            hashlib.sha256(sanitized_text.encode("utf-8")).hexdigest(),
+        ]
+    )
+    db.add(
+        ChatMessage(
+            session_id=session_id,
+            role=MessageRole.assistant,
+            content=sanitized_text,
+            tokens_used=token_count(sanitized_text),
+            idempotency_key=hashlib.sha256(idempotency_source.encode("utf-8")).hexdigest(),
+        )
+    )
+    await db.flush()
+    return True
 
 
 def cleanup_transient_context(
@@ -379,17 +548,6 @@ async def _persist_user_message(
     return user_message
 
 
-def _add_assistant_message(db: AsyncSession, *, session_id: str, assistant_text: str) -> None:
-    db.add(
-        ChatMessage(
-            session_id=session_id,
-            role=MessageRole.assistant,
-            content=assistant_text,
-            tokens_used=token_count(assistant_text),
-        )
-    )
-
-
 async def _expire_paused_fsm_if_needed(
     db: AsyncSession,
     *,
@@ -431,22 +589,28 @@ async def _pause_fsm_for_interruption(
     if not is_fsm_interrupting_question(final_intent, clean_message):
         return False
 
-    state.context_data["fsm_paused_state"] = state.session.lead_fsm_state.value
-    state.context_data["fsm_paused_next_field"] = state.context_data.get("next_field")
-    state.context_data["fsm_paused"] = True
-    state.context_data["fsm_paused_at"] = _utcnow_iso()
-    state.persist()
+    current_state = state.session.lead_fsm_state
+    current_next_field = state.context_data.get("next_field")
 
-    state.session.lead_fsm_state, _ = await transition_fsm(
+    new_state, _ = await transition_fsm(
         db,
         FSMTransitionRequest(
             session=state.session,
-            from_state=state.session.lead_fsm_state,
+            from_state=current_state,
             to_state=LeadFSMState.paused,
             event_type="lead_flow_paused_user_interruption",
             payload={"intent": final_intent},
         ),
     )
+
+    # ONLY mutate context AFTER successful transition
+    state.session.lead_fsm_state = new_state
+
+    state.context_data["fsm_paused_state"] = current_state.value
+    state.context_data["fsm_paused_next_field"] = current_next_field
+    state.context_data["fsm_paused"] = True
+    state.context_data["fsm_paused_at"] = _utcnow_iso()
+
     await state.flush(db)
     logger.info(
         "fsm_paused",
@@ -460,7 +624,6 @@ async def _pause_fsm_for_interruption(
     )
     return True
 
-
 async def _resume_paused_fsm_if_applicable(
     db: AsyncSession,
     *,
@@ -470,35 +633,96 @@ async def _resume_paused_fsm_if_applicable(
     client_id: str,
     session_id: str,
 ) -> bool:
+
     if state.session.lead_fsm_state != LeadFSMState.paused:
         return False
-    if not clean_message or not is_fsm_resume_candidate(clean_message):
-        return False
-    if is_fsm_interrupting_question(final_intent, clean_message):
+
+    if not clean_message or not is_fsm_resume_candidate(
+        clean_message
+    ):
         return False
 
-    paused_next_field = state.context_data.get("fsm_paused_next_field") or state.context_data.get("next_field")
-    target_state = _coerce_fsm_state(
-        state.context_data.get("fsm_paused_state", LeadFSMState.collecting.value)
+    if is_fsm_interrupting_question(
+        final_intent,
+        clean_message,
+    ):
+        return False
+
+    paused_next_field = (
+        state.context_data.get(
+            "fsm_paused_next_field"
+        )
+        or state.context_data.get(
+            "next_field"
+        )
     )
 
-    state.session.lead_fsm_state, _ = await transition_fsm(
+    raw_paused_state = state.context_data.get(
+        "fsm_paused_state",
+        LeadFSMState.collecting.value,
+    )
+
+    target_state = _coerce_fsm_state(
+        raw_paused_state
+    )
+
+    # 🔥 detect corrupted/stale FSM states
+    if str(raw_paused_state) != target_state.value:
+        logger.warning(
+            "invalid_paused_fsm_state",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+                raw_state=raw_paused_state,
+                resolved_state=target_state.value,
+            ),
+        )
+
+    new_state, transition_meta = await transition_fsm(
         db,
         FSMTransitionRequest(
             session=state.session,
             from_state=LeadFSMState.paused,
             to_state=target_state,
             event_type="lead_flow_resumed",
-            payload={"intent": final_intent},
+            payload={
+                "intent": final_intent,
+            },
         ),
     )
 
+    # 🔥 defensive FSM validation
+    if not isinstance(
+        new_state,
+        LeadFSMState,
+    ):
+        raise ValueError(
+            f"Invalid FSM state returned "
+            f"from transition_fsm: {new_state}"
+        )
+
+    state.session.lead_fsm_state = new_state
+
+    # 🔥 restore FSM continuation field safely
     if paused_next_field:
-        state.context_data["next_field"] = paused_next_field
-    for key in ("fsm_paused", "fsm_paused_state", "fsm_paused_next_field", "fsm_paused_at"):
-        state.context_data.pop(key, None)
+        state.context_data["next_field"] = (
+            paused_next_field
+        )
+
+    # 🔥 clear paused FSM metadata only AFTER successful transition
+    for key in (
+        "fsm_paused",
+        "fsm_paused_state",
+        "fsm_paused_next_field",
+        "fsm_paused_at",
+    ):
+        state.context_data.pop(
+            key,
+            None,
+        )
 
     await state.flush(db)
+
     logger.info(
         "fsm_resumed",
         extra=_log_extra(
@@ -506,11 +730,13 @@ async def _resume_paused_fsm_if_applicable(
             session_id=session_id,
             intent=final_intent,
             resumed_state=state.session.lead_fsm_state.value,
-            next_field=state.context_data.get("next_field"),
+            next_field=state.context_data.get(
+                "next_field"
+            ),
         ),
     )
-    return True
 
+    return True
 
 async def _run_fsm_stage(
     db: AsyncSession,
@@ -525,6 +751,7 @@ async def _run_fsm_stage(
     is_noise_guard: bool,
     previous_fsm_state: LeadFSMState,
 ) -> FSMStageResult:
+
     await _expire_paused_fsm_if_needed(
         db,
         state=state,
@@ -532,17 +759,8 @@ async def _run_fsm_stage(
         session_id=session_id,
     )
 
-    fsm_paused_for_retrieval = await _pause_fsm_for_interruption(
-        db,
-        state=state,
-        final_intent=final_intent,
-        clean_message=clean_message,
-        client_id=client_id,
-        session_id=session_id,
-    )
-
-    if not fsm_paused_for_retrieval:
-        resumed = await _resume_paused_fsm_if_applicable(
+    fsm_paused_for_retrieval = (
+        await _pause_fsm_for_interruption(
             db,
             state=state,
             final_intent=final_intent,
@@ -550,40 +768,114 @@ async def _run_fsm_stage(
             client_id=client_id,
             session_id=session_id,
         )
-        fsm_paused_for_retrieval = bool(state.context_data.get("fsm_paused")) and not resumed
-
-    state.session.lead_fsm_state, fsm_context = await _handle_lead_fsm(
-        db=db,
-        session=state.session,
-        message=clean_message,
-        intent=final_intent,
-        intent_confidence=intent_confidence,
-        client=client,
-        is_low_intent=False,
-        skip_llm_trigger=is_noise_guard,
     )
-    state.replace(fsm_context)
 
-    if state.context_data.get("soft_cta_active") and state.session.lead_fsm_state != LeadFSMState.idle:
-        state.context_data["soft_cta_active"] = False
+    if not fsm_paused_for_retrieval:
 
+        resumed = (
+            await _resume_paused_fsm_if_applicable(
+                db,
+                state=state,
+                final_intent=final_intent,
+                clean_message=clean_message,
+                client_id=client_id,
+                session_id=session_id,
+            )
+        )
+
+        fsm_paused_for_retrieval = (
+            bool(
+                state.context_data.get(
+                    "fsm_paused"
+                )
+            )
+            and not resumed
+        )
+
+    new_fsm_state, fsm_context = (
+        await _handle_lead_fsm(
+            db=db,
+            session=state.session,
+            message=clean_message,
+            intent=final_intent,
+            intent_confidence=intent_confidence,
+            client=client,
+            is_low_intent=False,
+            skip_llm_trigger=is_noise_guard,
+        )
+    )
+
+    # 🔥 defensive FSM state validation
+    if not isinstance(
+        new_fsm_state,
+        LeadFSMState,
+    ):
+        raise ValueError(
+            f"Invalid FSM state returned "
+            f"from _handle_lead_fsm: "
+            f"{new_fsm_state}"
+        )
+
+    state.session.lead_fsm_state = (
+        new_fsm_state
+    )
+
+    # 🔥 defensive FSM context validation
     if (
-        not state.context_data.get("lead_requirement")
+        fsm_context is not None
+        and not isinstance(
+            fsm_context,
+            Mapping,
+        )
+    ):
+        raise ValueError(
+            f"Invalid FSM context returned "
+            f"from _handle_lead_fsm: "
+            f"{type(fsm_context)}"
+        )
+
+    # 🔥 merge-safe orchestration update
+    state.replace(
+        fsm_context or {}
+    )
+
+    # 🔥 disable CTA during active FSM
+    if (
+        state.context_data.get(
+            "soft_cta_active"
+        )
+        and state.session.lead_fsm_state
+        != LeadFSMState.idle
+    ):
+        state.context_data[
+            "soft_cta_active"
+        ] = False
+
+    # 🔥 preserve meaningful lead requirement
+    if (
+        not state.context_data.get(
+            "lead_requirement"
+        )
         and not is_noise_guard
         and len(clean_message.split()) >= 3
     ):
-        state.context_data["lead_requirement"] = clean_message
+        state.context_data[
+            "lead_requirement"
+        ] = clean_message
 
     await state.flush(db)
 
     return FSMStageResult(
         lead_just_captured=(
-            previous_fsm_state != LeadFSMState.captured
-            and state.session.lead_fsm_state == LeadFSMState.captured
+            previous_fsm_state
+            != LeadFSMState.captured
+            and state.session.lead_fsm_state
+            == LeadFSMState.captured
         ),
-        fsm_paused_for_retrieval=fsm_paused_for_retrieval,
+        fsm_paused_for_retrieval=(
+            fsm_paused_for_retrieval
+        ),
     )
-
 
 async def _load_formatted_history(db: AsyncSession, *, session_id: str) -> list[str]:
     history_rows = (
@@ -619,7 +911,6 @@ def _resolve_requirement_context(
     lead_data = dict(canonical_lead_data) if isinstance(canonical_lead_data, Mapping) else {}
     return _truncate_text(lead_data.get("requirement") or context_data.get("lead_requirement") or "", 500)
 
-
 async def _run_retrieval_stage(
     db: AsyncSession,
     *,
@@ -634,6 +925,7 @@ async def _run_retrieval_stage(
     fsm_paused_for_retrieval: bool,
     requirement_context: str,
 ) -> RetrievalStageResult:
+
     skip_retrieval = _should_skip_retrieval(
         is_noise_guard=is_noise_guard,
         final_intent=final_intent,
@@ -644,26 +936,54 @@ async def _run_retrieval_stage(
 
     retrieved_chunks: list[dict[str, Any]] = []
     retrieved_chunk_ids: list[int] = []
+
     retrieval_trace_id: int | None = None
+
     retrieval_timed_out = False
     weak_retrieval = False
 
-    history_seed = list(state.context_data.get("retrieval_topic_history") or [])[-4:]
-    state.context_data["retrieval_topic_history"] = history_seed
+    history_seed = list(
+        state.context_data.get(
+            "retrieval_topic_history"
+        )
+        or []
+    )[-4:]
+
+    state.context_data[
+        "retrieval_topic_history"
+    ] = history_seed
 
     if fsm_paused_for_retrieval:
+
         retrieval_query = clean_message
-    elif state.context_data.get("topic_memory"):
-        retrieval_query = topic_memory_engine.build_retrieval_query(
-            message=clean_message,
-            requirement=requirement_context,
-            topic_memory=state.context_data.get("topic_memory"),
+
+    elif state.context_data.get(
+        "topic_memory"
+    ):
+
+        retrieval_query = (
+            topic_memory_engine
+            .build_retrieval_query(
+                message=clean_message,
+                requirement=requirement_context,
+                topic_memory=state.context_data.get(
+                    "topic_memory"
+                ),
+            )
         )
+
     else:
-        retrieval_query = build_retrieval_query(clean_message, requirement_context, history_seed)
+
+        retrieval_query = build_retrieval_query(
+            clean_message,
+            requirement_context,
+            history_seed,
+        )
 
     if not skip_retrieval:
+
         try:
+
             retrieval = await asyncio.wait_for(
                 retrieve_with_trace(
                     db,
@@ -673,73 +993,211 @@ async def _run_retrieval_stage(
                         session_id=session_id,
                         message_id=message_id,
                         intent=final_intent,
-                        fsm_state=state.session.lead_fsm_state.value,
+                        fsm_state=(
+                            state.session.lead_fsm_state.value
+                            if state.session.lead_fsm_state
+                            else None
+                        ),
                         requirement_context=requirement_context,
                     ),
                 ),
-                timeout=float(getattr(get_settings(), "RETRIEVAL_TIMEOUT", 8) or 8),
+                timeout=float(
+                    getattr(
+                        get_settings(),
+                        "RETRIEVAL_TIMEOUT",
+                        8,
+                    )
+                    or 8
+                ),
             )
 
-            retrieval_trace_id = retrieval.trace_id if retrieval else None
-            if retrieval and retrieval.chunks:
-                for chunk in retrieval.chunks:
-                    text = getattr(chunk, "content", None)
+            # 🔥 defensive retrieval validation
+            if (
+                retrieval is not None
+                and not hasattr(
+                    retrieval,
+                    "chunks",
+                )
+            ):
+                raise ValueError(
+                    "Invalid retrieval response structure"
+                )
+
+            retrieval_trace_id = (
+                getattr(
+                    retrieval,
+                    "trace_id",
+                    None,
+                )
+                if retrieval
+                else None
+            )
+
+            retrieval_chunks = list(
+                getattr(
+                    retrieval,
+                    "chunks",
+                    [],
+                )
+                or []
+            )
+
+            if retrieval_chunks:
+
+                for chunk in retrieval_chunks:
+
+                    # 🔥 defensive chunk validation
+                    if chunk is None:
+                        continue
+
+                    text = getattr(
+                        chunk,
+                        "content",
+                        None,
+                    )
+
+                    if (
+                        text is not None
+                        and not isinstance(
+                            text,
+                            str,
+                        )
+                    ):
+                        text = str(text)
+
+                    text = (
+                        _truncate_text(
+                            text,
+                            _MAX_RETRIEVAL_CHUNK_CHARS,
+                        )
+                        if text
+                        else ""
+                    )
+
+                    chunk_type = getattr(
+                        chunk,
+                        "content_type",
+                        None,
+                    )
+
                     if text:
+
                         retrieved_chunks.append(
                             {
-                                "text": _truncate_text(text, _MAX_RETRIEVAL_CHUNK_CHARS),
-                                "type": getattr(chunk, "content_type", None),
+                                "text": text,
+                                "type": (
+                                    str(chunk_type)
+                                    if chunk_type
+                                    else None
+                                ),
                             }
                         )
-                    chunk_id = getattr(chunk, "id", None)
-                    if chunk_id:
-                        retrieved_chunk_ids.append(int(chunk_id))
+
+                    chunk_id = getattr(
+                        chunk,
+                        "id",
+                        None,
+                    )
+
+                    # 🔥 defensive chunk id validation
+                    if chunk_id is not None:
+
+                        try:
+                            retrieved_chunk_ids.append(
+                                int(chunk_id)
+                            )
+                        except (
+                            TypeError,
+                            ValueError,
+                        ):
+                            logger.warning(
+                                "invalid_retrieval_chunk_id",
+                                extra=_log_extra(
+                                    client_id=client_id,
+                                    session_id=session_id,
+                                    chunk_id=chunk_id,
+                                ),
+                            )
+
             else:
+
                 logger.info(
                     "retrieval_empty",
-                    extra=_log_extra(client_id=client_id, session_id=session_id, intent=final_intent),
+                    extra=_log_extra(
+                        client_id=client_id,
+                        session_id=session_id,
+                        intent=final_intent,
+                    ),
                 )
+
         except asyncio.TimeoutError:
+
             retrieval_timed_out = True
             weak_retrieval = True
+
             logger.warning(
                 "retrieval_timeout",
                 extra=_log_extra(
                     client_id=client_id,
                     session_id=session_id,
                     intent=final_intent,
-                    timeout_seconds=getattr(get_settings(), "RETRIEVAL_TIMEOUT", 8),
+                    timeout_seconds=getattr(
+                        get_settings(),
+                        "RETRIEVAL_TIMEOUT",
+                        8,
+                    ),
                 ),
             )
+
         except SQLAlchemyError:
             raise
-        except Exception:
+
+        except Exception as exc:
+
+            weak_retrieval = True
+
             logger.exception(
                 "retrieval_failed",
-                extra=_log_extra(client_id=client_id, session_id=session_id, intent=final_intent),
+                extra=_log_extra(
+                    client_id=client_id,
+                    session_id=session_id,
+                    intent=final_intent,
+                    error_type=type(exc).__name__,
+                ),
             )
 
     if not weak_retrieval:
-        weak_retrieval = retrieval_timed_out or is_weak_retrieval(retrieved_chunks, final_intent)
+
+        weak_retrieval = (
+            retrieval_timed_out
+            or is_weak_retrieval(
+                retrieved_chunks,
+                final_intent,
+            )
+        )
 
     if weak_retrieval:
+
         logger.info(
             "weak_retrieval_detected",
             extra=_log_extra(
                 client_id=client_id,
                 session_id=session_id,
                 intent=final_intent,
-                chunk_count=len(retrieved_chunks),
+                chunk_count=len(
+                    retrieved_chunks
+                ),
             ),
         )
 
     return RetrievalStageResult(
-        chunks=_budget_retrieved_chunks(retrieved_chunks),
+        chunks=_budget_retrieved_chunks(
+            retrieved_chunks
+        ),
         chunk_ids=retrieved_chunk_ids,
         trace_id=retrieval_trace_id,
         weak=weak_retrieval,
     )
-
 
 async def _upsert_captured_lead(
     db: AsyncSession,
@@ -794,7 +1252,6 @@ async def _upsert_captured_lead(
         lead_row=lead_row,
     )
 
-
 async def _handle_captured_lead(
     db: AsyncSession,
     *,
@@ -805,48 +1262,193 @@ async def _handle_captured_lead(
     clean_message: str,
     final_intent: str,
     client_name: str,
+    request_fingerprint: str = "",
 ) -> ChatResponse:
-    captured_lead_data = dict(state.context_data.get("lead_data") or {})
-    display_name = str(captured_lead_data.get("name") or "there").strip() or "there"
-    assistant_text = (
-        f"Thanks {display_name}! Our team will contact you shortly.\n\n"
-        "You can also ask about pricing, services, or availability."
+
+    captured_lead_data = dict(
+        state.context_data.get(
+            "lead_data"
+        )
+        or {}
     )
+
+    display_name = (
+        str(
+            captured_lead_data.get(
+                "name"
+            )
+            or "there"
+        ).strip()
+        or "there"
+    )
+
+    max_response_chars = _settings_int(
+        "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
+        _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
+    )
+    assistant_text = _sanitize_assistant_text(
+        (
+            f"Thanks {display_name}! "
+            f"Our team will contact you shortly.\n\n"
+            "You can also ask about pricing, "
+            "services, or availability."
+        ),
+        fallback=empty_result_response(final_intent, client_name),
+        max_chars=max_response_chars,
+    )
+
     requirement = (
-        str(captured_lead_data.get("requirement") or "").strip()
-        or str(state.context_data.get("lead_requirement") or "").strip()
+        str(
+            captured_lead_data.get(
+                "requirement"
+            )
+            or ""
+        ).strip()
+        or str(
+            state.context_data.get(
+                "lead_requirement"
+            )
+            or ""
+        ).strip()
         or clean_message
     )
 
-    state.context_data["lead_capture_completed"] = True
-    capture_result = await _upsert_captured_lead(
-        db,
-        client_id=client_id,
-        session_id=session_id,
-        channel=channel,
-        lead_data=captured_lead_data,
-        requirement=requirement,
-        context_data=state.context_data,
+    # 🔥 idempotency protection
+    existing_capture_completed = bool(
+        state.context_data.get(
+            "lead_capture_completed"
+        )
+    )
+
+    existing_capture_message = str(
+        state.context_data.get(
+            "lead_capture_message"
+        )
+        or ""
+    ).strip()
+
+    if (
+        existing_capture_completed
+        and existing_capture_message
+    ):
+
+        logger.warning(
+            "duplicate_lead_capture_detected",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+                final_intent=final_intent,
+            ),
+        )
+
+        return ChatResponse(
+            session_id=session_id,
+            message=existing_capture_message,
+            intent=final_intent,
+            lead_fsm_state=state.session.lead_fsm_state,
+            retrieved_chunk_ids=[],
+            retrieval_trace_id=None,
+            suggestions=[],
+            is_lead_captured=True,
+            lead_data={},
+        )
+
+    state.context_data[
+        "lead_capture_completed"
+    ] = True
+
+    state.context_data[
+        "lead_capture_completed_at"
+    ] = _utcnow_iso()
+
+    state.context_data[
+        "lead_capture_message"
+    ] = assistant_text
+
+    capture_result = (
+        await _upsert_captured_lead(
+            db,
+            client_id=client_id,
+            session_id=session_id,
+            channel=channel,
+            lead_data=captured_lead_data,
+            requirement=requirement,
+            context_data=state.context_data,
+        )
     )
 
     if capture_result.lead_id is not None:
-        state.context_data["captured_lead_id"] = capture_result.lead_id
-        state.context_data["last_known_phone"] = normalize_phone(captured_lead_data.get("phone") or "")
-        state.context_data["last_known_name"] = str(captured_lead_data.get("name") or "").strip()
 
-    state.context_data["last_captured_lead"] = captured_lead_data
-    state.context_data["lead_data"] = {}
-    state.context_data.pop("next_field", None)
-    state.context_data.pop("validation_error", None)
-    state.session.lead_fsm_state = LeadFSMState.idle
-    state.context_data = cleanup_transient_context(
-        state.context_data,
-        fsm_state=state.session.lead_fsm_state,
+        state.context_data[
+            "captured_lead_id"
+        ] = capture_result.lead_id
+
+        state.context_data[
+            "last_known_phone"
+        ] = normalize_phone(
+            captured_lead_data.get(
+                "phone"
+            )
+            or ""
+        )
+
+        state.context_data[
+            "last_known_name"
+        ] = str(
+            captured_lead_data.get(
+                "name"
+            )
+            or ""
+        ).strip()
+
+    state.context_data[
+        "last_captured_lead"
+    ] = captured_lead_data
+
+    # 🔥 clear active FSM lead collection data
+    state.context_data[
+        "lead_data"
+    ] = {}
+
+    state.context_data.pop(
+        "next_field",
+        None,
     )
+
+    state.context_data.pop(
+        "validation_error",
+        None,
+    )
+
+    state.session.lead_fsm_state = (
+        LeadFSMState.idle
+    )
+
+    state.context_data = (
+        cleanup_transient_context(
+            state.context_data,
+            fsm_state=state.session.lead_fsm_state,
+        )
+    )
+
     state.persist()
 
-    _add_assistant_message(db, session_id=session_id, assistant_text=assistant_text)
-    await db.commit()
+    # 🔥 prevent duplicate assistant message inserts
+    assistant_inserted = await _add_assistant_message_once(
+        db,
+        session_id=session_id,
+        assistant_text=assistant_text,
+        request_fingerprint=request_fingerprint
+        or hashlib.sha256(f"{session_id}:captured".encode("utf-8")).hexdigest(),
+        stage="lead_capture",
+        dedupe_window_seconds=_settings_int(
+            "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
+            _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
+        ),
+        max_chars=max_response_chars,
+    )
+
+    await _commit_shielded(db)
 
     logger.info(
         "lead_capture_completed",
@@ -854,21 +1456,58 @@ async def _handle_captured_lead(
             client_id=client_id,
             session_id=session_id,
             lead_id=capture_result.lead_id,
-            lead_type=state.context_data.get("lead_type"),
-            lead_score=state.context_data.get("lead_score"),
+            lead_type=state.context_data.get(
+                "lead_type"
+            ),
+            lead_score=state.context_data.get(
+                "lead_score"
+            ),
             is_repeat=capture_result.is_repeat,
+            assistant_inserted=assistant_inserted,
         ),
     )
 
-    if capture_result.lead_row:
-        try:
-            from app.services.notification import notify_lead_captured
+    # 🔥 notification deduplication
+    notification_sent = bool(
+        state.context_data.get(
+            "lead_capture_notification_sent"
+        )
+    )
 
-            await notify_lead_captured(client_id, capture_result.lead_row)
-        except Exception:
+    if (
+        capture_result.lead_row
+        and not notification_sent
+    ):
+
+        try:
+
+            from app.services.notification import (
+                notify_lead_captured,
+            )
+
+            await notify_lead_captured(
+                client_id,
+                capture_result.lead_row,
+            )
+
+            state.context_data[
+                "lead_capture_notification_sent"
+            ] = True
+
+            state.persist()
+
+            await _commit_shielded(db)
+
+        except Exception as exc:
+
             logger.exception(
                 "lead_capture_notification_failed",
-                extra=_log_extra(client_id=client_id, session_id=session_id, lead_id=capture_result.lead_id),
+                extra=_log_extra(
+                    client_id=client_id,
+                    session_id=session_id,
+                    lead_id=capture_result.lead_id,
+                    error_type=type(exc).__name__,
+                ),
             )
 
     return ChatResponse(
@@ -882,7 +1521,6 @@ async def _handle_captured_lead(
         is_lead_captured=True,
         lead_data={},
     )
-
 
 def _apply_intelligence_stage(
     *,
@@ -1021,7 +1659,6 @@ def _apply_intelligence_stage(
     state.persist()
     return final_intent, intent_confidence
 
-
 async def _generate_response_text(
     *,
     client: Client,
@@ -1034,53 +1671,132 @@ async def _generate_response_text(
     requirement_context: str,
     weak_retrieval: bool,
 ) -> tuple[str, bool]:
-    prompt_context = _safe_context_for_prompt(state.context_data)
+
+    prompt_context = _safe_context_for_prompt(
+        state.context_data
+    )
+
     response_result = await response_pipeline.run(
         weak_retrieval=weak_retrieval,
         assistant_text="",
         final_intent=final_intent,
         retrieved_chunks=retrieved_chunks,
-        empty_result_response=empty_result_response("contact", client_name),
+        empty_result_response=empty_result_response(
+            "contact",
+            client_name,
+        ),
         context_data=prompt_context,
         client=client,
         client_name=client_name,
         formatted_history=formatted_history,
         clean_message=clean_message,
         requirement_context=requirement_context,
-        fsm_state=state.session.lead_fsm_state.value if state.session.lead_fsm_state else None,
+        fsm_state=(
+            state.session.lead_fsm_state.value
+            if state.session.lead_fsm_state
+            else None
+        ),
     )
 
-    assistant_text = response_result.assistant_text
-    llm_skipped = response_result.llm_skipped
+    # 🔥 defensive response extraction
+    assistant_text = str(
+        getattr(
+            response_result,
+            "assistant_text",
+            "",
+        ) or ""
+    ).strip()
 
+    llm_skipped = bool(
+        getattr(
+            response_result,
+            "llm_skipped",
+            False,
+        )
+    )
+
+    # 🔥 reject malformed placeholder responses
+    invalid_responses = {
+        "none",
+        "null",
+        "undefined",
+    }
+
+    if assistant_text.lower() in invalid_responses:
+        assistant_text = ""
+
+    # 🔥 fallback to LLM generation if pipeline produced nothing useful
     if not assistant_text:
+
         prompt = _build_prompt(
             client,
             clean_message,
             history=formatted_history,
             retrieved_chunks=retrieved_chunks,
             intent=final_intent,
-            fsm_state=state.session.lead_fsm_state.value if state.session.lead_fsm_state else None,
+            fsm_state=(
+                state.session.lead_fsm_state.value
+                if state.session.lead_fsm_state
+                else None
+            ),
             requirement_context=requirement_context,
             context_data=prompt_context,
         )
+
         try:
-            assistant_text = await complete(
+
+            llm_response = await complete(
                 prompt,
-                fallback_message=empty_result_response(final_intent, client_name),
+                fallback_message=empty_result_response(
+                    final_intent,
+                    client_name,
+                ),
             )
-        except Exception:
-            logger.exception("llm_generation_failed")
-            assistant_text = empty_result_response(final_intent, client_name)
+
+            assistant_text = str(
+                llm_response or ""
+            ).strip()
+
+        except Exception as exc:
+
+            logger.exception(
+                "llm_generation_failed",
+                extra=_log_extra(
+                    error_type=type(exc).__name__,
+                    intent=final_intent,
+                ),
+            )
+
+            assistant_text = empty_result_response(
+                final_intent,
+                client_name,
+            )
+
         llm_skipped = False
 
-    if not assistant_text:
-        assistant_text = empty_result_response(final_intent, client_name)
+    # 🔥 final defensive fallback
+    if (
+        not assistant_text
+        or assistant_text.lower()
+        in invalid_responses
+    ):
+        assistant_text = empty_result_response(
+            final_intent,
+            client_name,
+        )
 
-    return assistant_text, llm_skipped
+    # 🔥 prevent oversized assistant responses
+    assistant_text = _truncate_text(
+        assistant_text,
+        12000,
+    )
 
+    return (
+        assistant_text,
+        llm_skipped,
+    )
 
-async def process_chat_message(
+async def _legacy_process_chat_message(
     db: AsyncSession,
     *,
     client: Client,
@@ -1094,6 +1810,13 @@ async def process_chat_message(
     try:
         async with asyncio.timeout(60):
             clean_message, clean_message_lower = normalize_user_message(message or "")
+            request_fingerprint = _stable_request_fingerprint(
+                client_id=client_id,
+                session_external_id=session_external_id,
+                channel=channel,
+                clean_message=clean_message,
+            )
+
             if not clean_message.strip():
                 return ChatResponse(
                     session_id=str(session_external_id),
@@ -1118,6 +1841,42 @@ async def process_chat_message(
                 session_result.session,
                 session_result.context_data,
             )
+            last_request_fingerprint = str(
+                state.context_data.get(
+                    "last_request_fingerprint"
+                )
+                or ""
+            ).strip()
+
+            if (
+                    last_request_fingerprint
+                    == request_fingerprint
+            ):
+                logger.warning(
+                    "duplicate_request_detected",
+                    extra=_log_extra(
+                        client_id=client_id,
+                        session_id=session_result.session_id,
+                    ),
+                )
+
+                return ChatResponse(
+                    session_id=session_result.session_id,
+                    message=SAFE_FALLBACK_MESSAGE,
+                    intent="general",
+                    lead_fsm_state=(
+                        state.session.lead_fsm_state
+                    ),
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
+
+            state.context_data[
+                "last_request_fingerprint"
+            ] = request_fingerprint
+
+            state.persist()
             session_id = session_result.session_id
             previous_fsm_state = state.session.lead_fsm_state
 
@@ -1205,13 +1964,27 @@ async def process_chat_message(
                     )
                     or "Please share your name and phone number."
                 )
-                _add_assistant_message(db, session_id=session_id, assistant_text=assistant_text)
+                await _add_assistant_message_once(
+                    db,
+                    session_id=session_id,
+                    assistant_text=assistant_text,
+                    request_fingerprint=request_fingerprint,
+                    stage="legacy_fsm_collecting",
+                    dedupe_window_seconds=_settings_int(
+                        "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
+                        _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
+                    ),
+                    max_chars=_settings_int(
+                        "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
+                        _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
+                    ),
+                )
                 state.context_data = cleanup_transient_context(
                     state.context_data,
                     fsm_state=state.session.lead_fsm_state,
                 )
                 state.persist()
-                await db.commit()
+                await _commit_shielded(db)
                 return ChatResponse(
                     session_id=session_id,
                     message=assistant_text,
@@ -1311,13 +2084,27 @@ async def process_chat_message(
                     "We can connect you immediately if you'd like.",
                 )
 
-            _add_assistant_message(db, session_id=session_id, assistant_text=assistant_text)
+            await _add_assistant_message_once(
+                db,
+                session_id=session_id,
+                assistant_text=assistant_text,
+                request_fingerprint=request_fingerprint,
+                stage="legacy_final_response",
+                dedupe_window_seconds=_settings_int(
+                    "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
+                    _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
+                ),
+                max_chars=_settings_int(
+                    "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
+                    _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
+                ),
+            )
             state.context_data = cleanup_transient_context(
                 state.context_data,
                 fsm_state=state.session.lead_fsm_state,
             )
             state.persist()
-            await db.commit()
+            await _commit_shielded(db)
 
             return ChatResponse(
                 session_id=session_id,
@@ -1332,22 +2119,533 @@ async def process_chat_message(
             )
 
     except asyncio.TimeoutError:
-        await db.rollback()
+        await _rollback_shielded(db)
         logger.exception(
             "chat_timeout",
             extra=_log_extra(client_id=client_id, session_external_id=session_external_id),
         )
     except SQLAlchemyError:
-        await db.rollback()
+        await _rollback_shielded(db)
         logger.exception(
             "chat_database_failed",
             extra=_log_extra(client_id=client_id, session_external_id=session_external_id),
         )
     except Exception:
-        await db.rollback()
+        await _rollback_shielded(db)
         logger.exception(
             "chat_failed",
             extra=_log_extra(client_id=client_id, session_external_id=session_external_id),
+        )
+
+    return ChatResponse(
+        session_id=str(session_external_id),
+        message=f"{client_name} can assist you further.",
+        intent="general",
+        lead_fsm_state=LeadFSMState.idle,
+        retrieved_chunk_ids=[],
+        retrieval_trace_id=None,
+        suggestions=[],
+    )
+
+
+async def process_chat_message(
+    db: AsyncSession,
+    *,
+    client: Client,
+    client_id: str,
+    message: str,
+    session_external_id: str,
+    channel: ChannelEnum,
+) -> ChatResponse:
+    client_name = str(getattr(client, "name", "") or "Our team")
+    session_id_for_logs = str(session_external_id)
+    stage = "request_initialization"
+    max_response_chars = _settings_int(
+        "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
+        _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
+    )
+    replay_window_seconds = _settings_int(
+        "CHAT_REQUEST_REPLAY_WINDOW_SECONDS",
+        _DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS,
+    )
+    assistant_dedupe_window_seconds = _settings_int(
+        "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
+        _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
+    )
+
+    def log_stage(event: str, **metadata: Any) -> None:
+        logger.info(
+            event,
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id_for_logs,
+                stage=stage,
+                **metadata,
+            ),
+        )
+
+    try:
+        async with asyncio.timeout(60):
+            started_at = datetime.now(timezone.utc)
+            clean_message, clean_message_lower = normalize_user_message(message or "")
+            request_fingerprint = _stable_request_fingerprint(
+                client_id=client_id,
+                session_external_id=session_external_id,
+                channel=channel,
+                clean_message=clean_message,
+            )
+            fingerprint_prefix = request_fingerprint[:12]
+            log_stage(
+                "chat_stage_started",
+                message_chars=len(clean_message),
+                channel=getattr(channel, "value", channel),
+                replay_window_seconds=replay_window_seconds,
+                fingerprint=fingerprint_prefix,
+            )
+
+            if not clean_message.strip():
+                log_stage("chat_empty_message_rejected")
+                return ChatResponse(
+                    session_id=str(session_external_id),
+                    message=SAFE_FALLBACK_MESSAGE,
+                    intent="general",
+                    lead_fsm_state=LeadFSMState.idle,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
+
+            stage = "session_resolution"
+            control_decision = route_control_message(clean_message)
+            session_result = await session_pipeline.run(
+                db,
+                client_id=client_id,
+                session_external_id=session_external_id,
+                channel=channel,
+                clean_message=clean_message,
+                control_decision=control_decision,
+            )
+            state = OrchestrationState.from_session(
+                session_result.session,
+                session_result.context_data,
+            )
+            session_id = session_result.session_id
+            session_id_for_logs = session_id
+
+            is_duplicate, replay_age_seconds = _is_replay_duplicate(
+                context_data=state.context_data,
+                request_fingerprint=request_fingerprint,
+                replay_window_seconds=replay_window_seconds,
+                now=started_at,
+            )
+            if is_duplicate:
+
+                await _rollback_shielded(db)
+
+                logger.warning(
+                    "duplicate_request_detected",
+                    extra=_log_extra(
+                        client_id=client_id,
+                        session_id=session_id,
+                        stage=stage,
+                        fingerprint=fingerprint_prefix,
+                        replay_age_seconds=replay_age_seconds,
+                        replay_window_seconds=replay_window_seconds,
+                    ),
+                )
+
+                latest_assistant_message = (
+                    await db.execute(
+                        select(ChatMessage)
+                        .where(
+                            ChatMessage.session_id
+                            == session_id,
+                            ChatMessage.role
+                            == MessageRole.assistant,
+                        )
+                        .order_by(
+                            ChatMessage.id.desc()
+                        )
+                        .limit(1)
+                    )
+                ).scalars().first()
+
+                if latest_assistant_message:
+
+                    replay_message = (
+                        _sanitize_assistant_text(
+                            latest_assistant_message.content,
+                            fallback=SAFE_FALLBACK_MESSAGE,
+                            max_chars=max_response_chars,
+                        )
+                    )
+
+                else:
+
+                    replay_message = (
+                        SAFE_FALLBACK_MESSAGE
+                    )
+
+                return ChatResponse(
+                    session_id=session_id,
+                    message=replay_message,
+                    intent=_coerce_valid_intent(
+                        state.context_data.get(
+                            "last_intent"
+                        ),
+                        fallback="general",
+                    ),
+                    lead_fsm_state=(
+                        state.session.lead_fsm_state
+                    ),
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
+
+            state.context_data["last_request_fingerprint"] = request_fingerprint
+            state.context_data["last_request_fingerprint_at"] = started_at.isoformat()
+            await state.flush(db)
+            previous_fsm_state = state.session.lead_fsm_state
+            log_stage(
+                "chat_session_resolved",
+                language=state.context_data.get("user_language"),
+                language_lock=bool(state.context_data.get("language_lock")),
+                control_action=control_decision.action,
+                previous_fsm_state=getattr(previous_fsm_state, "value", previous_fsm_state),
+                fingerprint=fingerprint_prefix,
+            )
+
+            stage = "user_message_persistence"
+            user_message = await _persist_user_message(
+                db,
+                session_id=session_id,
+                clean_message=clean_message,
+            )
+            log_stage("chat_user_message_persisted", message_id=int(user_message.id))
+
+            stage = "intent_stage"
+            intent_result = await intent_pipeline.run(
+                context_data=state.context_data,
+                clean_message=clean_message,
+                control_decision=control_decision,
+                normalize_intent=normalize_intent,
+                apply_intent_correction=apply_intent_correction,
+            )
+            if not isinstance(getattr(intent_result, "context_data", None), Mapping):
+                raise ValueError("Intent pipeline returned invalid context_data")
+
+            state.replace(intent_result.context_data)
+            final_intent = _coerce_valid_intent(
+                getattr(intent_result, "final_intent", None),
+                fallback="general",
+            )
+            intent_confidence = _coerce_confidence(
+                getattr(intent_result, "intent_confidence", 0.0)
+            )
+            is_noise_guard = bool(getattr(intent_result, "is_noise_guard", False))
+            intent_lead_score = int(getattr(intent_result, "lead_score", 0) or 0)
+            log_stage(
+                "intent_resolved",
+                final_intent=final_intent,
+                intent_confidence=intent_confidence,
+                is_noise_guard=is_noise_guard,
+            )
+
+            stage = "intelligence_stage"
+            final_intent, intent_confidence = _apply_intelligence_stage(
+                client=client,
+                state=state,
+                clean_message=clean_message,
+                clean_message_lower=clean_message_lower,
+                final_intent=final_intent,
+                intent_confidence=intent_confidence,
+                intent_lead_score=intent_lead_score,
+                is_noise_guard=is_noise_guard,
+                control_action=control_decision.action,
+                client_id=client_id,
+                session_id=session_id,
+            )
+            final_intent = _coerce_valid_intent(final_intent, fallback="general")
+            intent_confidence = _coerce_confidence(intent_confidence)
+            await state.flush(db)
+            log_stage(
+                "intelligence_stage_completed",
+                final_intent=final_intent,
+                lead_score=state.context_data.get("lead_score"),
+                lead_type=state.context_data.get("lead_type"),
+                conversation_stage=state.context_data.get("conversation_stage"),
+            )
+
+            stage = "fsm_stage"
+            fsm_result = await _run_fsm_stage(
+                db,
+                state=state,
+                client=client,
+                client_id=client_id,
+                session_id=session_id,
+                clean_message=clean_message,
+                final_intent=final_intent,
+                intent_confidence=intent_confidence,
+                is_noise_guard=is_noise_guard,
+                previous_fsm_state=previous_fsm_state,
+            )
+            if not isinstance(fsm_result, FSMStageResult):
+                raise ValueError("FSM stage returned invalid result")
+            log_stage(
+                "fsm_stage_completed",
+                fsm_state=getattr(
+                    state.session.lead_fsm_state,
+                    "value",
+                    state.session.lead_fsm_state,
+                ),
+                lead_just_captured=fsm_result.lead_just_captured,
+                fsm_paused_for_retrieval=fsm_result.fsm_paused_for_retrieval,
+            )
+
+            if state.session.lead_fsm_state in {
+                LeadFSMState.collecting,
+                LeadFSMState.confirming,
+            }:
+                stage = "fsm_response_persistence"
+                assistant_text = _sanitize_assistant_text(
+                    build_fsm_assistant_response(
+                        client_name,
+                        state.session.lead_fsm_state,
+                        state.context_data,
+                    )
+                    or "Please share your name and phone number.",
+                    fallback="Please share your name and phone number.",
+                    max_chars=max_response_chars,
+                )
+                assistant_inserted = await _add_assistant_message_once(
+                    db,
+                    session_id=session_id,
+                    assistant_text=assistant_text,
+                    request_fingerprint=request_fingerprint,
+                    stage="fsm_collecting",
+                    dedupe_window_seconds=assistant_dedupe_window_seconds,
+                    max_chars=max_response_chars,
+                )
+                state.context_data = cleanup_transient_context(
+                    state.context_data,
+                    fsm_state=state.session.lead_fsm_state,
+                )
+                state.persist()
+                await _commit_shielded(db)
+                log_stage(
+                    "fsm_response_persisted",
+                    assistant_inserted=assistant_inserted,
+                    response_chars=len(assistant_text),
+                )
+                return ChatResponse(
+                    session_id=session_id,
+                    message=assistant_text,
+                    intent=final_intent,
+                    lead_fsm_state=state.session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                    is_lead_captured=False,
+                    lead_data=state.context_data.get("lead_data", {}),
+                )
+
+            if (
+                state.session.lead_fsm_state == LeadFSMState.captured
+                and fsm_result.lead_just_captured
+            ):
+                stage = "lead_capture_finalization"
+                log_stage("lead_capture_finalization_started")
+                return await _handle_captured_lead(
+                    db,
+                    state=state,
+                    client_id=client_id,
+                    session_id=session_id,
+                    channel=channel,
+                    clean_message=clean_message,
+                    final_intent=final_intent,
+                    client_name=client_name,
+                    request_fingerprint=request_fingerprint,
+                )
+
+            stage = "retrieval_stage"
+            requirement_context = _resolve_requirement_context(context_data=state.context_data)
+            retrieval_result = await _run_retrieval_stage(
+                db,
+                state=state,
+                client_id=client_id,
+                session_id=session_id,
+                message_id=int(user_message.id),
+                clean_message=clean_message,
+                final_intent=final_intent,
+                is_noise_guard=is_noise_guard,
+                previous_fsm_state=previous_fsm_state,
+                fsm_paused_for_retrieval=fsm_result.fsm_paused_for_retrieval,
+                requirement_context=requirement_context,
+            )
+            if not isinstance(retrieval_result, RetrievalStageResult):
+                raise ValueError("Retrieval stage returned invalid result")
+            log_stage(
+                "retrieval_stage_completed",
+                weak_retrieval=retrieval_result.weak,
+                retrieved_chunks=len(retrieval_result.chunks),
+                retrieved_chunk_ids=len(retrieval_result.chunk_ids),
+                retrieval_trace_id=retrieval_result.trace_id,
+            )
+
+            stage = "response_generation_stage"
+            formatted_history = await _load_formatted_history(db, session_id=session_id)
+            assistant_text, llm_skipped = await _generate_response_text(
+                client=client,
+                client_name=client_name,
+                state=state,
+                clean_message=clean_message,
+                final_intent=final_intent,
+                retrieved_chunks=retrieval_result.chunks,
+                formatted_history=formatted_history,
+                requirement_context=requirement_context,
+                weak_retrieval=retrieval_result.weak,
+            )
+            assistant_text = _sanitize_assistant_text(
+                assistant_text,
+                fallback=empty_result_response(final_intent, client_name),
+                max_chars=max_response_chars,
+            )
+            log_stage(
+                "response_pipeline_completed",
+                intent=final_intent,
+                llm_skipped=llm_skipped,
+                weak_retrieval=retrieval_result.weak,
+                retrieved_chunks=len(retrieval_result.chunks),
+                response_chars=len(assistant_text),
+            )
+
+            stage = "validation_stage"
+            validation = validate_response(
+                candidate_text=assistant_text,
+                user_language=str(state.context_data.get("user_language", "en")),
+                retrieved_chunks=retrieval_result.chunks,
+                empty_result_fallback=empty_result_response(final_intent, client_name),
+                intent=final_intent,
+            )
+            blocked_reason = str(getattr(validation, "blocked_reason", "") or "").strip()
+            if blocked_reason:
+                logger.warning(
+                    "response_validation_blocked",
+                    extra=_log_extra(
+                        session_id=session_id,
+                        stage=stage,
+                        reason=blocked_reason,
+                        intent=final_intent,
+                    ),
+                )
+            assistant_text = _sanitize_assistant_text(
+                getattr(validation, "text", None),
+                fallback=empty_result_response(final_intent, client_name),
+                max_chars=max_response_chars,
+            )
+            log_stage(
+                "response_validation_completed",
+                blocked_reason=blocked_reason,
+                response_chars=len(assistant_text),
+            )
+
+            stage = "final_response_stage"
+            if (
+                final_intent == "product_inquiry"
+                and state.session.lead_fsm_state == LeadFSMState.idle
+                and state.context_data.get("lead_score", 0) >= 60
+                and not state.context_data.get("awaiting_soft_cta_consent")
+            ):
+                assistant_text = _append_once(
+                    assistant_text,
+                    "Would you like our team to contact you with the best options?",
+                )
+
+            if state.context_data.get("lead_type") == "HOT":
+                assistant_text = _append_once(
+                    assistant_text,
+                    "We can connect you immediately if you'd like.",
+                )
+
+            assistant_text = _sanitize_assistant_text(
+                assistant_text,
+                fallback=empty_result_response(final_intent, client_name),
+                max_chars=max_response_chars,
+            )
+
+            stage = "persistence_stage"
+            assistant_inserted = await _add_assistant_message_once(
+                db,
+                session_id=session_id,
+                assistant_text=assistant_text,
+                request_fingerprint=request_fingerprint,
+                stage="final_response",
+                dedupe_window_seconds=assistant_dedupe_window_seconds,
+                max_chars=max_response_chars,
+            )
+            state.context_data = cleanup_transient_context(
+                state.context_data,
+                fsm_state=state.session.lead_fsm_state,
+            )
+            state.persist()
+            await _commit_shielded(db)
+            log_stage(
+                "chat_response_persisted",
+                assistant_inserted=assistant_inserted,
+                response_chars=len(assistant_text),
+                total_latency_ms=int(
+                    (datetime.now(timezone.utc) - started_at).total_seconds() * 1000
+                ),
+            )
+
+            return ChatResponse(
+                session_id=session_id,
+                message=assistant_text,
+                intent=final_intent,
+                lead_fsm_state=state.session.lead_fsm_state,
+                retrieved_chunk_ids=retrieval_result.chunk_ids,
+                retrieval_trace_id=retrieval_result.trace_id,
+                suggestions=[],
+                is_lead_captured=False,
+                lead_data=state.context_data.get("lead_data", {}),
+            )
+
+    except asyncio.TimeoutError as exc:
+        await _rollback_shielded(db)
+        logger.exception(
+            "chat_timeout",
+            extra=_log_extra(
+                client_id=client_id,
+                session_external_id=session_external_id,
+                session_id=session_id_for_logs,
+                stage=stage,
+                error_type=type(exc).__name__,
+            ),
+        )
+    except SQLAlchemyError as exc:
+        await _rollback_shielded(db)
+        logger.exception(
+            "chat_database_failed",
+            extra=_log_extra(
+                client_id=client_id,
+                session_external_id=session_external_id,
+                session_id=session_id_for_logs,
+                stage=stage,
+                error_type=type(exc).__name__,
+            ),
+        )
+    except Exception as exc:
+        await _rollback_shielded(db)
+        logger.exception(
+            "chat_failed",
+            extra=_log_extra(
+                client_id=client_id,
+                session_external_id=session_external_id,
+                session_id=session_id_for_logs,
+                stage=stage,
+                error_type=type(exc).__name__,
+            ),
         )
 
     return ChatResponse(

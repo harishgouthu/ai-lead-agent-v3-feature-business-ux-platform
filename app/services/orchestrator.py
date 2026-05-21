@@ -2431,36 +2431,62 @@ async def _legacy_process_chat_message(
                 previous_fsm_state=previous_fsm_state,
             )
 
-            if state.session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
+
+            if state.session.lead_fsm_state in {
+                LeadFSMState.collecting,
+                LeadFSMState.confirming,
+            }:
+
+                latest_context_data = (
+                        state.session.context_data
+                        or state.context_data
+                )
+
                 assistant_text = (
-                    build_fsm_assistant_response(
-                        client_name,
-                        state.session.lead_fsm_state,
-                        state.context_data,
+                        build_fsm_assistant_response(
+                            client_name,
+                            state.session.lead_fsm_state,
+                            latest_context_data,
+                        )
+                        or "Please share your name and phone number."
+                )
+
+                assistant_inserted = (
+                    await _add_assistant_message_once(
+                        db,
+                        session_id=session_id,
+                        assistant_text=assistant_text,
+                        request_fingerprint=request_fingerprint,
+                        stage="legacy_fsm_collecting",
+                        dedupe_window_seconds=_settings_int(
+                            "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
+                            _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
+                        ),
+                        max_chars=_settings_int(
+                            "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
+                            _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
+                        ),
                     )
-                    or "Please share your name and phone number."
                 )
-                await _add_assistant_message_once(
-                    db,
-                    session_id=session_id,
-                    assistant_text=assistant_text,
-                    request_fingerprint=request_fingerprint,
-                    stage="legacy_fsm_collecting",
-                    dedupe_window_seconds=_settings_int(
-                        "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
-                        _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
-                    ),
-                    max_chars=_settings_int(
-                        "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
-                        _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
-                    ),
-                )
-                state.context_data = cleanup_transient_context(
-                    state.context_data,
-                    fsm_state=state.session.lead_fsm_state,
-                )
-                state.persist()
-                await _commit_shielded(db)
+
+                if not assistant_inserted:
+                    logger.info(
+                        "duplicate_assistant_transport_blocked",
+                        extra=_log_extra(
+                            session_id=session_id,
+                        ),
+                    )
+
+                    return ChatResponse(
+                        session_id=session_id,
+                        message="",
+                        intent=final_intent,
+                        lead_fsm_state=state.session.lead_fsm_state,
+                        retrieved_chunk_ids=[],
+                        retrieval_trace_id=None,
+                        suggestions=[],
+                    )
+
                 return ChatResponse(
                     session_id=session_id,
                     message=assistant_text,
@@ -2470,21 +2496,11 @@ async def _legacy_process_chat_message(
                     retrieval_trace_id=None,
                     suggestions=[],
                     is_lead_captured=False,
-                    lead_data=state.context_data.get("lead_data", {}),
+                    lead_data=state.context_data.get(
+                        "lead_data",
+                        {},
+                    ),
                 )
-
-            if state.session.lead_fsm_state == LeadFSMState.captured and fsm_result.lead_just_captured:
-                return await _handle_captured_lead(
-                    db,
-                    state=state,
-                    client_id=client_id,
-                    session_id=session_id,
-                    channel=channel,
-                    clean_message=clean_message,
-                    final_intent=final_intent,
-                    client_name=client_name,
-                )
-
             requirement_context = _resolve_requirement_context(context_data=state.context_data)
             retrieval_result = await _run_retrieval_stage(
                 db,
@@ -2560,26 +2576,49 @@ async def _legacy_process_chat_message(
                     "We can connect you immediately if you'd like.",
                 )
 
-            await _add_assistant_message_once(
-                db,
-                session_id=session_id,
-                assistant_text=assistant_text,
-                request_fingerprint=request_fingerprint,
-                stage="legacy_final_response",
-                dedupe_window_seconds=_settings_int(
-                    "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
-                    _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
-                ),
-                max_chars=_settings_int(
-                    "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
-                    _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
-                ),
+            assistant_inserted = (
+                await _add_assistant_message_once(
+                    db,
+                    session_id=session_id,
+                    assistant_text=assistant_text,
+                    request_fingerprint=request_fingerprint,
+                    stage="legacy_final_response",
+                    dedupe_window_seconds=_settings_int(
+                        "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
+                        _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
+                    ),
+                    max_chars=_settings_int(
+                        "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
+                        _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
+                    ),
+                )
             )
+
+            if not assistant_inserted:
+                logger.info(
+                    "duplicate_final_response_blocked",
+                    extra=_log_extra(
+                        session_id=session_id,
+                    ),
+                )
+
+                return ChatResponse(
+                    session_id=session_id,
+                    message="",
+                    intent=final_intent,
+                    lead_fsm_state=state.session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                )
+
             state.context_data = cleanup_transient_context(
                 state.context_data,
                 fsm_state=state.session.lead_fsm_state,
             )
+
             state.persist()
+
             await _commit_shielded(db)
 
             return ChatResponse(
@@ -2591,9 +2630,11 @@ async def _legacy_process_chat_message(
                 retrieval_trace_id=retrieval_result.trace_id,
                 suggestions=[],
                 is_lead_captured=False,
-                lead_data=state.context_data.get("lead_data", {}),
+                lead_data=state.context_data.get(
+                    "lead_data",
+                    {},
+                ),
             )
-
     except asyncio.TimeoutError:
         await _rollback_shielded(db)
         logger.exception(

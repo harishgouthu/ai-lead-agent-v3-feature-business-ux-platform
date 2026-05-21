@@ -2526,6 +2526,7 @@ async def process_chat_message(
                 db,
                 session_id=session_id,
                 clean_message=clean_message,
+                request_fingerprint=request_fingerprint,
             )
             log_stage("chat_user_message_persisted", message_id=int(user_message.id))
 

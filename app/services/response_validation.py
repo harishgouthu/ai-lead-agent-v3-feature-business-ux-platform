@@ -42,7 +42,13 @@ GENERIC_UNSAFE_PATTERNS = [
     r"\bi cannot confirm\b",
     r"\bmaybe try google\b",
 ]
-
+HALLUCINATED_CONTINUITY_PATTERNS = [
+    r"thank you for sharing",
+    r"based on the information (you|you've) provided",
+    r"you researched",
+    r"you found",
+    r"great to see you've",
+]
 
 # ─────────────────────────────────────────────────────────────
 # 🔍 ENTITY CHECK
@@ -186,15 +192,43 @@ def validate_response(
     retrieved_chunks: list[dict[str, Any]],
     empty_result_fallback: str,
     intent: str | None = None,
+    fsm_state: str | None = None,
 ) -> ResponseValidationResult:
 
-    text = str(candidate_text or "").strip()
-    normalized_intent = str(intent or "general").strip().lower()
+    MAX_RESPONSE_CHARS = 3500
+
+    # ─────────────────────────────────────
+    # 🔧 NORMALIZATION
+    # Preserve multiline formatting
+    # ─────────────────────────────────────
+
+    text = re.sub(
+        r"[ \t]+",
+        " ",
+        str(candidate_text or ""),
+    ).strip()
+
+    normalized_intent = str(
+        intent or "general"
+    ).strip().lower()
+
+    normalized_fsm_state = str(
+        getattr(
+            fsm_state,
+            "value",
+            fsm_state,
+        )
+        or ""
+    ).strip().lower()
+
+    lowered_text = text.lower()
 
     # ─────────────────────────────────────
     # 🔴 EMPTY RESPONSE
     # ─────────────────────────────────────
+
     if not text:
+
         return ResponseValidationResult(
             text=empty_result_fallback,
             blocked_reason="empty",
@@ -202,18 +236,129 @@ def validate_response(
         )
 
     # ─────────────────────────────────────
+    # 🔴 HARD RESPONSE LIMIT
+    # ─────────────────────────────────────
+
+    if len(text) > MAX_RESPONSE_CHARS:
+
+        text = (
+            text[:MAX_RESPONSE_CHARS]
+            .rstrip()
+            + "..."
+        )
+
+        lowered_text = text.lower()
+
+    # ─────────────────────────────────────
     # 🔴 HARD ENTITY SAFETY
     # ─────────────────────────────────────
+
     if _contains_disallowed_entity(text):
+
         return ResponseValidationResult(
             text=empty_result_fallback,
             blocked_reason="hallucinated_entity",
             confidence_tier="blocked",
         )
 
-    # Block responses that drift into native Indic scripts when the active
-    # user language is English, even for soft intents.
-    if user_language == "en" and _has_native_script(text):
+    # ─────────────────────────────────────
+    # 🔴 HALLUCINATED CONTINUITY
+    # ─────────────────────────────────────
+
+    if any(
+        re.search(pattern, lowered_text)
+        for pattern in HALLUCINATED_CONTINUITY_PATTERNS
+    ):
+
+        return ResponseValidationResult(
+            text=empty_result_fallback,
+            blocked_reason="hallucinated_continuity",
+            confidence_tier="unsafe",
+        )
+
+    # ─────────────────────────────────────
+    # 🔴 DUPLICATE CTA DETECTION
+    # ─────────────────────────────────────
+
+    cta_patterns = [
+        "contact us",
+        "call us",
+        "connect you immediately",
+        "talk to sales",
+        "our team can contact",
+    ]
+
+    repeated_cta_count = sum(
+        lowered_text.count(pattern)
+        for pattern in cta_patterns
+    )
+
+    if repeated_cta_count >= 2:
+
+        return ResponseValidationResult(
+            text=empty_result_fallback,
+            blocked_reason="repeated_cta",
+            confidence_tier="warning",
+        )
+
+    # ─────────────────────────────────────
+    # 🔴 REPEATED LINE DETECTION
+    # ─────────────────────────────────────
+
+    lines = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip()
+    ]
+
+    duplicate_lines = (
+        len(lines)
+        - len(set(lines))
+    )
+
+    if duplicate_lines >= 2:
+
+        return ResponseValidationResult(
+            text=empty_result_fallback,
+            blocked_reason="repeated_lines",
+            confidence_tier="warning",
+        )
+
+    # ─────────────────────────────────────
+    # 🔴 REPEATED SENTENCE DETECTION
+    # ─────────────────────────────────────
+
+    sentences = [
+        sentence.strip().lower()
+        for sentence in re.split(
+            r"[.!?]+",
+            text,
+        )
+        if sentence.strip()
+    ]
+
+    duplicate_sentences = (
+        len(sentences)
+        - len(set(sentences))
+    )
+
+    if duplicate_sentences >= 2:
+
+        return ResponseValidationResult(
+            text=empty_result_fallback,
+            blocked_reason="repeated_sentences",
+            confidence_tier="warning",
+        )
+
+    # ─────────────────────────────────────
+    # 🔴 LANGUAGE DRIFT
+    # ─────────────────────────────────────
+
+    if (
+        user_language == "en"
+        and _has_native_script(text)
+    ):
+
         return ResponseValidationResult(
             text=empty_result_fallback,
             blocked_reason="language_drift",
@@ -223,23 +368,35 @@ def validate_response(
     # ─────────────────────────────────────
     # 🔍 RETRIEVAL ANALYSIS
     # ─────────────────────────────────────
+
     overlap = (
-        _grounding_overlap(text, retrieved_chunks)
+        _grounding_overlap(
+            text,
+            retrieved_chunks,
+        )
         if retrieved_chunks
         else 0.0
     )
 
-    retrieval_strength = _retrieval_strength(
-        retrieved_chunks
+    retrieval_strength = (
+        _retrieval_strength(
+            retrieved_chunks
+        )
     )
 
     # ─────────────────────────────────────
     # 🔴 STRICT VALIDATION
-    # pricing/contact/policy only
+    # pricing/contact/policy
     # ─────────────────────────────────────
+
     if normalized_intent in STRICT_INTENTS:
 
-        if retrieved_chunks and overlap < 0.02 and retrieval_strength == "weak":
+        if (
+            retrieved_chunks
+            and overlap < 0.02
+            and retrieval_strength == "weak"
+        ):
+
             return ResponseValidationResult(
                 text=empty_result_fallback,
                 blocked_reason="weak_grounding",
@@ -248,17 +405,15 @@ def validate_response(
 
     # ─────────────────────────────────────
     # 🟢 SOFT VALIDATION
-    # services/general/about/faq
     # ─────────────────────────────────────
-    elif normalized_intent in SOFT_GROUNDED_INTENTS:
 
-        # NEVER hard-block conversational summaries
-        # unless retrieval is truly empty
+    elif normalized_intent in SOFT_GROUNDED_INTENTS:
 
         if (
             retrieval_strength == "empty"
             and overlap < 0.01
         ):
+
             return ResponseValidationResult(
                 text=empty_result_fallback,
                 blocked_reason="no_grounding",
@@ -266,15 +421,14 @@ def validate_response(
             )
 
     # ─────────────────────────────────────
-    # 🔴 LANGUAGE DRIFT
-    # ─────────────────────────────────────
-    # ─────────────────────────────────────
     # 🔴 GENERIC AI FALLBACK
     # ─────────────────────────────────────
+
     if (
         user_language != "en"
         and _contains_generic_unsafe_fallback(text)
     ):
+
         return ResponseValidationResult(
             text=empty_result_fallback,
             blocked_reason="generic_unsafe_fallback",
@@ -282,18 +436,122 @@ def validate_response(
         )
 
     # ─────────────────────────────────────
+    # 🔴 FSM VALIDATION
+    # ─────────────────────────────────────
+
+    if normalized_fsm_state in {
+        "collecting",
+        "confirming",
+        "paused",
+    }:
+
+        sentence_count = len(
+            re.findall(
+                r"[.!?]+",
+                text,
+            )
+        )
+
+        # -------------------------------------------------
+        # COLLECTING
+        # -------------------------------------------------
+
+        if normalized_fsm_state == "collecting":
+
+            if sentence_count > 2:
+
+                return ResponseValidationResult(
+                    text=empty_result_fallback,
+                    blocked_reason="fsm_verbose_response",
+                    confidence_tier="warning",
+                )
+
+            forbidden_collecting_phrases = [
+                "talk to sales",
+                "connect you immediately",
+                "special offer",
+                "our team can contact",
+            ]
+
+            if any(
+                phrase in lowered_text
+                for phrase in forbidden_collecting_phrases
+            ):
+
+                return ResponseValidationResult(
+                    text=empty_result_fallback,
+                    blocked_reason="fsm_sales_narrative",
+                    confidence_tier="warning",
+                )
+
+        # -------------------------------------------------
+        # CONFIRMING
+        # -------------------------------------------------
+
+        elif normalized_fsm_state == "confirming":
+
+            if sentence_count > 3:
+
+                return ResponseValidationResult(
+                    text=empty_result_fallback,
+                    blocked_reason="fsm_confirming_verbose",
+                    confidence_tier="warning",
+                )
+
+            if len(text) > 500:
+
+                return ResponseValidationResult(
+                    text=empty_result_fallback,
+                    blocked_reason="fsm_confirming_too_long",
+                    confidence_tier="warning",
+                )
+
+        # -------------------------------------------------
+        # PAUSED
+        # -------------------------------------------------
+
+        elif normalized_fsm_state == "paused":
+
+            forbidden_paused_patterns = [
+                r"share.*phone",
+                r"share.*mobile",
+                r"share.*email",
+                r"connect.*immediately",
+                r"sales.*team",
+            ]
+
+            if any(
+                re.search(
+                    pattern,
+                    lowered_text,
+                )
+                for pattern in forbidden_paused_patterns
+            ):
+
+                return ResponseValidationResult(
+                    text=empty_result_fallback,
+                    blocked_reason="fsm_paused_violation",
+                    confidence_tier="warning",
+                )
+
+    # ─────────────────────────────────────
     # ✅ CONFIDENCE TIERS
     # ─────────────────────────────────────
+
     if overlap >= 0.12:
+
         tier = "trusted"
 
     elif overlap >= 0.04:
+
         tier = "moderate"
 
     elif retrieved_chunks:
+
         tier = "soft"
 
     else:
+
         tier = "warning"
 
     return ResponseValidationResult(

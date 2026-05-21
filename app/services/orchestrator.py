@@ -1,5 +1,5 @@
 from __future__ import annotations
-
+import unicodedata
 import asyncio
 import hashlib
 import os
@@ -274,31 +274,466 @@ def _clear_paused_fsm_context(
 
     return context_data
 
+def _append_once(
+    text: str,
+    addition: str,
+) -> str:
 
-def _append_once(text: str, addition: str) -> str:
-    base = str(text or "").rstrip()
+    base = str(text or "").strip()
     suffix = str(addition or "").strip()
-    if not suffix or suffix.lower() in base.lower():
+
+    # -------------------------------------------------
+    # EMPTY SAFETY
+    # -------------------------------------------------
+
+    if not suffix:
         return base
-    return f"{base}\n\n{suffix}" if base else suffix
 
+    if not base:
+        return suffix
 
-def _redact_scalar(value: Any) -> Any:
-    if value is None or isinstance(value, (bool, int, float)):
+    # -------------------------------------------------
+    # NORMALIZATION
+    # -------------------------------------------------
+
+    def _normalize(value: str) -> str:
+
+        normalized = re.sub(
+            r"[^\w\s]",
+            "",
+            value.lower(),
+        )
+
+        normalized = re.sub(
+            r"\s+",
+            " ",
+            normalized,
+        ).strip()
+
+        return normalized
+
+    normalized_base = _normalize(base)
+    normalized_suffix = _normalize(suffix)
+
+    # -------------------------------------------------
+    # EXACT / SEMANTIC DUPLICATE PROTECTION
+    # -------------------------------------------------
+
+    if (
+        normalized_suffix
+        and normalized_suffix in normalized_base
+    ):
+        return base
+
+    # -------------------------------------------------
+    # LAST LINE DUPLICATE PROTECTION
+    # -------------------------------------------------
+
+    base_lines = [
+        line.strip()
+        for line in base.splitlines()
+        if line.strip()
+    ]
+
+    if base_lines:
+
+        last_line = base_lines[-1]
+
+        normalized_last_line = _normalize(
+            last_line
+        )
+
+        if (
+            normalized_suffix
+            == normalized_last_line
+        ):
+            return base
+
+    # -------------------------------------------------
+    # CTA DUPLICATE PROTECTION
+    # -------------------------------------------------
+
+    cta_patterns = [
+        r"connect.*immediately",
+        r"talk.*sales",
+        r"contact.*team",
+        r"call.*us",
+        r"reach.*out",
+        r"sales.*team",
+        r"connect.*team",
+    ]
+
+    suffix_has_cta = any(
+        re.search(
+            pattern,
+            normalized_suffix,
+        )
+        for pattern in cta_patterns
+    )
+
+    base_has_cta = any(
+        re.search(
+            pattern,
+            normalized_base,
+        )
+        for pattern in cta_patterns
+    )
+
+    # Prevent duplicate CTA append
+    if suffix_has_cta and base_has_cta:
+        return base
+
+    # -------------------------------------------------
+    # DUPLICATE ENDING PROTECTION
+    # -------------------------------------------------
+
+    normalized_base_tail = _normalize(
+        base[-300:]
+    )
+
+    if (
+        normalized_suffix
+        and normalized_suffix
+        in normalized_base_tail
+    ):
+        return base
+
+    # -------------------------------------------------
+    # WHITESPACE CLEANUP
+    # -------------------------------------------------
+
+    base = re.sub(
+        r"\n{3,}",
+        "\n\n",
+        base,
+    ).strip()
+
+    suffix = re.sub(
+        r"\n{3,}",
+        "\n\n",
+        suffix,
+    ).strip()
+
+    # -------------------------------------------------
+    # SAFE APPEND
+    # -------------------------------------------------
+
+    combined = (
+        f"{base}\n\n{suffix}"
+    )
+
+    combined = re.sub(
+        r"\n{3,}",
+        "\n\n",
+        combined,
+    ).strip()
+
+    # -------------------------------------------------
+    # FINAL DUPLICATE SAFETY
+    # -------------------------------------------------
+
+    combined_lines = [
+        line.strip()
+        for line in combined.splitlines()
+        if line.strip()
+    ]
+
+    deduped_lines: list[str] = []
+
+    seen_normalized: set[str] = set()
+
+    for line in combined_lines:
+
+        normalized_line = _normalize(
+            line
+        )
+
+        if (
+            normalized_line
+            and normalized_line
+            not in seen_normalized
+        ):
+
+            deduped_lines.append(
+                line
+            )
+
+            seen_normalized.add(
+                normalized_line
+            )
+
+    final_text = "\n".join(
+        deduped_lines
+    ).strip()
+
+    return final_text
+
+def _redact_scalar(
+    value: Any,
+) -> Any:
+
+    # -------------------------------------------------
+    # SAFE PRIMITIVES
+    # -------------------------------------------------
+
+    if value is None or isinstance(
+        value,
+        (
+            bool,
+            int,
+            float,
+        ),
+    ):
         return value
-    text = str(value)
-    if re.fullmatch(r"\+?\d[\d\s().-]{6,}\d", text):
-        digits = re.sub(r"\D+", "", text)
-        return f"***{digits[-4:]}" if len(digits) >= 4 else "***"
-    if "@" in text and re.search(r"[^@\s]+@[^@\s]+", text):
+
+    # -------------------------------------------------
+    # SAFE STRING CONVERSION
+    # -------------------------------------------------
+
+    try:
+        text = str(value)
+    except Exception:
+        return "<unserializable>"
+
+    text = unicodedata.normalize(
+        "NFKC",
+        text,
+    )
+
+    text = re.sub(
+        r"\s+",
+        " ",
+        text,
+    ).strip()
+
+    if not text:
+        return ""
+
+    lowered = text.lower()
+
+    # -------------------------------------------------
+    # API KEY / TOKEN REDACTION
+    # -------------------------------------------------
+
+    sensitive_patterns = [
+        r"sk-[a-zA-Z0-9]{16,}",
+        r"AIza[0-9A-Za-z\-_]{20,}",
+        r"ghp_[A-Za-z0-9]{20,}",
+        r"bearer\s+[A-Za-z0-9\-_\.]+",
+        r"token\s*[:=]\s*[A-Za-z0-9\-_\.]+",
+        r"password\s*[:=]\s*.+",
+        r"secret\s*[:=]\s*.+",
+        r"api[_\- ]?key\s*[:=]\s*.+",
+    ]
+
+    for pattern in sensitive_patterns:
+
+        if re.search(
+            pattern,
+            text,
+            flags=re.IGNORECASE,
+        ):
+            return "[redacted_secret]"
+
+    # -------------------------------------------------
+    # PHONE NUMBER REDACTION
+    # -------------------------------------------------
+
+    if re.fullmatch(
+        r"\+?\d[\d\s().-]{6,}\d",
+        text,
+    ):
+
+        digits = re.sub(
+            r"\D+",
+            "",
+            text,
+        )
+
+        if len(digits) >= 4:
+            return (
+                "***"
+                + digits[-4:]
+            )
+
+        return "***"
+
+    # -------------------------------------------------
+    # EMAIL REDACTION
+    # -------------------------------------------------
+
+    if re.search(
+        r"[^@\s]+@[^@\s]+\.[^@\s]+",
+        text,
+    ):
         return "[email]"
-    if len(text) > 160:
-        return f"{text[:157]}..."
+
+    # -------------------------------------------------
+    # JWT TOKEN REDACTION
+    # -------------------------------------------------
+
+    jwt_pattern = (
+        r"eyJ[A-Za-z0-9_\-]+"
+        r"\.[A-Za-z0-9_\-]+"
+        r"\.[A-Za-z0-9_\-]+"
+    )
+
+    if re.search(
+        jwt_pattern,
+        text,
+    ):
+        return "[jwt_token]"
+
+    # -------------------------------------------------
+    # LONG HEX / HASH REDACTION
+    # -------------------------------------------------
+
+    if re.fullmatch(
+        r"[a-fA-F0-9]{32,}",
+        text,
+    ):
+        return "[hash]"
+
+    # -------------------------------------------------
+    # VERY LONG PAYLOAD TRUNCATION
+    # -------------------------------------------------
+
+    if len(text) > 300:
+
+        truncated = (
+            text[:297]
+            .rstrip()
+            + "..."
+        )
+
+        return truncated
+
+    # -------------------------------------------------
+    # CONTROL CHARACTER CLEANUP
+    # -------------------------------------------------
+
+    text = "".join(
+        ch
+        for ch in text
+        if unicodedata.category(ch)[0]
+        != "C"
+        or ch in "\n\t"
+    )
+
     return text
 
+def _log_extra(
+    **values: Any,
+) -> dict[str, Any]:
 
-def _log_extra(**values: Any) -> dict[str, Any]:
-    return {key: _redact_scalar(value) for key, value in values.items()}
+    safe_payload: dict[str, Any] = {}
+
+    for key, value in values.items():
+
+        safe_key = str(key)
+
+        try:
+
+            # -------------------------------------------------
+            # REDACTION
+            # -------------------------------------------------
+
+            redacted = _redact_scalar(
+                value
+            )
+
+            # -------------------------------------------------
+            # SAFE SERIALIZATION
+            # -------------------------------------------------
+
+            if isinstance(
+                redacted,
+                (
+                    str,
+                    int,
+                    float,
+                    bool,
+                ),
+            ) or redacted is None:
+
+                safe_value = redacted
+
+            elif isinstance(
+                redacted,
+                (
+                    list,
+                    tuple,
+                    set,
+                ),
+            ):
+
+                safe_value = [
+                    _redact_scalar(v)
+                    for v in list(redacted)[
+                        :20
+                    ]
+                ]
+
+            elif isinstance(
+                redacted,
+                dict,
+            ):
+
+                safe_value = {
+                    str(k): _redact_scalar(v)
+                    for k, v in list(
+                        redacted.items()
+                    )[:20]
+                }
+
+            else:
+
+                safe_value = str(
+                    redacted
+                )
+
+            # -------------------------------------------------
+            # STRING CLEANUP
+            # -------------------------------------------------
+
+            if isinstance(
+                safe_value,
+                str,
+            ):
+
+                safe_value = unicodedata.normalize(
+                    "NFKC",
+                    safe_value,
+                )
+
+                safe_value = re.sub(
+                    r"\s+",
+                    " ",
+                    safe_value,
+                ).strip()
+
+                # prevent gigantic logs
+                if len(safe_value) > 500:
+
+                    safe_value = (
+                        safe_value[:497]
+                        + "..."
+                    )
+
+            safe_payload[
+                safe_key
+            ] = safe_value
+
+        except Exception as exc:
+
+            safe_payload[
+                safe_key
+            ] = (
+                f"<log_error:"
+                f"{type(exc).__name__}>"
+            )
+
+    return safe_payload
 
 def _coerce_fsm_state(
     value: Any,
@@ -344,13 +779,102 @@ def _coerce_fsm_state(
 
             return default
 
-def _truncate_text(text: Any, max_chars: int) -> str:
-    normalized = " ".join(str(text or "").split()).strip()
-    if len(normalized) <= max_chars:
-        return normalized
-    return normalized[: max(0, max_chars - 3)].rstrip() + "..."
 
+def _truncate_text(
+    text: Any,
+    max_chars: int,
+) -> str:
 
+    # -------------------------------------------------
+    # TYPE SAFETY
+    # -------------------------------------------------
+
+    value = (
+        ""
+        if text is None
+        else str(text)
+    )
+
+    # -------------------------------------------------
+    # SAFE LIMIT
+    # -------------------------------------------------
+
+    safe_max_chars = max(
+        16,
+        int(max_chars or 0),
+    )
+
+    # -------------------------------------------------
+    # PRESERVE MULTILINE FORMATTING
+    # -------------------------------------------------
+
+    value = re.sub(
+        r"[ \t]+",
+        " ",
+        value,
+    )
+
+    value = re.sub(
+        r"\n{3,}",
+        "\n\n",
+        value,
+    ).strip()
+
+    # -------------------------------------------------
+    # SHORT ENOUGH
+    # -------------------------------------------------
+
+    if len(value) <= safe_max_chars:
+        return value
+
+    # -------------------------------------------------
+    # SAFE TRUNCATION WINDOW
+    # -------------------------------------------------
+
+    truncate_limit = max(
+        0,
+        safe_max_chars - 3,
+    )
+
+    truncated = value[
+        :truncate_limit
+    ].rstrip()
+
+    # -------------------------------------------------
+    # AVOID MID-WORD CUTTING
+    # -------------------------------------------------
+
+    last_space = truncated.rfind(" ")
+
+    if (
+        last_space >= 40
+        and (
+            truncate_limit
+            - last_space
+        ) <= 20
+    ):
+        truncated = truncated[
+            :last_space
+        ].rstrip()
+
+    # -------------------------------------------------
+    # REMOVE BROKEN TRAILING SYMBOLS
+    # -------------------------------------------------
+
+    truncated = re.sub(
+        r"[\s\-,:;|/\\]+$",
+        "",
+        truncated,
+    ).rstrip()
+
+    # -------------------------------------------------
+    # FINAL SAFETY
+    # -------------------------------------------------
+
+    if not truncated:
+        return "..."
+
+    return truncated + "..."
 def _stable_request_fingerprint(
     *,
     client_id: str,
@@ -358,17 +882,108 @@ def _stable_request_fingerprint(
     channel: ChannelEnum,
     clean_message: str,
 ) -> str:
-    normalized_message = " ".join(str(clean_message or "").lower().split())
+
+    # -------------------------------------------------
+    # UNICODE NORMALIZATION
+    # -------------------------------------------------
+
+    normalized_message = unicodedata.normalize(
+        "NFKC",
+        str(clean_message or ""),
+    )
+
+    # -------------------------------------------------
+    # LOWERCASE
+    # -------------------------------------------------
+
+    normalized_message = (
+        normalized_message.lower()
+    )
+
+    # -------------------------------------------------
+    # REMOVE CONTROL CHARACTERS
+    # -------------------------------------------------
+
+    normalized_message = "".join(
+        ch
+        for ch in normalized_message
+        if unicodedata.category(ch)[0]
+        != "C"
+        or ch in "\n\t "
+    )
+
+    # -------------------------------------------------
+    # NORMALIZE WHITESPACE
+    # -------------------------------------------------
+
+    normalized_message = re.sub(
+        r"\s+",
+        " ",
+        normalized_message,
+    ).strip()
+
+    # -------------------------------------------------
+    # REMOVE PUNCTUATION NOISE
+    # Makes:
+    # "call me"
+    # "call me!"
+    # "Call me."
+    # become identical
+    # -------------------------------------------------
+
+    normalized_message = re.sub(
+        r"[^\w\s]",
+        "",
+        normalized_message,
+    )
+
+    normalized_message = re.sub(
+        r"\s+",
+        " ",
+        normalized_message,
+    ).strip()
+
+    # -------------------------------------------------
+    # NORMALIZE IDENTIFIERS
+    # -------------------------------------------------
+
+    normalized_client_id = str(
+        client_id or ""
+    ).strip().lower()
+
+    normalized_session_id = str(
+        session_external_id or ""
+    ).strip().lower()
+
+    normalized_channel = str(
+        getattr(
+            channel,
+            "value",
+            channel,
+        )
+        or ""
+    ).strip().lower()
+
+    # -------------------------------------------------
+    # BUILD FINGERPRINT SOURCE
+    # -------------------------------------------------
+
     raw = "\x1f".join(
         [
-            str(client_id or ""),
-            str(session_external_id or ""),
-            str(getattr(channel, "value", channel) or ""),
+            normalized_client_id,
+            normalized_session_id,
+            normalized_channel,
             normalized_message,
         ]
     )
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
+    # -------------------------------------------------
+    # FINAL HASH
+    # -------------------------------------------------
+
+    return hashlib.sha256(
+        raw.encode("utf-8")
+    ).hexdigest()
 
 def _settings_int(name: str, default: int) -> int:
     try:
@@ -417,20 +1032,124 @@ def _coerce_confidence(value: Any) -> float:
     except (TypeError, ValueError):
         return 0.0
 
-
 def _sanitize_assistant_text(
     value: Any,
     *,
     fallback: str,
     max_chars: int,
 ) -> str:
-    if not isinstance(value, str):
-        value = "" if value is None else str(value)
-    text = value.strip()
-    if not text or text.lower() in _INVALID_TEXT_RESPONSES:
-        text = fallback
-    return _truncate_text(text, max_chars)
 
+    # -------------------------------------------------
+    # TYPE SAFETY
+    # -------------------------------------------------
+
+    if not isinstance(
+        value,
+        str,
+    ):
+        value = (
+            ""
+            if value is None
+            else str(value)
+        )
+
+    text = value.strip()
+
+    # -------------------------------------------------
+    # UNICODE NORMALIZATION
+    # -------------------------------------------------
+
+    text = unicodedata.normalize(
+        "NFKC",
+        text,
+    )
+
+    # -------------------------------------------------
+    # REMOVE INVISIBLE / CONTROL CHARS
+    # -------------------------------------------------
+
+    text = "".join(
+        ch
+        for ch in text
+        if unicodedata.category(ch)[0]
+        != "C"
+        or ch in "\n\t"
+    )
+
+    # -------------------------------------------------
+    # NORMALIZE WHITESPACE
+    # Preserve multiline formatting
+    # -------------------------------------------------
+
+    text = re.sub(
+        r"[ \t]+",
+        " ",
+        text,
+    )
+
+    text = re.sub(
+        r"\n{3,}",
+        "\n\n",
+        text,
+    ).strip()
+
+    # -------------------------------------------------
+    # REMOVE RUNAWAY PUNCTUATION
+    # -------------------------------------------------
+
+    text = re.sub(
+        r"([!?.,])\1{3,}",
+        r"\1\1",
+        text,
+    )
+
+    # -------------------------------------------------
+    # REMOVE REPEATED CTA FRAGMENTS
+    # -------------------------------------------------
+
+    repeated_cta_patterns = [
+        r"(connect you immediately)(.*\1)+",
+        r"(contact our team)(.*\1)+",
+        r"(talk to sales)(.*\1)+",
+    ]
+
+    for pattern in repeated_cta_patterns:
+
+        text = re.sub(
+            pattern,
+            r"\1",
+            text,
+            flags=re.IGNORECASE,
+        )
+
+    # -------------------------------------------------
+    # EMPTY / INVALID SAFETY
+    # -------------------------------------------------
+
+    if (
+        not text
+        or text.lower()
+        in _INVALID_TEXT_RESPONSES
+    ):
+        text = fallback
+
+    # -------------------------------------------------
+    # FINAL LENGTH PROTECTION
+    # -------------------------------------------------
+
+    text = _truncate_text(
+        text,
+        max_chars,
+    ).strip()
+
+    # -------------------------------------------------
+    # FINAL FALLBACK SAFETY
+    # -------------------------------------------------
+
+    if not text:
+        text = fallback
+
+    return text
 
 async def _commit_shielded(db: AsyncSession) -> None:
     await asyncio.shield(db.commit())
@@ -438,7 +1157,6 @@ async def _commit_shielded(db: AsyncSession) -> None:
 
 async def _rollback_shielded(db: AsyncSession) -> None:
     await asyncio.shield(db.rollback())
-
 
 async def _add_assistant_message_once(
     db: AsyncSession,
@@ -451,43 +1169,102 @@ async def _add_assistant_message_once(
     max_chars: int,
 ) -> bool:
 
+    # -------------------------------------------------
+    # SANITIZATION
+    # -------------------------------------------------
+
     sanitized_text = _sanitize_assistant_text(
         assistant_text,
         fallback=SAFE_FALLBACK_MESSAGE,
         max_chars=max_chars,
     )
 
-    now = datetime.now(timezone.utc)
+    sanitized_text = re.sub(
+        r"\n{3,}",
+        "\n\n",
+        sanitized_text,
+    ).strip()
+
+    normalized_text = re.sub(
+        r"[^\w\s]",
+        "",
+        sanitized_text.lower(),
+    )
+
+    normalized_text = re.sub(
+        r"\s+",
+        " ",
+        normalized_text,
+    ).strip()
+
+    normalized_fingerprint = re.sub(
+        r"\s+",
+        " ",
+        str(
+            request_fingerprint or ""
+        ).strip().lower(),
+    )
+
+    normalized_stage = str(
+        stage or "unknown"
+    ).strip().lower()
+
+    now = datetime.now(
+        timezone.utc
+    )
 
     cutoff = now - timedelta(
         seconds=dedupe_window_seconds
     )
 
-    # 🔥 deterministic replay-safe idempotency bucket
-    idempotency_bucket = int(
-        now.timestamp()
-        // max(1, dedupe_window_seconds)
+    # -------------------------------------------------
+    # REPLAY-SAFE IDEMPOTENCY BUCKET
+    # -------------------------------------------------
+
+    safe_window = max(
+        1,
+        dedupe_window_seconds,
     )
 
+    idempotency_bucket = int(
+        now.timestamp()
+        // safe_window
+    )
+
+    # -------------------------------------------------
+    # CONTENT HASH
+    # -------------------------------------------------
+
     text_hash = hashlib.sha256(
-        sanitized_text.encode("utf-8")
+        normalized_text.encode(
+            "utf-8"
+        )
     ).hexdigest()
+
+    # -------------------------------------------------
+    # IDEMPOTENCY KEY
+    # -------------------------------------------------
 
     idempotency_source = "\x1f".join(
         [
             session_id,
-            request_fingerprint,
-            stage,
+            normalized_fingerprint,
+            normalized_stage,
             str(idempotency_bucket),
             text_hash,
         ]
     )
 
     idempotency_key = hashlib.sha256(
-        idempotency_source.encode("utf-8")
+        idempotency_source.encode(
+            "utf-8"
+        )
     ).hexdigest()
 
-    # 🔥 primary dedupe via idempotency key
+    # -------------------------------------------------
+    # PRIMARY IDEMPOTENCY CHECK
+    # -------------------------------------------------
+
     existing_message_id = (
         await db.execute(
             select(ChatMessage.id)
@@ -505,50 +1282,114 @@ async def _add_assistant_message_once(
             "assistant_message_duplicate_skipped",
             extra=_log_extra(
                 session_id=session_id,
-                stage=stage,
-                fingerprint=request_fingerprint[:12],
+                stage=normalized_stage,
+                fingerprint=(
+                    normalized_fingerprint[:12]
+                ),
             ),
         )
 
         return False
 
-    # 🔥 secondary content-window dedupe
-    recent_duplicate_message_id = (
+    # -------------------------------------------------
+    # SECONDARY CONTENT DEDUPE
+    # -------------------------------------------------
+
+    recent_messages = (
         await db.execute(
-            select(ChatMessage.id)
+            select(
+                ChatMessage.id,
+                ChatMessage.content,
+            )
             .where(
                 ChatMessage.session_id
                 == session_id,
                 ChatMessage.role
                 == MessageRole.assistant,
-                ChatMessage.content
-                == sanitized_text,
                 ChatMessage.created_at
                 >= cutoff,
             )
             .order_by(
                 ChatMessage.id.desc()
             )
-            .limit(1)
+            .limit(10)
         )
-    ).scalar_one_or_none()
+    ).all()
 
-    if recent_duplicate_message_id is not None:
+    for (
+        existing_id,
+        existing_content,
+    ) in recent_messages:
 
-        logger.info(
-            "assistant_message_content_duplicate_skipped",
-            extra=_log_extra(
-                session_id=session_id,
-                stage=stage,
-                fingerprint=request_fingerprint[:12],
-            ),
+        existing_normalized = re.sub(
+            r"[^\w\s]",
+            "",
+            str(
+                existing_content or ""
+            ).lower(),
         )
 
-        return False
+        existing_normalized = re.sub(
+            r"\s+",
+            " ",
+            existing_normalized,
+        ).strip()
+
+        # Exact normalized duplicate
+        if (
+            existing_normalized
+            == normalized_text
+        ):
+
+            logger.info(
+                "assistant_message_content_duplicate_skipped",
+                extra=_log_extra(
+                    session_id=session_id,
+                    stage=normalized_stage,
+                    fingerprint=(
+                        normalized_fingerprint[:12]
+                    ),
+                    existing_id=str(
+                        existing_id
+                    ),
+                ),
+            )
+
+            return False
+
+        # Semantic containment duplicate
+        if (
+            normalized_text
+            and (
+                normalized_text
+                in existing_normalized
+                or existing_normalized
+                in normalized_text
+            )
+        ):
+
+            logger.info(
+                "assistant_message_semantic_duplicate_skipped",
+                extra=_log_extra(
+                    session_id=session_id,
+                    stage=normalized_stage,
+                    fingerprint=(
+                        normalized_fingerprint[:12]
+                    ),
+                    existing_id=str(
+                        existing_id
+                    ),
+                ),
+            )
+
+            return False
+
+    # -------------------------------------------------
+    # DATABASE INSERT
+    # -------------------------------------------------
 
     try:
 
-        # 🔥 nested transaction protects outer orchestration state
         async with db.begin_nested():
 
             db.add(
@@ -560,7 +1401,9 @@ async def _add_assistant_message_once(
                         sanitized_text
                     ),
                     created_at=now,
-                    idempotency_key=idempotency_key,
+                    idempotency_key=(
+                        idempotency_key
+                    ),
                 )
             )
 
@@ -572,9 +1415,13 @@ async def _add_assistant_message_once(
             "assistant_message_duplicate_blocked",
             extra=_log_extra(
                 session_id=session_id,
-                stage=stage,
-                fingerprint=request_fingerprint[:12],
-                error_type=type(exc).__name__,
+                stage=normalized_stage,
+                fingerprint=(
+                    normalized_fingerprint[:12]
+                ),
+                error_type=type(
+                    exc
+                ).__name__,
             ),
         )
 
@@ -586,26 +1433,37 @@ async def _add_assistant_message_once(
             "assistant_message_persistence_failed",
             extra=_log_extra(
                 session_id=session_id,
-                stage=stage,
-                fingerprint=request_fingerprint[:12],
-                error_type=type(exc).__name__,
+                stage=normalized_stage,
+                fingerprint=(
+                    normalized_fingerprint[:12]
+                ),
+                error_type=type(
+                    exc
+                ).__name__,
             ),
         )
 
         raise
 
+    # -------------------------------------------------
+    # SUCCESS LOGGING
+    # -------------------------------------------------
+
     logger.info(
         "assistant_message_persisted",
         extra=_log_extra(
             session_id=session_id,
-            stage=stage,
-            fingerprint=request_fingerprint[:12],
-            idempotency_key=idempotency_key[:16],
+            stage=normalized_stage,
+            fingerprint=(
+                normalized_fingerprint[:12]
+            ),
+            idempotency_key=(
+                idempotency_key[:16]
+            ),
         ),
     )
 
     return True
-
 
 def cleanup_transient_context(
     context_data: Mapping[str, Any],
@@ -709,7 +1567,6 @@ def _trim_history_by_tokens(history: list[str], max_tokens: int = _MAX_PROMPT_HI
         used += item_tokens
     return list(reversed(selected))
 
-
 def _should_skip_retrieval(
     *,
     is_noise_guard: bool,
@@ -718,17 +1575,65 @@ def _should_skip_retrieval(
     previous_fsm_state: LeadFSMState,
     fsm_paused_for_retrieval: bool,
 ) -> bool:
-    if is_noise_guard or final_intent == "lead_capture":
-        return True
-    if current_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
-        return True
+    """
+    Production-safe retrieval suppression.
+
+    PURPOSE:
+    Prevent retrieval/RAG execution while lead FSM
+    is actively collecting, confirming, or paused.
+
+    FIXES:
+    ✔ prevents retrieval during paused FSM
+    ✔ prevents mixed FSM + RAG responses
+    ✔ prevents hallucinated continuation
+    ✔ prevents query contamination
+    ✔ stabilizes interruption handling
+    ✔ protects lead progression
+    """
+
+    # ---------------------------------------------------------
+    # NOISE / DIRECT LEAD FLOW
+    # ---------------------------------------------------------
+
     if (
-        previous_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}
-        and not fsm_paused_for_retrieval
+        is_noise_guard
+        or final_intent == "lead_capture"
     ):
         return True
-    return False
 
+    # ---------------------------------------------------------
+    # ACTIVE FSM STATES
+    # ---------------------------------------------------------
+
+    if current_fsm_state in {
+        LeadFSMState.collecting,
+        LeadFSMState.confirming,
+        LeadFSMState.paused,
+    }:
+
+        return True
+
+    # ---------------------------------------------------------
+    # PREVIOUS FSM CONTINUITY GUARD
+    # ---------------------------------------------------------
+
+    if previous_fsm_state in {
+        LeadFSMState.collecting,
+        LeadFSMState.confirming,
+        LeadFSMState.paused,
+    }:
+
+        # Retrieval allowed ONLY when explicitly paused
+        # for interruption handling.
+
+        if not fsm_paused_for_retrieval:
+            return True
+
+    # ---------------------------------------------------------
+    # DEFAULT
+    # ---------------------------------------------------------
+
+    return False
 async def _persist_user_message(
     db: AsyncSession,
     *,
@@ -737,22 +1642,73 @@ async def _persist_user_message(
     request_fingerprint: str,
 ) -> ChatMessage:
 
-    normalized_message = (
-        clean_message.strip()
+    # -------------------------------------------------
+    # NORMALIZATION
+    # -------------------------------------------------
+
+    normalized_message = unicodedata.normalize(
+        "NFKC",
+        str(clean_message or ""),
     )
+
+    normalized_message = re.sub(
+        r"\s+",
+        " ",
+        normalized_message,
+    ).strip()
+
+    normalized_message = re.sub(
+        r"[^\w\s]",
+        "",
+        normalized_message.lower(),
+    )
+
+    normalized_message = re.sub(
+        r"\s+",
+        " ",
+        normalized_message,
+    ).strip()
+
+    normalized_fingerprint = re.sub(
+        r"\s+",
+        " ",
+        str(
+            request_fingerprint or ""
+        ).strip().lower(),
+    )
+
+    # -------------------------------------------------
+    # EMPTY SAFETY
+    # -------------------------------------------------
+
+    if not normalized_message:
+
+        normalized_message = (
+            SAFE_FALLBACK_MESSAGE
+        )
+
+    # -------------------------------------------------
+    # IDEMPOTENCY KEY
+    # -------------------------------------------------
 
     idempotency_source = "\x1f".join(
         [
             "user_message",
             session_id,
-            request_fingerprint,
-            normalized_message.lower(),
+            normalized_fingerprint,
+            normalized_message,
         ]
     )
 
     idempotency_key = hashlib.sha256(
-        idempotency_source.encode("utf-8")
+        idempotency_source.encode(
+            "utf-8"
+        )
     ).hexdigest()
+
+    # -------------------------------------------------
+    # PRIMARY IDEMPOTENCY CHECK
+    # -------------------------------------------------
 
     existing_message = (
         await db.execute(
@@ -771,12 +1727,84 @@ async def _persist_user_message(
             "duplicate_user_message_reused",
             extra=_log_extra(
                 session_id=session_id,
-                fingerprint=request_fingerprint[:12],
+                fingerprint=(
+                    normalized_fingerprint[:12]
+                ),
                 message_id=existing_message.id,
             ),
         )
 
         return existing_message
+
+    # -------------------------------------------------
+    # SECONDARY CONTENT DEDUPE
+    # -------------------------------------------------
+
+    recent_messages = (
+        await db.execute(
+            select(
+                ChatMessage
+            )
+            .where(
+                ChatMessage.session_id
+                == session_id,
+                ChatMessage.role
+                == MessageRole.user,
+            )
+            .order_by(
+                ChatMessage.id.desc()
+            )
+            .limit(5)
+        )
+    ).scalars().all()
+
+    for msg in recent_messages:
+
+        existing_text = unicodedata.normalize(
+            "NFKC",
+            str(
+                getattr(
+                    msg,
+                    "content",
+                    "",
+                )
+                or ""
+            ),
+        )
+
+        existing_text = re.sub(
+            r"[^\w\s]",
+            "",
+            existing_text.lower(),
+        )
+
+        existing_text = re.sub(
+            r"\s+",
+            " ",
+            existing_text,
+        ).strip()
+
+        if (
+            existing_text
+            == normalized_message
+        ):
+
+            logger.info(
+                "duplicate_user_message_content_reused",
+                extra=_log_extra(
+                    session_id=session_id,
+                    fingerprint=(
+                        normalized_fingerprint[:12]
+                    ),
+                    message_id=msg.id,
+                ),
+            )
+
+            return msg
+
+    # -------------------------------------------------
+    # DATABASE INSERT
+    # -------------------------------------------------
 
     try:
 
@@ -792,7 +1820,9 @@ async def _persist_user_message(
                 created_at=datetime.now(
                     timezone.utc
                 ),
-                idempotency_key=idempotency_key,
+                idempotency_key=(
+                    idempotency_key
+                ),
             )
 
             db.add(user_message)
@@ -807,8 +1837,12 @@ async def _persist_user_message(
             "duplicate_user_message_blocked",
             extra=_log_extra(
                 session_id=session_id,
-                fingerprint=request_fingerprint[:12],
-                error_type=type(exc).__name__,
+                fingerprint=(
+                    normalized_fingerprint[:12]
+                ),
+                error_type=type(
+                    exc
+                ).__name__,
             ),
         )
 
@@ -834,13 +1868,16 @@ async def _persist_user_message(
             "user_message_persistence_failed",
             extra=_log_extra(
                 session_id=session_id,
-                fingerprint=request_fingerprint[:12],
-                error_type=type(exc).__name__,
+                fingerprint=(
+                    normalized_fingerprint[:12]
+                ),
+                error_type=type(
+                    exc
+                ).__name__,
             ),
         )
 
         raise
-
 async def _expire_paused_fsm_if_needed(
     db: AsyncSession,
     *,
@@ -1173,6 +2210,38 @@ async def _run_fsm_stage(
             and not resumed
         )
 
+    # ---------------------------------------------------------
+    # PAUSED RETRIEVAL PROTECTION
+    # ---------------------------------------------------------
+    # IMPORTANT:
+    # When FSM is paused for retrieval interruption,
+    # NEVER continue FSM processing.
+    #
+    # Prevents:
+    # ✔ lead-state corruption
+    # ✔ next_field corruption
+    # ✔ mixed retrieval/FSM flows
+    # ✔ query contamination
+    # ✔ accidental lead progression
+    # ---------------------------------------------------------
+
+    if fsm_paused_for_retrieval:
+
+        logger.info(
+            "fsm_processing_skipped_during_pause",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+            ),
+        )
+
+        await state.flush(db)
+
+        return FSMStageResult(
+            lead_just_captured=False,
+            fsm_paused_for_retrieval=True,
+        )
+
     existing_lead_data = dict(
         state.context_data.get(
             "lead_data"
@@ -1193,7 +2262,10 @@ async def _run_fsm_stage(
         )
     )
 
-    # 🔥 defensive FSM state validation
+    # ---------------------------------------------------------
+    # DEFENSIVE FSM STATE VALIDATION
+    # ---------------------------------------------------------
+
     if not isinstance(
         new_fsm_state,
         LeadFSMState,
@@ -1208,7 +2280,10 @@ async def _run_fsm_stage(
         new_fsm_state
     )
 
-    # 🔥 defensive FSM context validation
+    # ---------------------------------------------------------
+    # DEFENSIVE FSM CONTEXT VALIDATION
+    # ---------------------------------------------------------
+
     if (
         fsm_context is not None
         and not isinstance(
@@ -1233,6 +2308,10 @@ async def _run_fsm_stage(
         or {}
     )
 
+    # ---------------------------------------------------------
+    # MERGE-SAFE LEAD DATA UPDATE
+    # ---------------------------------------------------------
+
     existing_lead_data.update(
         {
             k: v
@@ -1249,12 +2328,18 @@ async def _run_fsm_stage(
         existing_lead_data
     )
 
-    # 🔥 merge-safe orchestration update
+    # ---------------------------------------------------------
+    # MERGE-SAFE ORCHESTRATION UPDATE
+    # ---------------------------------------------------------
+
     state.replace(
         merged_fsm_context
     )
 
-    # 🔥 disable CTA during active FSM
+    # ---------------------------------------------------------
+    # DISABLE CTA DURING ACTIVE FSM
+    # ---------------------------------------------------------
+
     if (
         state.context_data.get(
             "soft_cta_active"
@@ -1266,7 +2351,10 @@ async def _run_fsm_stage(
             "soft_cta_active"
         ] = False
 
-    # 🔥 preserve meaningful lead requirement
+    # ---------------------------------------------------------
+    # PRESERVE MEANINGFUL REQUIREMENT
+    # ---------------------------------------------------------
+
     if (
         not state.context_data.get(
             "lead_requirement"
@@ -2109,17 +3197,71 @@ def _apply_intelligence_stage(
         context_data=state.context_data,
         trust=trust_metrics,
     )
-    if should_soft_cta:
-        state.context_data["soft_cta_active"] = True
-        state.context_data["awaiting_soft_cta_consent"] = True
-        state.context_data["soft_cta_prompt_count"] = (
-            int(state.context_data.get("soft_cta_prompt_count", 0) or 0) + 1
+    # -------------------------------------------------
+    # SOFT CTA COOLDOWN PROTECTION
+    # -------------------------------------------------
+
+    now_ts = time.time()
+
+    last_soft_cta_at = float(
+        state.context_data.get(
+            "soft_cta_last_shown_at",
+            0,
         )
-        state.context_data["soft_cta_prompt_text"] = contextual_cta_engine.compose(
-            final_intent=final_intent,
-            context_data=state.context_data,
-            emotion=emotion,
-            trust=trust_metrics,
+        or 0
+    )
+
+    soft_cta_prompt_count = int(
+        state.context_data.get(
+            "soft_cta_prompt_count",
+            0,
+        )
+        or 0
+    )
+
+    soft_cta_cooldown_seconds = 300
+
+    cooldown_active = (
+            now_ts - last_soft_cta_at
+            < soft_cta_cooldown_seconds
+    )
+
+    should_soft_cta = (
+            should_soft_cta
+            and not cooldown_active
+            and soft_cta_prompt_count < 3
+    )
+
+    if should_soft_cta:
+        state.context_data[
+            "soft_cta_active"
+        ] = True
+
+        state.context_data[
+            "awaiting_soft_cta_consent"
+        ] = True
+
+        state.context_data[
+            "soft_cta_prompt_count"
+        ] = (
+                soft_cta_prompt_count + 1
+        )
+
+        state.context_data[
+            "soft_cta_last_shown_at"
+        ] = now_ts
+
+        state.context_data[
+            "soft_cta_prompt_text"
+        ] = (
+            contextual_cta_engine.compose(
+                final_intent=final_intent,
+                context_data=(
+                    state.context_data
+                ),
+                emotion=emotion,
+                trust=trust_metrics,
+            )
         )
 
     state.context_data["conversation_stage"] = stage_engine.resolve(
@@ -2560,20 +3702,87 @@ async def _legacy_process_chat_message(
             assistant_text = validation.text
 
             if (
-                final_intent == "product_inquiry"
-                and state.session.lead_fsm_state == LeadFSMState.idle
-                and state.context_data.get("lead_score", 0) >= 60
-                and not state.context_data.get("awaiting_soft_cta_consent")
+                    final_intent == "product_inquiry"
+                    and state.session.lead_fsm_state == LeadFSMState.idle
+                    and state.context_data.get("lead_score", 0) >= 60
+                    and not state.context_data.get(
+                "awaiting_soft_cta_consent"
+            )
             ):
                 assistant_text = _append_once(
                     assistant_text,
-                    "Would you like our team to contact you with the best options?",
+                    (
+                        "Would you like our team "
+                        "to contact you with the "
+                        "best options?"
+                    ),
                 )
 
-            if state.context_data.get("lead_type") == "HOT":
+            # -------------------------------------------------
+            # HOT LEAD CTA
+            # Only allowed while FSM is idle
+            # -------------------------------------------------
+
+            if (
+                    state.context_data.get("lead_type") == "HOT"
+                    and state.session.lead_fsm_state
+                    == LeadFSMState.idle
+            ):
                 assistant_text = _append_once(
                     assistant_text,
-                    "We can connect you immediately if you'd like.",
+                    (
+                        "We can connect you "
+                        "immediately if you'd like."
+                    ),
+                )
+
+            # -------------------------------------------------
+            # FINAL POST-APPEND VALIDATION
+            # Prevent append layer from bypassing validator
+            # -------------------------------------------------
+
+            post_append_validation = (
+                validate_response(
+                    candidate_text=assistant_text,
+                    user_language=str(
+                        state.context_data.get(
+                            "user_language",
+                            "en",
+                        )
+                    ),
+                    retrieved_chunks=(
+                        retrieval_result.chunks
+                    ),
+                    empty_result_fallback=(
+                        empty_result_response(
+                            final_intent,
+                            client_name,
+                        )
+                    ),
+                    intent=final_intent,
+                    fsm_state=(
+                        state.session.lead_fsm_state
+                    ),
+                )
+            )
+
+            assistant_text = (
+                post_append_validation.text
+            )
+
+            if (
+                    post_append_validation.blocked_reason
+            ):
+                logger.warning(
+                    "post_append_validation_blocked",
+                    extra=_log_extra(
+                        session_id=session_id,
+                        reason=(
+                            post_append_validation
+                            .blocked_reason
+                        ),
+                        intent=final_intent,
+                    ),
                 )
 
             assistant_inserted = (
@@ -2606,15 +3815,21 @@ async def _legacy_process_chat_message(
                     session_id=session_id,
                     message="",
                     intent=final_intent,
-                    lead_fsm_state=state.session.lead_fsm_state,
+                    lead_fsm_state=(
+                        state.session.lead_fsm_state
+                    ),
                     retrieved_chunk_ids=[],
                     retrieval_trace_id=None,
                     suggestions=[],
                 )
 
-            state.context_data = cleanup_transient_context(
-                state.context_data,
-                fsm_state=state.session.lead_fsm_state,
+            state.context_data = (
+                cleanup_transient_context(
+                    state.context_data,
+                    fsm_state=(
+                        state.session.lead_fsm_state
+                    ),
+                )
             )
 
             state.persist()
@@ -2625,9 +3840,15 @@ async def _legacy_process_chat_message(
                 session_id=session_id,
                 message=assistant_text,
                 intent=final_intent,
-                lead_fsm_state=state.session.lead_fsm_state,
-                retrieved_chunk_ids=retrieval_result.chunk_ids,
-                retrieval_trace_id=retrieval_result.trace_id,
+                lead_fsm_state=(
+                    state.session.lead_fsm_state
+                ),
+                retrieved_chunk_ids=(
+                    retrieval_result.chunk_ids
+                ),
+                retrieval_trace_id=(
+                    retrieval_result.trace_id
+                ),
                 suggestions=[],
                 is_lead_captured=False,
                 lead_data=state.context_data.get(

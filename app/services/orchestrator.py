@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 import re
 from typing import Any, Iterable, Mapping, Sequence
-
+import time
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError, IntegrityError

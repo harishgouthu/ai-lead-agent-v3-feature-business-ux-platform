@@ -188,23 +188,47 @@ Instruction:
 
     @staticmethod
     def _format_chunks(
-        chunks: list[object],
+            chunks: list[object],
     ) -> str:
 
         formatted: list[str] = []
 
         for chunk in chunks[:6]:
 
-            text = (
-                str(
+            # -------------------------------------------------
+            # DICT FORMAT
+            # -------------------------------------------------
+
+            if isinstance(chunk, dict):
+
+                text = str(
                     chunk.get("text", "")
                 ).strip()
-                if isinstance(chunk, dict)
-                else str(chunk).strip()
-            )
+
+            # -------------------------------------------------
+            # PYDANTIC / ORM OBJECT FORMAT
+            # -------------------------------------------------
+
+            else:
+
+                text = str(
+                    getattr(
+                        chunk,
+                        "content",
+                        "",
+                    )
+                ).strip()
+
+            # -------------------------------------------------
+            # EMPTY SAFETY
+            # -------------------------------------------------
 
             if not text:
                 continue
+
+            # -------------------------------------------------
+            # SANITIZATION
+            # -------------------------------------------------
 
             cleaned = sanitize_text(
                 text,
@@ -214,12 +238,15 @@ Instruction:
             if cleaned:
                 formatted.append(cleaned)
 
+        # -------------------------------------------------
+        # FINAL OUTPUT
+        # -------------------------------------------------
+
         return (
             "\n\n".join(formatted)
             if formatted
             else "No relevant data found."
         )
-
 
 __all__ = [
     "PromptComposer",

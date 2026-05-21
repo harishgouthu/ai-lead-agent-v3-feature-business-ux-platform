@@ -1566,7 +1566,6 @@ def _trim_history_by_tokens(history: list[str], max_tokens: int = _MAX_PROMPT_HI
         selected.append(compact)
         used += item_tokens
     return list(reversed(selected))
-
 def _should_skip_retrieval(
     *,
     is_noise_guard: bool,
@@ -1579,17 +1578,41 @@ def _should_skip_retrieval(
     Production-safe retrieval suppression.
 
     PURPOSE:
-    Prevent retrieval/RAG execution while lead FSM
-    is actively collecting, confirming, or paused.
+    Prevent retrieval/RAG execution ONLY during
+    active lead collection states.
+
+    IMPORTANT FIX:
+    Retrieval MUST be allowed when FSM is paused
+    for interruption handling.
 
     FIXES:
-    ✔ prevents retrieval during paused FSM
+    ✔ allows retrieval during paused FSM interruption
     ✔ prevents mixed FSM + RAG responses
     ✔ prevents hallucinated continuation
     ✔ prevents query contamination
     ✔ stabilizes interruption handling
-    ✔ protects lead progression
+    ✔ preserves lead progression
+    ✔ improves company/service information retrieval
     """
+
+    logger.info(
+        "retrieval_skip_decision_started",
+        extra=_log_extra(
+            is_noise_guard=is_noise_guard,
+            final_intent=final_intent,
+            current_fsm_state=getattr(
+                current_fsm_state,
+                "value",
+                str(current_fsm_state),
+            ),
+            previous_fsm_state=getattr(
+                previous_fsm_state,
+                "value",
+                str(previous_fsm_state),
+            ),
+            fsm_paused_for_retrieval=fsm_paused_for_retrieval,
+        ),
+    )
 
     # ---------------------------------------------------------
     # NOISE / DIRECT LEAD FLOW
@@ -1599,39 +1622,100 @@ def _should_skip_retrieval(
         is_noise_guard
         or final_intent == "lead_capture"
     ):
+
+        logger.info(
+            "retrieval_skipped_noise_or_lead_capture",
+            extra=_log_extra(
+                final_intent=final_intent,
+                is_noise_guard=is_noise_guard,
+            ),
+        )
+
         return True
 
     # ---------------------------------------------------------
     # ACTIVE FSM STATES
     # ---------------------------------------------------------
+    # IMPORTANT:
+    # DO NOT block paused state here.
+    #
+    # Paused FSM exists specifically to allow
+    # retrieval interruptions.
+    # ---------------------------------------------------------
 
     if current_fsm_state in {
         LeadFSMState.collecting,
         LeadFSMState.confirming,
-        LeadFSMState.paused,
     }:
+
+        logger.info(
+            "retrieval_skipped_active_fsm",
+            extra=_log_extra(
+                current_fsm_state=current_fsm_state.value,
+            ),
+        )
 
         return True
 
     # ---------------------------------------------------------
     # PREVIOUS FSM CONTINUITY GUARD
     # ---------------------------------------------------------
+    # Prevent accidental retrieval continuation
+    # unless explicitly paused for interruption.
+    # ---------------------------------------------------------
 
     if previous_fsm_state in {
         LeadFSMState.collecting,
         LeadFSMState.confirming,
-        LeadFSMState.paused,
     }:
 
-        # Retrieval allowed ONLY when explicitly paused
-        # for interruption handling.
-
         if not fsm_paused_for_retrieval:
+
+            logger.info(
+                "retrieval_skipped_previous_fsm_continuity",
+                extra=_log_extra(
+                    previous_fsm_state=previous_fsm_state.value,
+                    fsm_paused_for_retrieval=fsm_paused_for_retrieval,
+                ),
+            )
+
             return True
+
+    # ---------------------------------------------------------
+    # PAUSED FSM INTERRUPTION MODE
+    # ---------------------------------------------------------
+    # Explicitly ALLOW retrieval while paused.
+    # ---------------------------------------------------------
+
+    if (
+        current_fsm_state == LeadFSMState.paused
+        and fsm_paused_for_retrieval
+    ):
+
+        logger.info(
+            "retrieval_allowed_paused_interruption",
+            extra=_log_extra(
+                current_fsm_state=current_fsm_state.value,
+            ),
+        )
+
+        return False
 
     # ---------------------------------------------------------
     # DEFAULT
     # ---------------------------------------------------------
+
+    logger.info(
+        "retrieval_allowed",
+        extra=_log_extra(
+            final_intent=final_intent,
+            current_fsm_state=getattr(
+                current_fsm_state,
+                "value",
+                str(current_fsm_state),
+            ),
+        ),
+    )
 
     return False
 async def _persist_user_message(

@@ -106,29 +106,70 @@ def _build_retrieval_first_answer(
     client_name: str,
     retrieved_chunks: list[Any],
 ) -> str:
+    """
+    Safe retrieval-first formatter.
 
-    bullets = []
+    FIXES:
+    ✔ supports dict chunks
+    ✔ supports Pydantic/ORM chunks
+    ✔ prevents DocumentChunkResponse(...) leakage
+    ✔ preserves real retrieval text
+    ✔ safer formatting
+    """
+
+    bullets: list[str] = []
 
     for chunk in retrieved_chunks[:2]:
 
-        chunk_text = (
-            chunk.get("text", "")
-            if isinstance(chunk, dict)
-            else str(chunk)
-        )
+        # -------------------------------------------------
+        # DICT FORMAT
+        # -------------------------------------------------
+
+        if isinstance(chunk, dict):
+
+            chunk_text = str(
+                chunk.get("text", "")
+            ).strip()
+
+        # -------------------------------------------------
+        # PYDANTIC / ORM OBJECT FORMAT
+        # -------------------------------------------------
+
+        else:
+
+            chunk_text = str(
+                getattr(
+                    chunk,
+                    "content",
+                    "",
+                )
+            ).strip()
+
+        # -------------------------------------------------
+        # CLEANING
+        # -------------------------------------------------
 
         cleaned = " ".join(
-            str(chunk_text).split()
+            chunk_text.split()
         )[:220].rstrip()
 
         if cleaned:
             bullets.append(f"- {cleaned}")
 
+    # -------------------------------------------------
+    # FALLBACK
+    # -------------------------------------------------
+
     if not bullets:
+
         return (
             f"Here are the available details "
             f"for {client_name}."
         )
+
+    # -------------------------------------------------
+    # FINAL RESPONSE
+    # -------------------------------------------------
 
     return (
         f"Here are the available details "

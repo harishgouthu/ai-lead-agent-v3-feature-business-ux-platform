@@ -501,6 +501,22 @@ async def _handle_lead_fsm(
             lead_data["phone"] = (
                 extracted.phone
             )
+        INVALID_NAME_VALUES = {
+            "yes",
+            "no",
+            "ok",
+            "okay",
+            "confirm",
+            "confirmed",
+            "contact",
+            "call me",
+            "callback",
+            "call back",
+            "services",
+            "service",
+            "details",
+        }
+
         if extracted.name:
 
             cleaned_name = (
@@ -508,9 +524,36 @@ async def _handle_lead_fsm(
                 .strip()
             )
 
-            if len(cleaned_name) >= 2:
+            normalized_name = (
+                cleaned_name.lower()
+            )
+
+            is_numeric = bool(
+                re.fullmatch(
+                    r"\d+",
+                    cleaned_name,
+                )
+            )
+
+            if (
+                    len(cleaned_name) >= 2
+                    and normalized_name
+                    not in INVALID_NAME_VALUES
+                    and not is_numeric
+            ):
+
                 lead_data["name"] = (
-                    cleaned_name
+                    cleaned_name.title()
+                )
+
+            else:
+
+                logger.warning(
+                    "invalid_name_rejected",
+                    extra={
+                        "session_id": str(session.id),
+                        "candidate": cleaned_name,
+                    },
                 )
 
         if not lead_data.get("name"):
@@ -518,10 +561,96 @@ async def _handle_lead_fsm(
             if trigger_name:
                 lead_data["name"] = trigger_name
 
-        if extracted.requirements:
-            lead_data["requirement"] = _merge_requirement(
-                lead_data.get("requirement"),
-                extracted.requirements,
+        requirement_candidate = (
+            str(
+                extracted.requirements
+                or ""
+            ).strip()
+        )
+
+        normalized_requirement = (
+            requirement_candidate.lower()
+        )
+
+        INVALID_REQUIREMENTS = {
+            "yes",
+            "no",
+            "ok",
+            "okay",
+        }
+
+        is_phone_like = bool(
+            re.fullmatch(
+                r"[\d\s\-\+\(\)]+",
+                requirement_candidate,
+            )
+        )
+
+        is_same_as_name = (
+                normalized_requirement
+                == str(
+            lead_data.get(
+                "name",
+                ""
+            )
+        ).strip().lower()
+        )
+
+        if (
+                requirement_candidate
+                and normalized_requirement
+                not in INVALID_REQUIREMENTS
+                and not is_phone_like
+                and not is_same_as_name
+        ):
+
+            existing_requirement = str(
+                lead_data.get(
+                    "requirement",
+                    ""
+                )
+            ).strip()
+
+            existing_word_count = len(
+                existing_requirement.split()
+            )
+
+            new_word_count = len(
+                requirement_candidate.split()
+            )
+
+            # -----------------------------------------------------------------
+            # Prefer latest meaningful requirement
+            # -----------------------------------------------------------------
+
+            if (
+                    not existing_requirement
+                    or new_word_count >= existing_word_count
+            ):
+
+                lead_data["requirement"] = (
+                    requirement_candidate
+                )
+
+            else:
+
+                logger.info(
+                    "fsm_requirement_preserved",
+                    extra={
+                        "session_id": str(session.id),
+                        "existing_requirement": existing_requirement,
+                        "new_requirement": requirement_candidate,
+                    },
+                )
+
+        else:
+
+            logger.info(
+                "invalid_requirement_rejected",
+                extra={
+                    "session_id": str(session.id),
+                    "candidate": requirement_candidate,
+                },
             )
 
         context_data["lead_data"] = lead_data
@@ -598,118 +727,6 @@ async def _handle_lead_fsm(
             )
 
             return fsm_state, context_data
-
-    # -------------------------------------------------------------------------
-    # CONFIRMING
-    # -------------------------------------------------------------------------
-
-    if fsm_state == LeadFSMState.confirming:
-
-        confirm = re.sub(
-            r"\s+",
-            " ",
-            normalized_message,
-        ).strip()
-
-        confirm = re.sub(
-            r"[^\w\s\u0C00-\u0C7F\u0900-\u097F\u0B80-\u0BFF\u0C80-\u0CFF]",
-            "",
-            confirm,
-        ).strip()
-
-        normalized_yes = {
-            str(v).strip().lower()
-            for v in YES_CONFIRMATIONS
-        }
-
-        normalized_no = {
-            str(v).strip().lower()
-            for v in NO_CONFIRMATIONS
-        }
-
-        if confirm in normalized_yes:
-
-            fsm_state, _ = await transition_fsm(
-                db,
-                FSMTransitionRequest(
-                    session=session,
-                    from_state=LeadFSMState.confirming,
-                    to_state=LeadFSMState.captured,
-                    event_type="lead_confirmed",
-                    payload={"intent": intent},
-                ),
-            )
-
-            return fsm_state, context_data
-
-        elif confirm in normalized_no:
-
-            context_data["lead_data"] = {}
-
-            context_data["next_field"] = (
-                required_fields[0]
-            )
-
-            context_data["retry_count"] = 0
-
-            context_data.pop(
-                "validation_error",
-                None,
-            )
-
-            fsm_state, _ = await transition_fsm(
-                db,
-                FSMTransitionRequest(
-                    session=session,
-                    from_state=LeadFSMState.confirming,
-                    to_state=LeadFSMState.collecting,
-                    event_type="lead_declined",
-                ),
-            )
-
-            return fsm_state, context_data
-
-        context_data[
-            "validation_error"
-        ] = "confirm_unclear"
-
-        retry_count = (
-            retry_engine.increment_retry(
-                retry_count
-            )
-        )
-
-        context_data[
-            "retry_count"
-        ] = retry_count
-
-        if (
-            retry_engine.retry_limit_reached(
-                retry_count
-            )
-        ):
-
-            context_data["lead_data"] = {}
-
-            context_data["next_field"] = (
-                required_fields[0]
-            )
-
-            context_data["retry_count"] = 0
-
-            fsm_state, _ = await transition_fsm(
-                db,
-                FSMTransitionRequest(
-                    session=session,
-                    from_state=LeadFSMState.confirming,
-                    to_state=LeadFSMState.collecting,
-                    event_type="lead_confirm_retry_reset",
-                ),
-            )
-
-            return fsm_state, context_data
-
-        return fsm_state, context_data
 
 
 

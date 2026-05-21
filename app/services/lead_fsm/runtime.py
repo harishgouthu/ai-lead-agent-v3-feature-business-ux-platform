@@ -458,8 +458,8 @@ async def _handle_lead_fsm(
             "fsm_transition",
             extra={
                 "session_id": str(session.id),
-                "from_state": "idle",
-                "to_state": "collecting",
+                "from_state": LeadFSMState.idle.value,
+                "to_state": LeadFSMState.collecting.value,
             },
         )
 
@@ -552,17 +552,14 @@ async def _handle_lead_fsm(
 
             context_data["next_field"] = "phone"
 
-            return fsm_state, context_data
-
-        if has_phone and not has_name:
+        elif has_phone and not has_name:
 
             context_data["next_field"] = "name"
-
-            return fsm_state, context_data
-
         # ---------------------------------------------------------------------
         # AUTO COMPLETE
         # ---------------------------------------------------------------------
+        if has_name and has_phone:
+            context_data["next_field"] = None
 
         if is_lead_complete(
                 lead_data,

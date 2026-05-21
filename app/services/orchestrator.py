@@ -136,9 +136,31 @@ class OrchestrationState:
     ) -> dict[str, Any]:
 
         if context_data:
-            self.context_data.update(
-                dict(context_data)
+            incoming = dict(context_data)
+
+            existing_lead_data = dict(
+                self.context_data.get("lead_data") or {}
             )
+
+            incoming_lead_data = dict(
+                incoming.get("lead_data") or {}
+            )
+
+            existing_lead_data.update(
+                {
+                    k: v
+                    for k, v in incoming_lead_data.items()
+                    if v not in (
+                    None,
+                    "",
+                    [],
+                )
+                }
+            )
+
+            incoming["lead_data"] = existing_lead_data
+
+            self.context_data.update(incoming)
 
         self.context_data.setdefault(
             "lead_data",
@@ -812,46 +834,88 @@ async def _pause_fsm_for_interruption(
     client_id: str,
     session_id: str,
 ) -> bool:
-    if state.session.lead_fsm_state not in {LeadFSMState.collecting, LeadFSMState.confirming}:
-        return False
-    if not is_fsm_interrupting_question(final_intent, clean_message):
+
+    current_fsm_state = _coerce_fsm_state(
+        state.session.lead_fsm_state
+    )
+
+    state.session.lead_fsm_state = current_fsm_state
+
+    if current_fsm_state not in {
+        LeadFSMState.collecting,
+        LeadFSMState.confirming,
+    }:
         return False
 
-    current_state = state.session.lead_fsm_state
-    current_next_field = state.context_data.get("next_field")
+    if not is_fsm_interrupting_question(
+        final_intent,
+        clean_message,
+    ):
+        return False
+
+    current_next_field = state.context_data.get(
+        "next_field"
+    )
+
+    current_lead_data = dict(
+        state.context_data.get("lead_data") or {}
+    )
 
     new_state, _ = await transition_fsm(
         db,
         FSMTransitionRequest(
             session=state.session,
-            from_state=current_state,
+            from_state=current_fsm_state,
             to_state=LeadFSMState.paused,
             event_type="lead_flow_paused_user_interruption",
-            payload={"intent": final_intent},
+            payload={
+                "intent": final_intent,
+            },
         ),
     )
 
-    # ONLY mutate context AFTER successful transition
+    # ONLY mutate session/context AFTER successful transition
     state.session.lead_fsm_state = new_state
 
-    state.context_data["fsm_paused_state"] = current_state.value
-    state.context_data["fsm_paused_next_field"] = current_next_field
+    state.context_data["fsm_paused_state"] = (
+        current_fsm_state.value
+    )
+
+    state.context_data["fsm_paused_next_field"] = (
+        current_next_field
+    )
+
+    state.context_data["fsm_paused_lead_data"] = (
+        current_lead_data
+    )
+
     state.context_data["fsm_paused"] = True
-    state.context_data["fsm_paused_at"] = _utcnow_iso()
+
+    state.context_data["fsm_paused_at"] = (
+        _utcnow_iso()
+    )
 
     await state.flush(db)
+
     logger.info(
         "fsm_paused",
         extra=_log_extra(
             client_id=client_id,
             session_id=session_id,
             intent=final_intent,
-            paused_state=state.context_data.get("fsm_paused_state"),
-            next_field=state.context_data.get("fsm_paused_next_field"),
+            paused_state=state.context_data.get(
+                "fsm_paused_state"
+            ),
+            next_field=state.context_data.get(
+                "fsm_paused_next_field"
+            ),
+            lead_data_keys=list(
+                current_lead_data.keys()
+            ),
         ),
     )
-    return True
 
+    return True
 async def _resume_paused_fsm_if_applicable(
     db: AsyncSession,
     *,
@@ -862,11 +926,20 @@ async def _resume_paused_fsm_if_applicable(
     session_id: str,
 ) -> bool:
 
-    if state.session.lead_fsm_state != LeadFSMState.paused:
+    current_fsm_state = _coerce_fsm_state(
+        state.session.lead_fsm_state
+    )
+
+    state.session.lead_fsm_state = current_fsm_state
+
+    if current_fsm_state != LeadFSMState.paused:
         return False
 
-    if not clean_message or not is_fsm_resume_candidate(
-        clean_message
+    if (
+        not clean_message
+        or not is_fsm_resume_candidate(
+            clean_message
+        )
     ):
         return False
 
@@ -885,6 +958,13 @@ async def _resume_paused_fsm_if_applicable(
         )
     )
 
+    paused_lead_data = dict(
+        state.context_data.get(
+            "fsm_paused_lead_data"
+        )
+        or {}
+    )
+
     raw_paused_state = state.context_data.get(
         "fsm_paused_state",
         LeadFSMState.collecting.value,
@@ -896,6 +976,7 @@ async def _resume_paused_fsm_if_applicable(
 
     # 🔥 detect corrupted/stale FSM states
     if str(raw_paused_state) != target_state.value:
+
         logger.warning(
             "invalid_paused_fsm_state",
             extra=_log_extra(
@@ -933,15 +1014,41 @@ async def _resume_paused_fsm_if_applicable(
 
     # 🔥 restore FSM continuation field safely
     if paused_next_field:
+
         state.context_data["next_field"] = (
             paused_next_field
         )
+
+    # 🔥 restore paused lead snapshot safely
+    existing_lead_data = dict(
+        state.context_data.get(
+            "lead_data"
+        )
+        or {}
+    )
+
+    existing_lead_data.update(
+        {
+            k: v
+            for k, v in paused_lead_data.items()
+            if v not in (
+                None,
+                "",
+                [],
+            )
+        }
+    )
+
+    state.context_data["lead_data"] = (
+        existing_lead_data
+    )
 
     # 🔥 clear paused FSM metadata only AFTER successful transition
     for key in (
         "fsm_paused",
         "fsm_paused_state",
         "fsm_paused_next_field",
+        "fsm_paused_lead_data",
         "fsm_paused_at",
     ):
         state.context_data.pop(
@@ -960,6 +1067,9 @@ async def _resume_paused_fsm_if_applicable(
             resumed_state=state.session.lead_fsm_state.value,
             next_field=state.context_data.get(
                 "next_field"
+            ),
+            lead_data_keys=list(
+                existing_lead_data.keys()
             ),
         ),
     )
@@ -1020,6 +1130,13 @@ async def _run_fsm_stage(
             and not resumed
         )
 
+    existing_lead_data = dict(
+        state.context_data.get(
+            "lead_data"
+        )
+        or {}
+    )
+
     new_fsm_state, fsm_context = (
         await _handle_lead_fsm(
             db=db,
@@ -1062,9 +1179,36 @@ async def _run_fsm_stage(
             f"{type(fsm_context)}"
         )
 
+    merged_fsm_context = dict(
+        fsm_context or {}
+    )
+
+    incoming_lead_data = dict(
+        merged_fsm_context.get(
+            "lead_data"
+        )
+        or {}
+    )
+
+    existing_lead_data.update(
+        {
+            k: v
+            for k, v in incoming_lead_data.items()
+            if v not in (
+                None,
+                "",
+                [],
+            )
+        }
+    )
+
+    merged_fsm_context["lead_data"] = (
+        existing_lead_data
+    )
+
     # 🔥 merge-safe orchestration update
     state.replace(
-        fsm_context or {}
+        merged_fsm_context
     )
 
     # 🔥 disable CTA during active FSM
@@ -1092,6 +1236,19 @@ async def _run_fsm_stage(
         ] = clean_message
 
     await state.flush(db)
+
+    logger.info(
+        "fsm_stage_completed",
+        extra=_log_extra(
+            client_id=client_id,
+            session_id=session_id,
+            final_state=state.session.lead_fsm_state.value,
+            lead_data_keys=list(
+                existing_lead_data.keys()
+            ),
+            paused=fsm_paused_for_retrieval,
+        ),
+    )
 
     return FSMStageResult(
         lead_just_captured=(

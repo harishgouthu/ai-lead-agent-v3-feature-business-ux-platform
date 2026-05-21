@@ -231,14 +231,47 @@ def _is_fsm_pause_expired(context_data: Mapping[str, Any], timeout_minutes: int)
     return age_seconds > max(1, int(timeout_minutes or 30)) * 60
 
 
-def _clear_paused_fsm_context(context_data: dict[str, Any]) -> dict[str, Any]:
+def _clear_paused_fsm_context(
+    context_data: dict[str, Any],
+) -> dict[str, Any]:
+
     context_data["fsm_paused"] = False
-    context_data.pop("fsm_paused_state", None)
-    context_data.pop("fsm_paused_next_field", None)
-    context_data.pop("fsm_paused_at", None)
-    context_data.pop("next_field", None)
-    context_data.pop("validation_error", None)
-    context_data.pop("retry_count", None)
+
+    context_data.pop(
+        "fsm_paused_state",
+        None,
+    )
+
+    context_data.pop(
+        "fsm_paused_next_field",
+        None,
+    )
+
+    context_data.pop(
+        "fsm_paused_lead_data",
+        None,
+    )
+
+    context_data.pop(
+        "fsm_paused_at",
+        None,
+    )
+
+    context_data.pop(
+        "next_field",
+        None,
+    )
+
+    context_data.pop(
+        "validation_error",
+        None,
+    )
+
+    context_data.pop(
+        "retry_count",
+        None,
+    )
+
     return context_data
 
 
@@ -267,13 +300,15 @@ def _redact_scalar(value: Any) -> Any:
 def _log_extra(**values: Any) -> dict[str, Any]:
     return {key: _redact_scalar(value) for key, value in values.items()}
 
-
 def _coerce_fsm_state(
     value: Any,
     default: LeadFSMState = LeadFSMState.collecting,
 ) -> LeadFSMState:
 
-    if isinstance(value, LeadFSMState):
+    if isinstance(
+        value,
+        LeadFSMState,
+    ):
         return value
 
     if value is None:
@@ -282,24 +317,32 @@ def _coerce_fsm_state(
     normalized = (
         str(value)
         .strip()
-        .lower()
     )
 
     try:
-        return LeadFSMState(normalized)
+        return LeadFSMState(
+            normalized
+        )
 
     except ValueError:
 
-        logger.warning(
-            "invalid_fsm_state_detected",
-            extra=_log_extra(
-                raw_value=value,
-                normalized=normalized,
-                default=default.value,
-            ),
-        )
+        try:
+            return LeadFSMState(
+                normalized.lower()
+            )
 
-        return default
+        except ValueError:
+
+            logger.warning(
+                "invalid_fsm_state_detected",
+                extra=_log_extra(
+                    raw_value=value,
+                    normalized=normalized,
+                    default=default.value,
+                ),
+            )
+
+            return default
 
 def _truncate_text(text: Any, max_chars: int) -> str:
     normalized = " ".join(str(text or "").split()).strip()
@@ -1671,6 +1714,7 @@ async def _handle_captured_lead(
         "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
         _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
     )
+
     assistant_text = _sanitize_assistant_text(
         (
             f"Thanks {display_name}! "
@@ -1678,7 +1722,10 @@ async def _handle_captured_lead(
             "You can also ask about pricing, "
             "services, or availability."
         ),
-        fallback=empty_result_response(final_intent, client_name),
+        fallback=empty_result_response(
+            final_intent,
+            client_name,
+        ),
         max_chars=max_response_chars,
     )
 
@@ -1696,6 +1743,12 @@ async def _handle_captured_lead(
             or ""
         ).strip()
         or clean_message
+    )
+
+    # 🔥 reset notification state for fresh lead capture
+    state.context_data.pop(
+        "lead_capture_notification_sent",
+        None,
     )
 
     # 🔥 idempotency protection
@@ -1791,9 +1844,10 @@ async def _handle_captured_lead(
     ] = captured_lead_data
 
     # 🔥 clear active FSM lead collection data
-    state.context_data[
-        "lead_data"
-    ] = {}
+    state.context_data.pop(
+        "lead_data",
+        None,
+    )
 
     state.context_data.pop(
         "next_field",
@@ -1802,6 +1856,11 @@ async def _handle_captured_lead(
 
     state.context_data.pop(
         "validation_error",
+        None,
+    )
+
+    state.context_data.pop(
+        "retry_count",
         None,
     )
 
@@ -1818,21 +1877,37 @@ async def _handle_captured_lead(
 
     state.persist()
 
+    # 🔥 stable fallback fingerprint
+    effective_request_fingerprint = (
+        request_fingerprint
+        or hashlib.sha256(
+            (
+                f"{session_id}:"
+                f"{capture_result.lead_id}:"
+                f"lead_capture"
+            ).encode("utf-8")
+        ).hexdigest()
+    )
+
     # 🔥 prevent duplicate assistant message inserts
-    assistant_inserted = await _add_assistant_message_once(
-        db,
-        session_id=session_id,
-        assistant_text=assistant_text,
-        request_fingerprint=request_fingerprint,
-        stage="lead_capture",
-        dedupe_window_seconds=_settings_int(
-            "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
-            _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
-        ),
-        max_chars=_settings_int(
-            "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
-            _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
-        ),
+    assistant_inserted = (
+        await _add_assistant_message_once(
+            db,
+            session_id=session_id,
+            assistant_text=assistant_text,
+            request_fingerprint=(
+                effective_request_fingerprint
+            ),
+            stage="lead_capture",
+            dedupe_window_seconds=_settings_int(
+                "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
+                _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
+            ),
+            max_chars=_settings_int(
+                "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
+                _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
+            ),
+        )
     )
 
     await _commit_shielded(db)
@@ -1853,6 +1928,7 @@ async def _handle_captured_lead(
             assistant_inserted=assistant_inserted,
         ),
     )
+
     # 🔥 notification deduplication
     notification_sent = bool(
         state.context_data.get(
@@ -1880,9 +1956,22 @@ async def _handle_captured_lead(
                 "lead_capture_notification_sent"
             ] = True
 
+            state.context_data[
+                "lead_capture_notification_sent_at"
+            ] = _utcnow_iso()
+
             state.persist()
 
             await _commit_shielded(db)
+
+            logger.info(
+                "lead_capture_notification_sent",
+                extra=_log_extra(
+                    client_id=client_id,
+                    session_id=session_id,
+                    lead_id=capture_result.lead_id,
+                ),
+            )
 
         except Exception as exc:
 
@@ -2281,6 +2370,7 @@ async def _legacy_process_chat_message(
                 db,
                 session_id=session_id,
                 clean_message=clean_message,
+                request_fingerprint=request_fingerprint,
             )
             logger.info(
                 "chat_user_message_persisted",

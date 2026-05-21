@@ -153,7 +153,6 @@ async def _handle_lead_fsm(
     # -------------------------------------------------------------------------
 
     if not required_fields:
-
         logger.error(
             "fsm_required_fields_empty",
             extra={
@@ -161,19 +160,27 @@ async def _handle_lead_fsm(
             },
         )
 
-        return fsm_state, context_data
+        session.context_data = context_data
+        session.lead_fsm_state = fsm_state
 
+        return fsm_state, context_data
     # -------------------------------------------------------------------------
     # EARLY EXIT
     # -------------------------------------------------------------------------
 
     if (
-        client.lead_capture_mode
-        == LeadCaptureMode.disabled
+            client.lead_capture_mode
+            == LeadCaptureMode.disabled
     ):
+        session.context_data = context_data
+        session.lead_fsm_state = fsm_state
+
         return fsm_state, context_data
 
     if fsm_state == LeadFSMState.captured:
+        session.context_data = context_data
+        session.lead_fsm_state = fsm_state
+
         return fsm_state, context_data
 
     raw_value = str(
@@ -187,6 +194,9 @@ async def _handle_lead_fsm(
     ).strip()
 
     if not normalized_message:
+        session.context_data = context_data
+        session.lead_fsm_state = fsm_state
+
         return fsm_state, context_data
 
     # -------------------------------------------------------------------------
@@ -220,6 +230,9 @@ async def _handle_lead_fsm(
             context_data["lead_data"] = {}
 
             context_data["next_field"] = None
+
+        session.context_data = context_data
+        session.lead_fsm_state = fsm_state
 
         return fsm_state, context_data
 
@@ -256,10 +269,10 @@ async def _handle_lead_fsm(
         )
     )
 
-    lead_data: dict[str, Any] = dict(
-        context_data.get(
+    lead_data: dict[str, Any] = (
+        context_data.setdefault(
             "lead_data",
-            {},
+            {}
         )
     )
 
@@ -463,10 +476,29 @@ async def _handle_lead_fsm(
             },
         )
 
-        context.reset(required_fields[0])
-        context_data = context.to_dict()
-        context_data.setdefault("lead_data", {})
-        lead_data = dict(context_data.get("lead_data") or {})
+        initial_field = next(
+            (
+                field
+                for field in required_fields
+                if not context_data.get(
+                "lead_data",
+                {}
+            ).get(field)
+            ),
+            required_fields[0],
+        )
+
+        context.reset(initial_field)
+
+        context_data["next_field"] = initial_field
+
+        context_data.setdefault(
+            "lead_data",
+            {}
+        )
+
+        lead_data = context_data["lead_data"]
+
         retry_count = 0
 
     # -------------------------------------------------------------------------
@@ -496,8 +528,17 @@ async def _handle_lead_fsm(
         # ---------------------------------------------------------------------
         # SAFE ENTITY MERGE
         # ---------------------------------------------------------------------
+        current_next_field = context_data.get(
+            "next_field"
+        )
 
-        if extracted.phone:
+        if (
+                extracted.phone
+                and current_next_field in {
+            "phone",
+            None,
+        }
+        ):
             lead_data["phone"] = (
                 extracted.phone
             )
@@ -517,7 +558,13 @@ async def _handle_lead_fsm(
             "details",
         }
 
-        if extracted.name:
+        if (
+                extracted.name
+                and current_next_field in {
+            "name",
+            None,
+        }
+        ):
 
             cleaned_name = (
                 str(extracted.name)
@@ -556,8 +603,18 @@ async def _handle_lead_fsm(
                     },
                 )
 
-        if not lead_data.get("name"):
-            trigger_name = _extract_trigger_name(raw_value)
+        if (
+                not lead_data.get("name")
+                and current_next_field in {
+            "name",
+            None,
+        }
+        ):
+
+            trigger_name = _extract_trigger_name(
+                raw_value
+            )
+
             if trigger_name:
                 lead_data["name"] = trigger_name
 
@@ -677,18 +734,63 @@ async def _handle_lead_fsm(
         # AUTO FIELD ADVANCE
         # ---------------------------------------------------------------------
 
-        if has_name and not has_phone:
+        # ---------------------------------------------------------------------
+        # DETERMINISTIC FIELD ADVANCE
+        # ---------------------------------------------------------------------
+
+        current_next_field = context_data.get(
+            "next_field"
+        )
+
+        # If currently asking name and name captured
+        if (
+                current_next_field == "name"
+                and has_name
+        ):
+
+            context_data["next_field"] = "phone"
+
+        # If currently asking phone and phone captured
+        elif (
+                current_next_field == "phone"
+                and has_phone
+        ):
+
+            context_data["next_field"] = None
+
+        # Fallback recovery
+        elif has_name and not has_phone:
 
             context_data["next_field"] = "phone"
 
         elif has_phone and not has_name:
 
             context_data["next_field"] = "name"
-        # ---------------------------------------------------------------------
-        # AUTO COMPLETE
-        # ---------------------------------------------------------------------
-        if has_name and has_phone:
+
+        elif has_name and has_phone:
+
             context_data["next_field"] = None
+
+        # ---------------------------------------------------------------------
+        # PERSIST UPDATED LEAD DATA
+        # ---------------------------------------------------------------------
+
+        context_data["lead_data"] = lead_data
+
+        session.context_data = context_data
+
+        logger.info(
+            "fsm_field_progression",
+            extra={
+                "session_id": str(session.id),
+                "lead_data": lead_data,
+                "next_field": context_data.get(
+                    "next_field"
+                ),
+                "has_name": has_name,
+                "has_phone": has_phone,
+            },
+        )
 
         if is_lead_complete(
                 lead_data,
@@ -726,8 +828,12 @@ async def _handle_lead_fsm(
                 ),
             )
 
+            session.context_data = context_data
+            session.lead_fsm_state = fsm_state
+
             return fsm_state, context_data
 
-
+    session.context_data = context_data
+    session.lead_fsm_state = fsm_state
 
     return fsm_state, context_data

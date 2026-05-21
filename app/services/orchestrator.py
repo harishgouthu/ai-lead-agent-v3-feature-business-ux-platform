@@ -246,12 +246,33 @@ def _log_extra(**values: Any) -> dict[str, Any]:
     return {key: _redact_scalar(value) for key, value in values.items()}
 
 
-def _coerce_fsm_state(value: Any, default: LeadFSMState = LeadFSMState.collecting) -> LeadFSMState:
+def _coerce_fsm_state(
+    value: Any,
+    default: LeadFSMState = LeadFSMState.collecting,
+) -> LeadFSMState:
+
     if isinstance(value, LeadFSMState):
         return value
+
+    if value is None:
+        return default
+
+    normalized = str(value).strip().upper()
+
     try:
-        return LeadFSMState(str(value))
+        return LeadFSMState(normalized)
+
     except ValueError:
+
+        logger.warning(
+            "invalid_fsm_state_detected",
+            extra=_log_extra(
+                raw_value=value,
+                normalized=normalized,
+                default=default.value,
+            ),
+        )
+
         return default
 
 

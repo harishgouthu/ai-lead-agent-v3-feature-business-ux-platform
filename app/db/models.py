@@ -115,13 +115,15 @@ class MessageRole(str, enum.Enum):
     system    = "system"
 
 
+
+
+
 class LeadFSMState(str, enum.Enum):
-    """FSM states for the lead-capture flow within a chat session."""
-    idle       = "IDLE"
-    collecting = "COLLECTING"
-    confirming = "CONFIRMING"
-    captured   = "CAPTURED"
-    paused     = "PAUSED"
+    idle       = "idle"
+    collecting = "collecting"
+    confirming = "confirming"
+    captured   = "captured"
+    paused     = "paused"
 
 
 class LeadStatus(str, enum.Enum):

@@ -257,7 +257,11 @@ def _coerce_fsm_state(
     if value is None:
         return default
 
-    normalized = str(value).strip().upper()
+    normalized = (
+        str(value)
+        .strip()
+        .lower()
+    )
 
     try:
         return LeadFSMState(normalized)
@@ -274,7 +278,6 @@ def _coerce_fsm_state(
         )
 
         return default
-
 
 def _truncate_text(text: Any, max_chars: int) -> str:
     normalized = " ".join(str(text or "").split()).strip()

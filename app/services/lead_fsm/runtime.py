@@ -772,26 +772,56 @@ async def _handle_lead_fsm(
         # INVALID NAME FILTERS
         # ---------------------------------------------------------------------
 
-        INVALID_NAME_VALUES = {
-            "yes",
-            "no",
-            "ok",
-            "okay",
-            "confirm",
-            "confirmed",
+        INVALID_BARE_NAME_VALUES = {
+
+            # lead trigger phrases
+            "call me",
+            "contact me",
+            "reach me",
+            "callback",
+            "call back",
+
+            # greetings
             "hi",
             "hello",
+            "hey",
+            "good morning",
+            "good evening",
+
+            # conversational fillers
+            "okay",
+            "ok",
+            "sure",
+            "yes",
+            "no",
+            "hmm",
+            "hmmm",
+            "continue",
+            "tell me",
+            "go on",
+            "fine",
+            "alright",
             "thanks",
             "thank you",
-            "sure",
-            "hmm",
+
+            # generic invalid identity phrases
+            "myself",
+            "its me",
+            "it's me",
+            "name",
+            "unknown",
+
+            # business informational terms
+            "pricing",
             "services",
-            "service",
             "details",
-            "hey",
-            "yeah",
-            "yep",
-            "continue",
+            "information",
+            "demo",
+
+            # negative intent
+            "not interested",
+            "cancel",
+            "stop",
         }
 
         # ---------------------------------------------------------------------
@@ -876,7 +906,7 @@ async def _handle_lead_fsm(
             if (
                     len(extracted_name) >= 2
                     and normalized_name
-                    not in INVALID_NAME_VALUES
+                    not in INVALID_BARE_NAME_VALUES
                     and has_letters
                     and not is_numeric
             ):

@@ -61,3 +61,56 @@ NO_CONFIRMATIONS = {
 
 RETRY_LIMIT = 3
 SHORT_MESSAGE_GUARD_WORDS = 2
+
+
+INVALID_BARE_NAME_VALUES = {
+
+    # lead trigger phrases
+    "call me",
+    "contact me",
+    "reach me",
+    "callback",
+    "call back",
+
+    # greetings
+    "hi",
+    "hello",
+    "hey",
+    "good morning",
+    "good evening",
+
+    # conversational fillers
+    "okay",
+    "ok",
+    "sure",
+    "yes",
+    "no",
+    "hmm",
+    "hmmm",
+    "continue",
+    "tell me",
+    "go on",
+    "fine",
+    "alright",
+    "thanks",
+    "thank you",
+
+    # generic invalid identity phrases
+    "myself",
+    "its me",
+    "it's me",
+    "name",
+    "unknown",
+
+    # business informational terms
+    "pricing",
+    "services",
+    "details",
+    "information",
+    "demo",
+
+    # negative intent
+    "not interested",
+    "cancel",
+    "stop",
+}

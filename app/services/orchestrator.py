@@ -1157,7 +1157,6 @@ async def _commit_shielded(db: AsyncSession) -> None:
 
 async def _rollback_shielded(db: AsyncSession) -> None:
     await asyncio.shield(db.rollback())
-
 async def _add_assistant_message_once(
     db: AsyncSession,
     *,
@@ -1167,7 +1166,21 @@ async def _add_assistant_message_once(
     stage: str,
     dedupe_window_seconds: int,
     max_chars: int,
+    allow_content_dedupe: bool = True,
 ) -> bool:
+    """
+    Production-safe assistant persistence.
+
+    FIXES:
+    ✔ prevents FSM response suppression
+    ✔ preserves replay protection
+    ✔ avoids duplicate webhook spam
+    ✔ allows repeated FSM prompts
+    ✔ prevents semantic duplicate loops
+    ✔ multilingual safe
+    ✔ async-safe persistence
+    ✔ stable idempotency behavior
+    """
 
     # -------------------------------------------------
     # SANITIZATION
@@ -1263,6 +1276,11 @@ async def _add_assistant_message_once(
 
     # -------------------------------------------------
     # PRIMARY IDEMPOTENCY CHECK
+    #
+    # Protects against:
+    # - webhook replay
+    # - retry duplication
+    # - network retries
     # -------------------------------------------------
 
     existing_message_id = (
@@ -1293,96 +1311,114 @@ async def _add_assistant_message_once(
 
     # -------------------------------------------------
     # SECONDARY CONTENT DEDUPE
+    #
+    # IMPORTANT:
+    # NEVER run for FSM collection stages.
+    #
+    # FSM conversations naturally repeat:
+    # - "Please share your phone number"
+    # - validation retries
+    # - confirmation prompts
+    #
+    # Blocking those breaks lead capture.
     # -------------------------------------------------
 
-    recent_messages = (
-        await db.execute(
-            select(
-                ChatMessage.id,
-                ChatMessage.content,
+    if allow_content_dedupe:
+
+        recent_messages = (
+            await db.execute(
+                select(
+                    ChatMessage.id,
+                    ChatMessage.content,
+                )
+                .where(
+                    ChatMessage.session_id
+                    == session_id,
+                    ChatMessage.role
+                    == MessageRole.assistant,
+                    ChatMessage.created_at
+                    >= cutoff,
+                )
+                .order_by(
+                    ChatMessage.id.desc()
+                )
+                .limit(10)
             )
-            .where(
-                ChatMessage.session_id
-                == session_id,
-                ChatMessage.role
-                == MessageRole.assistant,
-                ChatMessage.created_at
-                >= cutoff,
+        ).all()
+
+        for (
+            existing_id,
+            existing_content,
+        ) in recent_messages:
+
+            existing_normalized = re.sub(
+                r"[^\w\s]",
+                "",
+                str(
+                    existing_content or ""
+                ).lower(),
             )
-            .order_by(
-                ChatMessage.id.desc()
-            )
-            .limit(10)
-        )
-    ).all()
 
-    for (
-        existing_id,
-        existing_content,
-    ) in recent_messages:
+            existing_normalized = re.sub(
+                r"\s+",
+                " ",
+                existing_normalized,
+            ).strip()
 
-        existing_normalized = re.sub(
-            r"[^\w\s]",
-            "",
-            str(
-                existing_content or ""
-            ).lower(),
-        )
+            # -----------------------------------------
+            # EXACT DUPLICATE
+            # -----------------------------------------
 
-        existing_normalized = re.sub(
-            r"\s+",
-            " ",
-            existing_normalized,
-        ).strip()
+            if (
+                existing_normalized
+                == normalized_text
+            ):
 
-        # Exact normalized duplicate
-        if (
-            existing_normalized
-            == normalized_text
-        ):
-
-            logger.info(
-                "assistant_message_content_duplicate_skipped",
-                extra=_log_extra(
-                    session_id=session_id,
-                    stage=normalized_stage,
-                    fingerprint=(
-                        normalized_fingerprint[:12]
+                logger.info(
+                    "assistant_message_content_duplicate_skipped",
+                    extra=_log_extra(
+                        session_id=session_id,
+                        stage=normalized_stage,
+                        fingerprint=(
+                            normalized_fingerprint[:12]
+                        ),
+                        existing_id=str(
+                            existing_id
+                        ),
                     ),
-                    existing_id=str(
-                        existing_id
-                    ),
-                ),
-            )
+                )
 
-            return False
+                return False
 
-        # Semantic containment duplicate
-        if (
-            normalized_text
-            and (
+            # -----------------------------------------
+            # SEMANTIC CONTAINMENT
+            # -----------------------------------------
+
+            if (
                 normalized_text
-                in existing_normalized
-                or existing_normalized
-                in normalized_text
-            )
-        ):
+                and (
+                    normalized_text
+                    in existing_normalized
+                    or existing_normalized
+                    in normalized_text
+                )
+            ):
 
-            logger.info(
-                "assistant_message_semantic_duplicate_skipped",
-                extra=_log_extra(
-                    session_id=session_id,
-                    stage=normalized_stage,
-                    fingerprint=(
-                        normalized_fingerprint[:12]
+                logger.info(
+                    "assistant_message_semantic_duplicate_skipped",
+                    extra=_log_extra(
+                        session_id=session_id,
+                        stage=normalized_stage,
+                        fingerprint=(
+                            normalized_fingerprint[:12]
+                        ),
+                        existing_id=str(
+                            existing_id
+                        ),
                     ),
-                    existing_id=str(
-                        existing_id
-                    ),
-                ),
-            )
+                )
 
-            return False
+                return False
 
     # -------------------------------------------------
     # DATABASE INSERT
@@ -1409,6 +1445,10 @@ async def _add_assistant_message_once(
 
             await db.flush()
 
+    # -------------------------------------------------
+    # RACE CONDITION SAFETY
+    # -------------------------------------------------
+
     except IntegrityError as exc:
 
         logger.warning(
@@ -1426,6 +1466,10 @@ async def _add_assistant_message_once(
         )
 
         return False
+
+    # -------------------------------------------------
+    # DATABASE FAILURE
+    # -------------------------------------------------
 
     except SQLAlchemyError as exc:
 
@@ -1460,11 +1504,13 @@ async def _add_assistant_message_once(
             idempotency_key=(
                 idempotency_key[:16]
             ),
+            allow_content_dedupe=(
+                allow_content_dedupe
+            ),
         ),
     )
 
     return True
-
 def cleanup_transient_context(
     context_data: Mapping[str, Any],
     *,
@@ -4411,6 +4457,7 @@ async def process_chat_message(
                     stage="fsm_collecting",
                     dedupe_window_seconds=assistant_dedupe_window_seconds,
                     max_chars=max_response_chars,
+                    allow_content_dedupe=False,
                 )
                 state.context_data = cleanup_transient_context(
                     state.context_data,

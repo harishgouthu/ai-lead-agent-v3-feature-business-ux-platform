@@ -802,6 +802,10 @@ async def _handle_lead_fsm(
             str(extracted.name or "").strip()
         )
 
+        # -------------------------------------------------------------
+        # TRIGGER FALLBACK
+        # -------------------------------------------------------------
+
         if not extracted_name:
 
             trigger_name = _extract_trigger_name(
@@ -809,7 +813,6 @@ async def _handle_lead_fsm(
             )
 
             if trigger_name:
-
                 logger.info(
                     "fsm_trigger_name_fallback",
                     extra={
@@ -822,69 +825,78 @@ async def _handle_lead_fsm(
                     str(trigger_name).strip()
                 )
 
-                # Bare name fallback — when bot asked for name and extraction failed
-                if (
-                        not extracted_name
-                        and current_next_field == "name"
-                        and len(raw_value.split()) <= 4
-                        and raw_value.replace(" ", "").isalpha()
-                        and len(raw_value.strip()) >= 2
-                ):
-                    extracted_name = raw_value.strip().title()
-                    logger.info(
-                        "fsm_bare_name_fallback",
-                        extra={
-                            "session_id": str(session.id),
-                            "extracted_name": extracted_name,
-                        },
-                    )
+        # -------------------------------------------------------------
+        # BARE NAME FALLBACK
+        # IMPORTANT:
+        # Must be OUTSIDE trigger_name block
+        # -------------------------------------------------------------
 
-                if extracted_name:
+        if (
+                not extracted_name
+                and current_next_field == "name"
+                and len(raw_value.split()) <= 4
+                and raw_value.replace(" ", "").isalpha()
+                and len(raw_value.strip()) >= 2
+        ):
+            extracted_name = raw_value.strip().title()
 
-                    normalized_name = (
-                        extracted_name.casefold()
-                    )
+            logger.info(
+                "fsm_bare_name_fallback",
+                extra={
+                    "session_id": str(session.id),
+                    "extracted_name": extracted_name,
+                },
+            )
 
-                    # Unicode-safe numeric check
-                    is_numeric = bool(
-                        re.fullmatch(
-                            r"\d+",
-                            extracted_name,
-                            flags=re.UNICODE,
-                        )
-                    )
+        # -------------------------------------------------------------
+        # FINAL VALIDATION + CAPTURE
+        # IMPORTANT:
+        # Must be OUTSIDE trigger_name block
+        # -------------------------------------------------------------
 
-                    # Unicode-safe alphabetic detection
-                    has_letters = any(
-                        ch.isalpha()
-                        for ch in extracted_name
-                    )
+        if extracted_name:
 
-                    if (
-                            len(extracted_name) >= 2
-                            and normalized_name
-                            not in INVALID_NAME_VALUES
-                            and has_letters
-                            and not is_numeric
-                    ):
-                        previous_name = lead_data.get(
-                            "name"
-                        )
+            normalized_name = (
+                extracted_name.casefold()
+            )
 
-                        lead_data["name"] = (
-                            extracted_name
-                        )
+            is_numeric = bool(
+                re.fullmatch(
+                    r"\d+",
+                    extracted_name,
+                    flags=re.UNICODE,
+                )
+            )
 
-                        logger.info(
-                            "fsm_name_captured",
-                            extra={
-                                "session_id": str(session.id),
-                                "previous_name": previous_name,
-                                "new_name": extracted_name,
-                            },
-                        )
+            has_letters = any(
+                ch.isalpha()
+                for ch in extracted_name
+            )
 
+            if (
+                    len(extracted_name) >= 2
+                    and normalized_name
+                    not in INVALID_NAME_VALUES
+                    and has_letters
+                    and not is_numeric
+            ):
 
+                previous_name = lead_data.get(
+                    "name"
+                )
+
+                lead_data["name"] = (
+                    extracted_name
+                )
+
+                logger.info(
+                    "fsm_name_captured",
+                    extra={
+                        "session_id": str(session.id),
+                        "previous_name": previous_name,
+                        "new_name": extracted_name,
+                    },
+                )
 
             else:
 

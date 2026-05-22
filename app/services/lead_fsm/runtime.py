@@ -488,19 +488,30 @@ async def _handle_lead_fsm(
             required_fields[0],
         )
 
-        context.reset(initial_field)
-
-        context_data["next_field"] = initial_field
+        # IMPORTANT:
+        # Do NOT reset full context here.
+        # Reset destroys already extracted
+        # conversational entities.
 
         context_data.setdefault(
             "lead_data",
             {}
         )
 
+        context_data["next_field"] = (
+            initial_field
+        )
+
+        context_data["retry_count"] = 0
+
+        context_data.pop(
+            "validation_error",
+            None,
+        )
+
         lead_data = context_data["lead_data"]
 
         retry_count = 0
-
     # -------------------------------------------------------------------------
     # COLLECTING
     # -------------------------------------------------------------------------
@@ -759,11 +770,24 @@ async def _handle_lead_fsm(
             context_data["next_field"] = None
 
         # Fallback recovery
-        elif has_name and not has_phone:
+        elif (
+                current_next_field is None
+                and has_name
+                and not has_phone
+        ):
 
             context_data["next_field"] = "phone"
 
-        elif has_phone and not has_name:
+
+        elif (
+
+                current_next_field is None
+
+                and has_phone
+
+                and not has_name
+
+        ):
 
             context_data["next_field"] = "name"
 

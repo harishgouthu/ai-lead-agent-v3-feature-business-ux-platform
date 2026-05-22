@@ -4201,6 +4201,13 @@ async def process_chat_message(
                 session_result.session,
                 session_result.context_data,
             )
+            safe_fsm_state = _coerce_fsm_state(
+                getattr(
+                    state.session,
+                    "lead_fsm_state",
+                    LeadFSMState.idle,
+                )
+            )
             session_id = session_result.session_id
             session_id_for_logs = session_id
 
@@ -4267,9 +4274,7 @@ async def process_chat_message(
                         ),
                         fallback="general",
                     ),
-                    lead_fsm_state=(
-                        state.session.lead_fsm_state
-                    ),
+                    lead_fsm_state=safe_fsm_state,
                     retrieved_chunk_ids=[],
                     retrieval_trace_id=None,
                     suggestions=[],
@@ -4278,7 +4283,7 @@ async def process_chat_message(
             state.context_data["last_request_fingerprint"] = request_fingerprint
             state.context_data["last_request_fingerprint_at"] = started_at.isoformat()
             await state.flush(db)
-            previous_fsm_state = state.session.lead_fsm_state
+            previous_fsm_state = safe_fsm_state
             log_stage(
                 "chat_session_resolved",
                 language=state.context_data.get("user_language"),
@@ -4365,18 +4370,25 @@ async def process_chat_message(
             )
             if not isinstance(fsm_result, FSMStageResult):
                 raise ValueError("FSM stage returned invalid result")
+            safe_fsm_state = _coerce_fsm_state(
+                getattr(
+                    state.session,
+                    "lead_fsm_state",
+                    LeadFSMState.idle,
+                )
+            )
             log_stage(
                 "fsm_stage_completed",
                 fsm_state=getattr(
-                    state.session.lead_fsm_state,
+                    safe_fsm_state,
                     "value",
-                    state.session.lead_fsm_state,
+                    safe_fsm_state,
                 ),
                 lead_just_captured=fsm_result.lead_just_captured,
                 fsm_paused_for_retrieval=fsm_result.fsm_paused_for_retrieval,
             )
 
-            if state.session.lead_fsm_state in {
+            if safe_fsm_state in {
                 LeadFSMState.collecting,
                 LeadFSMState.confirming,
             }:
@@ -4384,7 +4396,7 @@ async def process_chat_message(
                 assistant_text = _sanitize_assistant_text(
                     build_fsm_assistant_response(
                         client_name,
-                        state.session.lead_fsm_state,
+                        safe_fsm_state,
                         state.context_data,
                     )
                     or "Please share your name and phone number.",
@@ -4402,7 +4414,7 @@ async def process_chat_message(
                 )
                 state.context_data = cleanup_transient_context(
                     state.context_data,
-                    fsm_state=state.session.lead_fsm_state,
+                    fsm_state=safe_fsm_state,
                 )
                 state.persist()
                 await _commit_shielded(db)
@@ -4415,7 +4427,7 @@ async def process_chat_message(
                     session_id=session_id,
                     message=assistant_text,
                     intent=final_intent,
-                    lead_fsm_state=state.session.lead_fsm_state,
+                    lead_fsm_state=safe_fsm_state,
                     retrieved_chunk_ids=[],
                     retrieval_trace_id=None,
                     suggestions=[],
@@ -4423,8 +4435,7 @@ async def process_chat_message(
                     lead_data=state.context_data.get("lead_data", {}),
                 )
 
-            if (
-                state.session.lead_fsm_state == LeadFSMState.captured
+            if (safe_fsm_state == LeadFSMState.captured
                 and fsm_result.lead_just_captured
             ):
                 stage = "lead_capture_finalization"
@@ -4526,7 +4537,7 @@ async def process_chat_message(
             stage = "final_response_stage"
             if (
                 final_intent == "product_inquiry"
-                and state.session.lead_fsm_state == LeadFSMState.idle
+                and safe_fsm_state == LeadFSMState.idle
                 and state.context_data.get("lead_score", 0) >= 60
                 and not state.context_data.get("awaiting_soft_cta_consent")
             ):
@@ -4559,7 +4570,7 @@ async def process_chat_message(
             )
             state.context_data = cleanup_transient_context(
                 state.context_data,
-                fsm_state=state.session.lead_fsm_state,
+                fsm_state=safe_fsm_state,
             )
             state.persist()
             await _commit_shielded(db)
@@ -4576,7 +4587,7 @@ async def process_chat_message(
                 session_id=session_id,
                 message=assistant_text,
                 intent=final_intent,
-                lead_fsm_state=state.session.lead_fsm_state,
+                lead_fsm_state=safe_fsm_state,
                 retrieved_chunk_ids=retrieval_result.chunk_ids,
                 retrieval_trace_id=retrieval_result.trace_id,
                 suggestions=[],

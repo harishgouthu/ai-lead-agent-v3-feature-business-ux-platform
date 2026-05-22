@@ -2328,6 +2328,7 @@ async def _pause_fsm_for_interruption(
     )
 
     return True
+
 async def _resume_paused_fsm_if_applicable(
     db: AsyncSession,
     *,
@@ -2338,14 +2339,28 @@ async def _resume_paused_fsm_if_applicable(
     session_id: str,
 ) -> bool:
 
+    # ---------------------------------------------------------
+    # CURRENT FSM STATE
+    # ---------------------------------------------------------
+
     current_fsm_state = _coerce_fsm_state(
         state.session.lead_fsm_state
     )
 
-    state.session.lead_fsm_state = current_fsm_state
+    state.session.lead_fsm_state = (
+        current_fsm_state
+    )
+
+    # ---------------------------------------------------------
+    # ONLY RESUME PAUSED FSM
+    # ---------------------------------------------------------
 
     if current_fsm_state != LeadFSMState.paused:
         return False
+
+    # ---------------------------------------------------------
+    # RESUME CANDIDATE VALIDATION
+    # ---------------------------------------------------------
 
     if (
         not clean_message
@@ -2355,20 +2370,34 @@ async def _resume_paused_fsm_if_applicable(
     ):
         return False
 
+    # ---------------------------------------------------------
+    # DO NOT RESUME IF USER IS STILL ASKING
+    # INTERRUPTION QUESTION
+    # ---------------------------------------------------------
+
     if is_fsm_interrupting_question(
         final_intent,
         clean_message,
     ):
         return False
 
+    # ---------------------------------------------------------
+    # RESTORE ONLY EXPLICIT PAUSED FIELD
+    #
+    # IMPORTANT:
+    # Never fallback to live next_field.
+    # Prevents stale progression restoration.
+    # ---------------------------------------------------------
+
     paused_next_field = (
         state.context_data.get(
             "fsm_paused_next_field"
         )
-        or state.context_data.get(
-            "next_field"
-        )
     )
+
+    # ---------------------------------------------------------
+    # SAFE PAUSED LEAD SNAPSHOT
+    # ---------------------------------------------------------
 
     paused_lead_data = dict(
         state.context_data.get(
@@ -2376,6 +2405,10 @@ async def _resume_paused_fsm_if_applicable(
         )
         or {}
     )
+
+    # ---------------------------------------------------------
+    # TARGET RESUME STATE
+    # ---------------------------------------------------------
 
     raw_paused_state = state.context_data.get(
         "fsm_paused_state",
@@ -2386,7 +2419,10 @@ async def _resume_paused_fsm_if_applicable(
         raw_paused_state
     )
 
-    # 🔥 detect corrupted/stale FSM states
+    # ---------------------------------------------------------
+    # CORRUPTED STATE DETECTION
+    # ---------------------------------------------------------
+
     if str(raw_paused_state) != target_state.value:
 
         logger.warning(
@@ -2398,6 +2434,10 @@ async def _resume_paused_fsm_if_applicable(
                 resolved_state=target_state.value,
             ),
         )
+
+    # ---------------------------------------------------------
+    # FSM TRANSITION
+    # ---------------------------------------------------------
 
     new_state, transition_meta = await transition_fsm(
         db,
@@ -2412,7 +2452,10 @@ async def _resume_paused_fsm_if_applicable(
         ),
     )
 
-    # 🔥 defensive FSM validation
+    # ---------------------------------------------------------
+    # DEFENSIVE VALIDATION
+    # ---------------------------------------------------------
+
     if not isinstance(
         new_state,
         LeadFSMState,
@@ -2422,16 +2465,24 @@ async def _resume_paused_fsm_if_applicable(
             f"from transition_fsm: {new_state}"
         )
 
-    state.session.lead_fsm_state = new_state
+    state.session.lead_fsm_state = (
+        new_state
+    )
 
-    # 🔥 restore FSM continuation field safely
+    # ---------------------------------------------------------
+    # RESTORE NEXT FIELD
+    # ---------------------------------------------------------
+
     if paused_next_field:
 
         state.context_data["next_field"] = (
             paused_next_field
         )
 
-    # 🔥 restore paused lead snapshot safely
+    # ---------------------------------------------------------
+    # EXISTING LEAD DATA
+    # ---------------------------------------------------------
+
     existing_lead_data = dict(
         state.context_data.get(
             "lead_data"
@@ -2439,23 +2490,81 @@ async def _resume_paused_fsm_if_applicable(
         or {}
     )
 
-    existing_lead_data.update(
-        {
-            k: v
-            for k, v in paused_lead_data.items()
-            if v not in (
+    # ---------------------------------------------------------
+    # DEBUG VISIBILITY
+    # ---------------------------------------------------------
+
+    logger.warning(
+        "FSM_RESUME_DEBUG",
+        extra=_log_extra(
+            client_id=client_id,
+            session_id=session_id,
+            paused_next_field=paused_next_field,
+            paused_lead_data=paused_lead_data,
+            existing_lead_data=existing_lead_data,
+        ),
+    )
+
+    # ---------------------------------------------------------
+    # SAFE FIELD FILTERING
+    #
+    # IMPORTANT:
+    # Prevents restoring arbitrary/stale fields.
+    # ---------------------------------------------------------
+
+    SAFE_LEAD_FIELDS = {
+        "name",
+        "phone",
+        "email",
+        "requirement",
+    }
+
+    clean_paused_data = {
+        k: v
+        for k, v in paused_lead_data.items()
+        if (
+            k in SAFE_LEAD_FIELDS
+            and v not in (
                 None,
                 "",
                 [],
             )
-        }
+        )
+    }
+
+    # ---------------------------------------------------------
+    # RESTORE FILTERED LEAD DATA
+    # ---------------------------------------------------------
+
+    existing_lead_data.update(
+        clean_paused_data
     )
 
     state.context_data["lead_data"] = (
         existing_lead_data
     )
 
-    # 🔥 clear paused FSM metadata only AFTER successful transition
+    # ---------------------------------------------------------
+    # DEBUG RESTORED FIELDS
+    # ---------------------------------------------------------
+
+    logger.warning(
+        "FSM_RESUME_RESTORE",
+        extra=_log_extra(
+            client_id=client_id,
+            session_id=session_id,
+            restored_fields=list(
+                clean_paused_data.keys()
+            ),
+            final_lead_data=existing_lead_data,
+        ),
+    )
+
+    # ---------------------------------------------------------
+    # CLEAR PAUSED METADATA
+    # ONLY AFTER SUCCESSFUL RESTORE
+    # ---------------------------------------------------------
+
     for key in (
         "fsm_paused",
         "fsm_paused_state",
@@ -2463,12 +2572,21 @@ async def _resume_paused_fsm_if_applicable(
         "fsm_paused_lead_data",
         "fsm_paused_at",
     ):
+
         state.context_data.pop(
             key,
             None,
         )
 
+    # ---------------------------------------------------------
+    # FLUSH
+    # ---------------------------------------------------------
+
     await state.flush(db)
+
+    # ---------------------------------------------------------
+    # SUCCESS LOG
+    # ---------------------------------------------------------
 
     logger.info(
         "fsm_resumed",
@@ -2476,7 +2594,9 @@ async def _resume_paused_fsm_if_applicable(
             client_id=client_id,
             session_id=session_id,
             intent=final_intent,
-            resumed_state=state.session.lead_fsm_state.value,
+            resumed_state=(
+                state.session.lead_fsm_state.value
+            ),
             next_field=state.context_data.get(
                 "next_field"
             ),

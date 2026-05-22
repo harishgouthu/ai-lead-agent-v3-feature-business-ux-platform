@@ -38,27 +38,32 @@ logger = logging.getLogger(__name__)
 # ── FSM transition table ───────────────────────────────────────────────────────
 
 VALID_STATE_TRANSITIONS: dict[LeadFSMState, set[LeadFSMState]] = {
+
     LeadFSMState.idle: {
         LeadFSMState.collecting,
     },
+
     LeadFSMState.collecting: {
         LeadFSMState.confirming,
         LeadFSMState.paused,
-        LeadFSMState.idle,         # reset on non-lead intent
+        LeadFSMState.idle,
+        LeadFSMState.captured,   # IMPORTANT FIX
     },
+
     LeadFSMState.confirming: {
-        LeadFSMState.captured,     # user confirmed
-        LeadFSMState.collecting,   # user declined → re-collect
-        LeadFSMState.idle,         # reset on non-lead intent
+        LeadFSMState.captured,
+        LeadFSMState.collecting,
+        LeadFSMState.idle,
     },
+
     LeadFSMState.paused: {
         LeadFSMState.collecting,
         LeadFSMState.confirming,
         LeadFSMState.idle,
     },
-    LeadFSMState.captured: set(),  # terminal — no further transitions
-}
 
+    LeadFSMState.captured: set(),
+}
 
 # ── Domain exception ───────────────────────────────────────────────────────────
 

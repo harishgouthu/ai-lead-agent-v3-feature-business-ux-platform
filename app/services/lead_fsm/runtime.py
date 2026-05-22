@@ -526,6 +526,7 @@ async def _handle_lead_fsm(
                 looks_like_requirement_or_buying_signal,
             )
         )
+
         logger.info(
             "fsm_extraction_debug",
             extra={
@@ -539,9 +540,14 @@ async def _handle_lead_fsm(
         # ---------------------------------------------------------------------
         # SAFE ENTITY MERGE
         # ---------------------------------------------------------------------
+
         current_next_field = context_data.get(
             "next_field"
         )
+
+        # ---------------------------------------------------------------------
+        # PHONE EXTRACTION
+        # ---------------------------------------------------------------------
 
         if (
                 extracted.phone
@@ -566,6 +572,11 @@ async def _handle_lead_fsm(
                     "validation_error",
                     None,
                 )
+
+        # ---------------------------------------------------------------------
+        # INVALID NAME FILTERS
+        # ---------------------------------------------------------------------
+
         INVALID_NAME_VALUES = {
             "yes",
             "no",
@@ -581,6 +592,10 @@ async def _handle_lead_fsm(
             "service",
             "details",
         }
+
+        # ---------------------------------------------------------------------
+        # NAME EXTRACTION
+        # ---------------------------------------------------------------------
 
         if (
                 extracted.name
@@ -616,6 +631,7 @@ async def _handle_lead_fsm(
                 lead_data["name"] = (
                     cleaned_name.title()
                 )
+
                 context_data["retry_count"] = 0
 
                 context_data.pop(
@@ -633,6 +649,10 @@ async def _handle_lead_fsm(
                     },
                 )
 
+        # ---------------------------------------------------------------------
+        # TRIGGER NAME FALLBACK
+        # ---------------------------------------------------------------------
+
         if (
                 not lead_data.get("name")
                 and current_next_field in {
@@ -646,7 +666,13 @@ async def _handle_lead_fsm(
             )
 
             if trigger_name:
-                lead_data["name"] = trigger_name
+                lead_data["name"] = (
+                    trigger_name
+                )
+
+        # ---------------------------------------------------------------------
+        # REQUIREMENT EXTRACTION
+        # ---------------------------------------------------------------------
 
         requirement_candidate = (
             str(
@@ -678,7 +704,7 @@ async def _handle_lead_fsm(
                 == str(
             lead_data.get(
                 "name",
-                ""
+                "",
             )
         ).strip().lower()
         )
@@ -694,7 +720,7 @@ async def _handle_lead_fsm(
             existing_requirement = str(
                 lead_data.get(
                     "requirement",
-                    ""
+                    "",
                 )
             ).strip()
 
@@ -740,6 +766,10 @@ async def _handle_lead_fsm(
                 },
             )
 
+        # ---------------------------------------------------------------------
+        # UPDATED LEAD DATA
+        # ---------------------------------------------------------------------
+
         context_data["lead_data"] = lead_data
 
         has_name = bool(
@@ -759,10 +789,6 @@ async def _handle_lead_fsm(
                 )
             ).strip()
         )
-
-        # ---------------------------------------------------------------------
-        # AUTO FIELD ADVANCE
-        # ---------------------------------------------------------------------
 
         # ---------------------------------------------------------------------
         # DETERMINISTIC FIELD ADVANCE
@@ -883,6 +909,7 @@ async def _handle_lead_fsm(
         elif has_name and has_phone:
 
             context_data["next_field"] = None
+
         # ---------------------------------------------------------------------
         # PERSIST UPDATED LEAD DATA
         # ---------------------------------------------------------------------
@@ -903,6 +930,10 @@ async def _handle_lead_fsm(
                 "has_phone": has_phone,
             },
         )
+
+        # ---------------------------------------------------------------------
+        # AUTO CAPTURE
+        # ---------------------------------------------------------------------
 
         if is_lead_complete(
                 lead_data,
@@ -956,3 +987,12 @@ async def _handle_lead_fsm(
 
             return fsm_state, context_data
 
+    # -------------------------------------------------------------------------
+    # FINAL METHOD RETURN
+    # -------------------------------------------------------------------------
+
+    session.context_data = context_data
+
+    session.lead_fsm_state = fsm_state
+
+    return fsm_state, context_data

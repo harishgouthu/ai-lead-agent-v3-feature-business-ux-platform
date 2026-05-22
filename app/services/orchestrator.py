@@ -2550,17 +2550,6 @@ async def _run_fsm_stage(
     # ---------------------------------------------------------
     # PAUSED RETRIEVAL PROTECTION
     # ---------------------------------------------------------
-    # IMPORTANT:
-    # When FSM is paused for retrieval interruption,
-    # NEVER continue FSM processing.
-    #
-    # Prevents:
-    # ✔ lead-state corruption
-    # ✔ next_field corruption
-    # ✔ mixed retrieval/FSM flows
-    # ✔ query contamination
-    # ✔ accidental lead progression
-    # ---------------------------------------------------------
 
     if fsm_paused_for_retrieval:
 
@@ -2579,6 +2568,79 @@ async def _run_fsm_stage(
             fsm_paused_for_retrieval=True,
         )
 
+    normalized_message = (
+        clean_message.casefold().strip()
+    )
+
+    # ---------------------------------------------------------
+    # SOFT CTA CONSENT BRIDGE
+    # ---------------------------------------------------------
+
+    awaiting_soft_cta_consent = bool(
+        state.context_data.get(
+            "awaiting_soft_cta_consent"
+        )
+    )
+
+    if (
+        awaiting_soft_cta_consent
+        and normalized_message
+        in YES_CONFIRMATIONS
+    ):
+
+        logger.info(
+            "soft_cta_consent_accepted",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+            ),
+        )
+
+        state.context_data[
+            "soft_cta_active"
+        ] = True
+
+        state.context_data.pop(
+            "awaiting_soft_cta_consent",
+            None,
+        )
+
+        state.context_data.pop(
+            "soft_cta_triggered_at",
+            None,
+        )
+
+    elif (
+        awaiting_soft_cta_consent
+        and normalized_message
+        in NO_CONFIRMATIONS
+    ):
+
+        logger.info(
+            "soft_cta_consent_rejected",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+            ),
+        )
+
+        state.context_data.pop(
+            "awaiting_soft_cta_consent",
+            None,
+        )
+
+        state.context_data.pop(
+            "soft_cta_triggered_at",
+            None,
+        )
+
+        await state.flush(db)
+
+        return FSMStageResult(
+            lead_just_captured=False,
+            fsm_paused_for_retrieval=False,
+        )
+
     existing_lead_data = dict(
         state.context_data.get(
             "lead_data"
@@ -2586,12 +2648,34 @@ async def _run_fsm_stage(
         or {}
     )
 
+    # ---------------------------------------------------------
+    # FORCE LEAD FLOW START AFTER CTA CONSENT
+    # ---------------------------------------------------------
+
+    effective_intent = final_intent
+
+    if state.context_data.get(
+        "soft_cta_active"
+    ):
+
+        effective_intent = (
+            "lead_capture"
+        )
+
+        logger.info(
+            "soft_cta_forced_lead_flow",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+            ),
+        )
+
     new_fsm_state, fsm_context = (
         await _handle_lead_fsm(
             db=db,
             session=state.session,
             message=clean_message,
-            intent=final_intent,
+            intent=effective_intent,
             intent_confidence=intent_confidence,
             client=client,
             is_low_intent=False,
@@ -2684,12 +2768,23 @@ async def _run_fsm_stage(
         and state.session.lead_fsm_state
         != LeadFSMState.idle
     ):
+
         state.context_data[
             "soft_cta_active"
         ] = False
 
+        state.context_data.pop(
+            "awaiting_soft_cta_consent",
+            None,
+        )
+
+        state.context_data.pop(
+            "soft_cta_triggered_at",
+            None,
+        )
+
     # ---------------------------------------------------------
-    # PRESERVE MEANINGFUL REQUIREMENT
+    # PRESERVE ONLY VALID REQUIREMENTS
     # ---------------------------------------------------------
 
     if (
@@ -2697,8 +2792,11 @@ async def _run_fsm_stage(
             "lead_requirement"
         )
         and not is_noise_guard
-        and len(clean_message.split()) >= 3
+        and looks_like_requirement_or_buying_signal(
+            clean_message
+        )
     ):
+
         state.context_data[
             "lead_requirement"
         ] = clean_message
@@ -2715,6 +2813,11 @@ async def _run_fsm_stage(
                 existing_lead_data.keys()
             ),
             paused=fsm_paused_for_retrieval,
+            soft_cta_active=bool(
+                state.context_data.get(
+                    "soft_cta_active"
+                )
+            ),
         ),
     )
 
@@ -4040,21 +4143,37 @@ async def _legacy_process_chat_message(
 
             if (
                     final_intent == "product_inquiry"
-                    and state.session.lead_fsm_state == LeadFSMState.idle
+                    and safe_fsm_state == LeadFSMState.idle
                     and state.context_data.get("lead_score", 0) >= 60
-                    and not state.context_data.get(
-                "awaiting_soft_cta_consent"
-            )
+                    and not state.context_data.get("awaiting_soft_cta_consent")
             ):
+                state.context_data[
+                    "awaiting_soft_cta_consent"
+                ] = True
+
+                state.context_data[
+                    "soft_cta_triggered_at"
+                ] = datetime.now(
+                    timezone.utc
+                ).isoformat()
+
                 assistant_text = _append_once(
                     assistant_text,
-                    (
-                        "Would you like our team "
-                        "to contact you with the "
-                        "best options?"
-                    ),
+                    "Would you like our team to contact you with the best options?",
                 )
 
+                logger.info(
+                    "soft_cta_armed",
+                    extra=_log_extra(
+                        client_id=client_id,
+                        session_id=session_id,
+                        stage=stage,
+                        lead_score=state.context_data.get(
+                            "lead_score"
+                        ),
+                        intent=final_intent,
+                    ),
+                )
             # -------------------------------------------------
             # HOT LEAD CTA
             # Only allowed while FSM is idle

@@ -62,7 +62,7 @@ from app.services.orchestration.intent_pipeline import IntentPipeline
 from app.services.orchestration.response_pipeline import ResponsePipeline
 from app.services.orchestration.session_pipeline import SessionPipeline
 from app.services.policies.intent_policy import apply_intent_correction
-from app.services.policies.lead_policy import compute_lead_score
+from app.services.policies.lead_policy import compute_lead_score, looks_like_requirement_or_buying_signal
 from app.services.prompting.builders import _build_prompt
 from app.services.requirements.extraction import extract_structured_requirement
 from app.services.response_validation import validate_response
@@ -107,7 +107,7 @@ _MAX_CONTEXT_STRING_CHARS = 600
 _MAX_PROMPT_HISTORY_TOKENS = 900
 _MAX_PROMPT_RETRIEVAL_CHARS = 2400
 _MAX_RETRIEVAL_CHUNK_CHARS = 700
-_DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS = 45
+_DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS = 8
 _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS = 90
 _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS = 12000
 _INVALID_TEXT_RESPONSES = {"none", "null", "undefined"}
@@ -875,32 +875,56 @@ def _truncate_text(
         return "..."
 
     return truncated + "..."
-
 def _stable_request_fingerprint(
     *,
     client_id: str,
     session_external_id: str,
     channel: ChannelEnum,
     clean_message: str,
+    platform_message_id: str | None = None,
 ) -> str:
     """
     Production-safe conversational fingerprint.
 
     FIXES:
-    ✔ prevents permanent replay collisions
-    ✔ preserves webhook retry protection
-    ✔ allows repeated FSM inputs
+    ✔ prevents replay collisions
+    ✔ prevents Telegram duplicate webhook issues
+    ✔ preserves repeated FSM replies
     ✔ multilingual safe
-    ✔ whitespace tolerant
-    ✔ punctuation tolerant
-    ✔ conversationally stable
-    ✔ prevents lead capture loops
-    ✔ prevents stale replay reuse
-    ✔ async-safe replay bucketing
+    ✔ stable normalization
+    ✔ avoids conversational deadlocks
+    ✔ async-safe
+    ✔ webhook retry safe
     """
 
     # -------------------------------------------------
-    # UNICODE NORMALIZATION
+    # TELEGRAM / PLATFORM MESSAGE ID PRIORITY
+    # -------------------------------------------------
+
+    if platform_message_id:
+
+        raw = "\x1f".join(
+            [
+                str(client_id or "").strip().lower(),
+                str(session_external_id or "").strip().lower(),
+                str(
+                    getattr(
+                        channel,
+                        "value",
+                        channel,
+                    )
+                    or ""
+                ).strip().lower(),
+                str(platform_message_id).strip(),
+            ]
+        )
+
+        return hashlib.sha256(
+            raw.encode("utf-8")
+        ).hexdigest()
+
+    # -------------------------------------------------
+    # FALLBACK NORMALIZATION
     # -------------------------------------------------
 
     normalized_message = unicodedata.normalize(
@@ -908,16 +932,12 @@ def _stable_request_fingerprint(
         str(clean_message or ""),
     )
 
-    # -------------------------------------------------
-    # LOWERCASE
-    # -------------------------------------------------
-
     normalized_message = (
-        normalized_message.lower()
+        normalized_message.casefold()
     )
 
     # -------------------------------------------------
-    # REMOVE CONTROL CHARACTERS
+    # REMOVE CONTROL CHARS
     # -------------------------------------------------
 
     normalized_message = "".join(
@@ -942,12 +962,6 @@ def _stable_request_fingerprint(
 
     # -------------------------------------------------
     # REMOVE PUNCTUATION NOISE
-    #
-    # Makes:
-    # "call me"
-    # "call me!"
-    # "Call me."
-    # identical
     # -------------------------------------------------
 
     normalized_message = re.sub(
@@ -968,23 +982,21 @@ def _stable_request_fingerprint(
 
     if not normalized_message:
 
-        normalized_message = re.sub(
-            r"[^\w\s]",
-            "",
-            SAFE_FALLBACK_MESSAGE.lower(),
+        normalized_message = (
+            SAFE_FALLBACK_MESSAGE.casefold()
         )
 
     # -------------------------------------------------
-    # NORMALIZE IDENTIFIERS
+    # NORMALIZED IDENTIFIERS
     # -------------------------------------------------
 
     normalized_client_id = str(
         client_id or ""
-    ).strip().lower()
+    ).strip().casefold()
 
     normalized_session_id = str(
         session_external_id or ""
-    ).strip().lower()
+    ).strip().casefold()
 
     normalized_channel = str(
         getattr(
@@ -993,29 +1005,17 @@ def _stable_request_fingerprint(
             channel,
         )
         or ""
-    ).strip().lower()
+    ).strip().casefold()
 
     # -------------------------------------------------
-    # SHORT REPLAY WINDOW
-    #
     # IMPORTANT:
-    # Prevents permanent collisions for:
-    # - repeated names
-    # - repeated phone numbers
-    # - yes/no replies
-    # - conversational retries
     #
-    # BUT still protects against:
-    # - webhook retries
-    # - duplicate delivery bursts
-    # -------------------------------------------------
-
-    replay_bucket = int(
-        time.time() // 15
-    )
-
-    # -------------------------------------------------
-    # BUILD FINGERPRINT SOURCE
+    # NO TIME BUCKETS
+    #
+    # Prevents:
+    # - repeated conversational collisions
+    # - FSM loops
+    # - Telegram replay false positives
     # -------------------------------------------------
 
     raw = "\x1f".join(
@@ -1024,13 +1024,8 @@ def _stable_request_fingerprint(
             normalized_session_id,
             normalized_channel,
             normalized_message,
-            str(replay_bucket),
         ]
     )
-
-    # -------------------------------------------------
-    # FINAL HASH
-    # -------------------------------------------------
 
     return hashlib.sha256(
         raw.encode("utf-8")
@@ -3936,6 +3931,13 @@ async def _legacy_process_chat_message(
             state.persist()
             session_id = session_result.session_id
             previous_fsm_state = state.session.lead_fsm_state
+            safe_fsm_state = _coerce_fsm_state(
+                getattr(
+                    state.session,
+                    "lead_fsm_state",
+                    LeadFSMState.idle,
+                )
+            )
 
             logger.info(
                 "language_state_resolved",
@@ -4341,7 +4343,6 @@ async def _legacy_process_chat_message(
         suggestions=[],
     )
 
-
 async def process_chat_message(
     db: AsyncSession,
     *,
@@ -4350,6 +4351,7 @@ async def process_chat_message(
     message: str,
     session_external_id: str,
     channel: ChannelEnum,
+    platform_message_id: str | None = None,
 ) -> ChatResponse:
     client_name = str(getattr(client, "name", "") or "Our team")
     session_id_for_logs = str(session_external_id)
@@ -4387,15 +4389,9 @@ async def process_chat_message(
                 session_external_id=session_external_id,
                 channel=channel,
                 clean_message=clean_message,
+                platform_message_id=platform_message_id,
             )
             fingerprint_prefix = request_fingerprint[:12]
-            log_stage(
-                "chat_stage_started",
-                message_chars=len(clean_message),
-                channel=getattr(channel, "value", channel),
-                replay_window_seconds=replay_window_seconds,
-                fingerprint=fingerprint_prefix,
-            )
 
             if not clean_message.strip():
                 log_stage("chat_empty_message_rejected")
@@ -4615,6 +4611,15 @@ async def process_chat_message(
                 LeadFSMState.confirming,
             }:
                 stage = "fsm_response_persistence"
+                state.context_data.pop(
+                    "awaiting_soft_cta_consent",
+                    None,
+                )
+
+                state.context_data.pop(
+                    "soft_cta_triggered_at",
+                    None,
+                )
                 assistant_text = _sanitize_assistant_text(
                     build_fsm_assistant_response(
                         client_name,
@@ -4635,6 +4640,11 @@ async def process_chat_message(
                     max_chars=max_response_chars,
                     allow_content_dedupe=False,
                 )
+                if not assistant_inserted:
+                    log_stage(
+                        "fsm_response_not_persisted",
+                        response_chars=len(assistant_text),
+                    )
                 state.context_data = cleanup_transient_context(
                     state.context_data,
                     fsm_state=safe_fsm_state,
@@ -4759,17 +4769,40 @@ async def process_chat_message(
 
             stage = "final_response_stage"
             if (
-                final_intent == "product_inquiry"
-                and safe_fsm_state == LeadFSMState.idle
-                and state.context_data.get("lead_score", 0) >= 60
-                and not state.context_data.get("awaiting_soft_cta_consent")
+                    final_intent == "product_inquiry"
+                    and safe_fsm_state == LeadFSMState.idle
+                    and state.context_data.get("lead_score", 0) >= 60
+                    and not state.context_data.get(
+                "awaiting_soft_cta_consent"
+            )
             ):
+                state.context_data[
+                    "awaiting_soft_cta_consent"
+                ] = True
+
+                state.context_data[
+                    "soft_cta_triggered_at"
+                ] = datetime.now(
+                    timezone.utc
+                ).isoformat()
+
                 assistant_text = _append_once(
                     assistant_text,
                     "Would you like our team to contact you with the best options?",
                 )
 
-            if state.context_data.get("lead_type") == "HOT":
+                log_stage(
+                    "soft_cta_armed",
+                    lead_score=state.context_data.get(
+                        "lead_score"
+                    ),
+                    intent=final_intent,
+                )
+
+            if (
+                    state.context_data.get("lead_type") == "HOT"
+                    and safe_fsm_state == LeadFSMState.idle
+            ):
                 assistant_text = _append_once(
                     assistant_text,
                     "We can connect you immediately if you'd like.",

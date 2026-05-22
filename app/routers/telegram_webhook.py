@@ -32,6 +32,7 @@ async def _process_telegram_message(
     text: str,
     chat_id: str,
     token: str,
+    message_id: str,
 ):
     """
     Background Telegram message processor.
@@ -67,6 +68,7 @@ async def _process_telegram_message(
                     message=text,
                     session_external_id=chat_id,
                     channel=ChannelEnum.telegram,
+                    platform_message_id=str(message_id),
                 ),
                 timeout=25,
             )
@@ -211,7 +213,6 @@ async def telegram_webhook(
 
         return {"ok": True}
 
-
     background_task = asyncio.create_task(
         _process_telegram_message(
             integration_id=integration_id,
@@ -219,6 +220,7 @@ async def telegram_webhook(
             text=text,
             chat_id=chat_id,
             token=token,
+            message_id=str(message_id),
         )
     )
 

@@ -2,6 +2,10 @@ from typing import Any
 
 from app.db.models import LeadFSMState
 
+from typing import Any
+
+from app.db.models import LeadFSMState
+
 
 def build_fsm_assistant_response(
     client_name: str,
@@ -13,11 +17,13 @@ def build_fsm_assistant_response(
 
     FIXES:
     ✔ prevents repeated field prompts
-    ✔ avoids stale lead_data branching
-    ✔ uses FSM progression as source of truth
+    ✔ avoids stale next_field issues
+    ✔ prioritizes actual captured lead data
     ✔ stable retry handling
     ✔ deterministic conversational flow
     ✔ prevents lead capture loops
+    ✔ safe fallback prompting
+    ✔ async-safe conversational continuity
     """
 
     retry_count = int(
@@ -48,18 +54,30 @@ def build_fsm_assistant_response(
             or {}
         )
 
-        next_field = str(
-            context_data.get(
-                "next_field"
-            )
-            or "name"
-        ).strip().lower()
+        has_name = bool(
+            str(
+                lead_data.get(
+                    "name",
+                    ""
+                )
+            ).strip()
+        )
 
-        # ---------------------------------------------
-        # PHONE COLLECTION
-        # ---------------------------------------------
+        has_phone = bool(
+            str(
+                lead_data.get(
+                    "phone",
+                    ""
+                )
+            ).strip()
+        )
 
-        if next_field == "phone":
+        # -------------------------------------------------
+        # PRIORITY:
+        # REAL CAPTURED DATA STATE
+        # -------------------------------------------------
+
+        if has_name and not has_phone:
 
             user_name = str(
                 lead_data.get(
@@ -79,12 +97,53 @@ def build_fsm_assistant_response(
                     "with country code if applicable."
                 )
 
-            if user_name:
+            return (
+                f"Thanks {user_name}, "
+                f"could you share your phone number "
+                f"so {client_name} can contact you?"
+            )
 
+        if has_phone and not has_name:
+
+            if (
+                validation_error
+                == "invalid_name"
+                and retry_count >= 2
+            ):
                 return (
-                    f"Thanks {user_name}, "
-                    f"could you share your phone number "
-                    f"so {client_name} can contact you?"
+                    "Please share only your name."
+                )
+
+            return (
+                "Thanks! Could you share your name "
+                "so I can complete your request?"
+            )
+
+        # -------------------------------------------------
+        # FALLBACK TO FSM NEXT FIELD
+        # -------------------------------------------------
+
+        next_field = str(
+            context_data.get(
+                "next_field"
+            )
+            or "name"
+        ).strip().lower()
+
+        # ---------------------------------------------
+        # PHONE COLLECTION
+        # ---------------------------------------------
+
+        if next_field == "phone":
+
+            if (
+                validation_error
+                == "invalid_phone"
+                and retry_count >= 2
+            ):
+                return (
+                    "Please send a valid phone number "
+                    "with country code if applicable."
                 )
 
             return (
@@ -111,11 +170,12 @@ def build_fsm_assistant_response(
             )
 
         # ---------------------------------------------
-        # FALLBACK
+        # FINAL SAFE FALLBACK
         # ---------------------------------------------
 
         return (
-            "Could you share your name and phone number?"
+            "Could you share your name "
+            "and phone number?"
         )
 
     # -------------------------------------------------

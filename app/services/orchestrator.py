@@ -4043,8 +4043,8 @@ async def _legacy_process_chat_message(
                         request_fingerprint=request_fingerprint,
                         stage="legacy_fsm_collecting",
                         dedupe_window_seconds=_settings_int(
-                            "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
-                            _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
+                            "CHAT_REQUEST_REPLAY_WINDOW_SECONDS",
+                            _DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS,
                         ),
                         max_chars=_settings_int(
                             "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",

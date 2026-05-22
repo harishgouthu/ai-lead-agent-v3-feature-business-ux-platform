@@ -550,9 +550,22 @@ async def _handle_lead_fsm(
             None,
         }
         ):
-            lead_data["phone"] = (
+
+            normalized_phone = normalize_phone(
                 extracted.phone
             )
+
+            if normalized_phone:
+                lead_data["phone"] = (
+                    normalized_phone
+                )
+
+                context_data["retry_count"] = 0
+
+                context_data.pop(
+                    "validation_error",
+                    None,
+                )
         INVALID_NAME_VALUES = {
             "yes",
             "no",
@@ -602,6 +615,12 @@ async def _handle_lead_fsm(
 
                 lead_data["name"] = (
                     cleaned_name.title()
+                )
+                context_data["retry_count"] = 0
+
+                context_data.pop(
+                    "validation_error",
+                    None,
                 )
 
             else:
@@ -753,48 +772,117 @@ async def _handle_lead_fsm(
             "next_field"
         )
 
-        # If currently asking name and name captured
+        # -------------------------------------------------------------
+        # If currently asking NAME and name captured
+        # -------------------------------------------------------------
+
         if (
                 current_next_field == "name"
                 and has_name
         ):
 
-            context_data["next_field"] = "phone"
+            remaining_field = next(
+                (
+                    field
+                    for field in required_fields
+                    if (
+                        field != "name"
+                        and not lead_data.get(field)
+                )
+                ),
+                None,
+            )
 
-        # If currently asking phone and phone captured
+            context_data["next_field"] = (
+                remaining_field
+            )
+
+        # -------------------------------------------------------------
+        # If currently asking PHONE and phone captured
+        # -------------------------------------------------------------
+
         elif (
                 current_next_field == "phone"
                 and has_phone
         ):
 
-            context_data["next_field"] = None
+            if is_lead_complete(
+                    lead_data,
+                    required_fields,
+            ):
 
-        # Fallback recovery
+                context_data["next_field"] = None
+
+            else:
+
+                remaining_field = next(
+                    (
+                        field
+                        for field in required_fields
+                        if not lead_data.get(field)
+                    ),
+                    None,
+                )
+
+                context_data["next_field"] = (
+                    remaining_field
+                )
+
+        # -------------------------------------------------------------
+        # Fallback recovery:
+        # name exists but phone missing
+        # -------------------------------------------------------------
+
         elif (
                 current_next_field is None
                 and has_name
                 and not has_phone
         ):
 
-            context_data["next_field"] = "phone"
+            remaining_field = next(
+                (
+                    field
+                    for field in required_fields
+                    if not lead_data.get(field)
+                ),
+                "phone",
+            )
 
+            context_data["next_field"] = (
+                remaining_field
+            )
+
+        # -------------------------------------------------------------
+        # Fallback recovery:
+        # phone exists but name missing
+        # -------------------------------------------------------------
 
         elif (
-
                 current_next_field is None
-
                 and has_phone
-
                 and not has_name
-
         ):
 
-            context_data["next_field"] = "name"
+            remaining_field = next(
+                (
+                    field
+                    for field in required_fields
+                    if not lead_data.get(field)
+                ),
+                "name",
+            )
+
+            context_data["next_field"] = (
+                remaining_field
+            )
+
+        # -------------------------------------------------------------
+        # Fully completed
+        # -------------------------------------------------------------
 
         elif has_name and has_phone:
 
             context_data["next_field"] = None
-
         # ---------------------------------------------------------------------
         # PERSIST UPDATED LEAD DATA
         # ---------------------------------------------------------------------
@@ -829,6 +917,16 @@ async def _handle_lead_fsm(
                 None,
             )
 
+            context_data.pop(
+                "last_invalid_value",
+                None,
+            )
+
+            context_data.pop(
+                "last_requested_field",
+                None,
+            )
+
             logger.info(
                 "fsm_auto_capture_completed",
                 extra={
@@ -853,11 +951,8 @@ async def _handle_lead_fsm(
             )
 
             session.context_data = context_data
+
             session.lead_fsm_state = fsm_state
 
             return fsm_state, context_data
 
-    session.context_data = context_data
-    session.lead_fsm_state = fsm_state
-
-    return fsm_state, context_data

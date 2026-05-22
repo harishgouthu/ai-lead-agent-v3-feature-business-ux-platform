@@ -82,12 +82,79 @@ class LeadExtractionEngine:
         }
         return result
 
-    def _is_valid_name_candidate(self, value: str) -> bool:
+    def _is_valid_name_candidate(
+            self,
+            value: str,
+    ) -> bool:
+
         val = value.lower().strip()
-        if any(re.search(p, val) for p in self.INVALID_NAME_PATTERNS):
+
+        INVALID_NAME_PHRASES = {
+            "call me",
+            "contact me",
+            "reach me",
+            "callback",
+            "call back",
+            "hello",
+            "hi",
+            "hey",
+            "pricing",
+            "services",
+            "details",
+            "information",
+            "demo",
+            "tell me",
+            "continue",
+            "okay",
+            "ok",
+            "yes",
+            "no",
+            "hmm",
+            "myself",
+            "its me",
+            "it's me",
+            "unknown",
+        }
+
+        # ---------------------------------------------------------
+        # INVALID STATIC PHRASES
+        # ---------------------------------------------------------
+
+        if val in INVALID_NAME_PHRASES:
             return False
-        if any(char.isdigit() for char in val):
+
+        # ---------------------------------------------------------
+        # INVALID PATTERN MATCHES
+        # ---------------------------------------------------------
+
+        if any(
+                re.search(p, val)
+                for p in self.INVALID_NAME_PATTERNS
+        ):
             return False
+
+        # ---------------------------------------------------------
+        # DIGIT SAFETY
+        # ---------------------------------------------------------
+
+        if any(
+                char.isdigit()
+                for char in val
+        ):
+            return False
+
+        # ---------------------------------------------------------
+        # TOO MANY WORDS
+        # ---------------------------------------------------------
+
         if len(val.split()) > 4:
             return False
+
+        # ---------------------------------------------------------
+        # VERY SHORT INVALIDS
+        # ---------------------------------------------------------
+
+        if len(val.strip()) < 2:
+            return False
+
         return True

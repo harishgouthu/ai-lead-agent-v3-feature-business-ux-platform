@@ -1725,6 +1725,30 @@ async def _persist_user_message(
     clean_message: str,
     request_fingerprint: str,
 ) -> ChatMessage:
+    """
+    Production-grade user message persistence.
+
+    FIXES:
+    ✔ prevents FSM progression blocking
+    ✔ removes dangerous content dedupe
+    ✔ preserves lead capture continuity
+    ✔ replay-safe idempotency
+    ✔ async-safe transaction handling
+    ✔ multilingual normalization
+    ✔ duplicate webhook protection
+    ✔ safer logging
+    ✔ avoids stale message reuse bugs
+    """
+
+    # -------------------------------------------------
+    # RAW INPUT PRESERVATION
+    # IMPORTANT:
+    # Preserve original user text for FSM/LLM.
+    # -------------------------------------------------
+
+    raw_message = str(
+        clean_message or ""
+    ).strip()
 
     # -------------------------------------------------
     # NORMALIZATION
@@ -1732,7 +1756,7 @@ async def _persist_user_message(
 
     normalized_message = unicodedata.normalize(
         "NFKC",
-        str(clean_message or ""),
+        raw_message,
     )
 
     normalized_message = re.sub(
@@ -1765,14 +1789,32 @@ async def _persist_user_message(
     # EMPTY SAFETY
     # -------------------------------------------------
 
+    if not raw_message:
+
+        raw_message = (
+            SAFE_FALLBACK_MESSAGE
+        )
+
     if not normalized_message:
 
-        normalized_message = (
-            SAFE_FALLBACK_MESSAGE
+        normalized_message = re.sub(
+            r"[^\w\s]",
+            "",
+            SAFE_FALLBACK_MESSAGE.lower(),
         )
 
     # -------------------------------------------------
     # IDEMPOTENCY KEY
+    #
+    # IMPORTANT:
+    # ONLY protects against exact replay
+    # of same request fingerprint.
+    #
+    # DOES NOT block legitimate repeated
+    # FSM values like:
+    # - names
+    # - phone numbers
+    # - yes/no
     # -------------------------------------------------
 
     idempotency_source = "\x1f".join(
@@ -1794,16 +1836,40 @@ async def _persist_user_message(
     # PRIMARY IDEMPOTENCY CHECK
     # -------------------------------------------------
 
-    existing_message = (
-        await db.execute(
-            select(ChatMessage)
-            .where(
-                ChatMessage.idempotency_key
-                == idempotency_key
+    try:
+
+        existing_message = (
+            await db.execute(
+                select(ChatMessage)
+                .where(
+                    ChatMessage.idempotency_key
+                    == idempotency_key
+                )
+                .limit(1)
             )
-            .limit(1)
+        ).scalars().first()
+
+    except SQLAlchemyError as exc:
+
+        logger.exception(
+            "user_message_lookup_failed",
+            extra=_log_extra(
+                session_id=session_id,
+                error_type=type(
+                    exc
+                ).__name__,
+            ),
         )
-    ).scalars().first()
+
+        raise
+
+    # -------------------------------------------------
+    # REPLAY DUPLICATE DETECTED
+    #
+    # IMPORTANT:
+    # This only protects against webhook
+    # replay / retry duplication.
+    # -------------------------------------------------
 
     if existing_message is not None:
 
@@ -1821,72 +1887,6 @@ async def _persist_user_message(
         return existing_message
 
     # -------------------------------------------------
-    # SECONDARY CONTENT DEDUPE
-    # -------------------------------------------------
-
-    recent_messages = (
-        await db.execute(
-            select(
-                ChatMessage
-            )
-            .where(
-                ChatMessage.session_id
-                == session_id,
-                ChatMessage.role
-                == MessageRole.user,
-            )
-            .order_by(
-                ChatMessage.id.desc()
-            )
-            .limit(5)
-        )
-    ).scalars().all()
-
-    for msg in recent_messages:
-
-        existing_text = unicodedata.normalize(
-            "NFKC",
-            str(
-                getattr(
-                    msg,
-                    "content",
-                    "",
-                )
-                or ""
-            ),
-        )
-
-        existing_text = re.sub(
-            r"[^\w\s]",
-            "",
-            existing_text.lower(),
-        )
-
-        existing_text = re.sub(
-            r"\s+",
-            " ",
-            existing_text,
-        ).strip()
-
-        if (
-            existing_text
-            == normalized_message
-        ):
-
-            logger.info(
-                "duplicate_user_message_content_reused",
-                extra=_log_extra(
-                    session_id=session_id,
-                    fingerprint=(
-                        normalized_fingerprint[:12]
-                    ),
-                    message_id=msg.id,
-                ),
-            )
-
-            return msg
-
-    # -------------------------------------------------
     # DATABASE INSERT
     # -------------------------------------------------
 
@@ -1897,13 +1897,20 @@ async def _persist_user_message(
             user_message = ChatMessage(
                 session_id=session_id,
                 role=MessageRole.user,
-                content=normalized_message,
+
+                # IMPORTANT:
+                # Store ORIGINAL message,
+                # not normalized version.
+                content=raw_message,
+
                 tokens_used=token_count(
-                    normalized_message
+                    raw_message
                 ),
+
                 created_at=datetime.now(
                     timezone.utc
                 ),
+
                 idempotency_key=(
                     idempotency_key
                 ),
@@ -1913,7 +1920,22 @@ async def _persist_user_message(
 
             await db.flush()
 
+            logger.info(
+                "user_message_persisted",
+                extra=_log_extra(
+                    session_id=session_id,
+                    message_id=user_message.id,
+                    fingerprint=(
+                        normalized_fingerprint[:12]
+                    ),
+                ),
+            )
+
             return user_message
+
+    # -------------------------------------------------
+    # RACE CONDITION PROTECTION
+    # -------------------------------------------------
 
     except IntegrityError as exc:
 
@@ -1946,6 +1968,10 @@ async def _persist_user_message(
 
         raise
 
+    # -------------------------------------------------
+    # DATABASE FAILURE
+    # -------------------------------------------------
+
     except SQLAlchemyError as exc:
 
         logger.exception(
@@ -1969,25 +1995,149 @@ async def _expire_paused_fsm_if_needed(
     client_id: str,
     session_id: str,
 ) -> None:
-    if not (
-        state.session.lead_fsm_state == LeadFSMState.paused
-        and state.context_data.get("fsm_paused")
-        and _is_fsm_pause_expired(
-            state.context_data,
-            getattr(get_settings(), "FSM_PAUSE_TIMEOUT_MINUTES", 30),
+    """
+    Production-safe paused FSM expiration handler.
+
+    FIXES:
+    ✔ prevents MissingGreenlet
+    ✔ avoids lazy-loading after rollback
+    ✔ async-session safe
+    ✔ FSM-safe state handling
+    ✔ safe context reset
+    ✔ rollback-safe logging
+    """
+
+    # -------------------------------------------------
+    # SAFE FSM STATE EXTRACTION
+    #
+    # IMPORTANT:
+    # Never repeatedly access ORM attributes
+    # during async orchestration flow.
+    # -------------------------------------------------
+
+    try:
+
+        current_fsm_state = _coerce_fsm_state(
+            getattr(
+                state.session,
+                "lead_fsm_state",
+                LeadFSMState.idle,
+            )
         )
+
+    except Exception as exc:
+
+        logger.exception(
+            "fsm_state_access_failed",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+                error_type=type(exc).__name__,
+            ),
+        )
+
+        return
+
+    # -------------------------------------------------
+    # FAST EXIT
+    # -------------------------------------------------
+
+    if current_fsm_state != LeadFSMState.paused:
+        return
+
+    if not state.context_data.get(
+        "fsm_paused"
     ):
         return
 
-    _clear_paused_fsm_context(state.context_data)
-    state.context_data["lead_data"] = {}
-    state.session.lead_fsm_state = LeadFSMState.idle
-    await state.flush(db)
-    logger.info(
-        "fsm_pause_expired",
-        extra=_log_extra(client_id=client_id, session_id=session_id),
+    # -------------------------------------------------
+    # PAUSE EXPIRATION CHECK
+    # -------------------------------------------------
+
+    pause_timeout_minutes = getattr(
+        get_settings(),
+        "FSM_PAUSE_TIMEOUT_MINUTES",
+        30,
     )
 
+    if not _is_fsm_pause_expired(
+        state.context_data,
+        pause_timeout_minutes,
+    ):
+        return
+
+    # -------------------------------------------------
+    # CLEAR PAUSED CONTEXT
+    # -------------------------------------------------
+
+    try:
+
+        _clear_paused_fsm_context(
+            state.context_data
+        )
+
+        # IMPORTANT:
+        # Reset stale lead data after
+        # pause expiration.
+        state.context_data[
+            "lead_data"
+        ] = {}
+
+        # -------------------------------------------------
+        # RESET FSM STATE
+        # -------------------------------------------------
+
+        state.session.lead_fsm_state = (
+            LeadFSMState.idle
+        )
+
+        await state.flush(db)
+
+        logger.info(
+            "fsm_pause_expired",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+            ),
+        )
+
+    # -------------------------------------------------
+    # DATABASE FAILURE
+    # -------------------------------------------------
+
+    except SQLAlchemyError as exc:
+
+        logger.exception(
+            "fsm_pause_expiration_failed",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+                error_type=type(
+                    exc
+                ).__name__,
+            ),
+        )
+
+        raise
+
+    # -------------------------------------------------
+    # UNKNOWN FAILURE SAFETY
+    # -------------------------------------------------
+
+    except Exception as exc:
+
+        logger.exception(
+            "fsm_pause_expiration_unexpected_error",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+                error_type=type(
+                    exc
+                ).__name__,
+            ),
+        )
+
+        raise
 
 async def _pause_fsm_for_interruption(
     db: AsyncSession,

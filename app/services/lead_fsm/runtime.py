@@ -598,9 +598,9 @@ async def _handle_lead_fsm(
             "fsm_entities_extracted",
             extra={
                 "session_id": str(session.id),
-                "name": extracted.name,
-                "phone": extracted.phone,
-                "requirements": extracted.requirements,
+                "extracted_name": extracted.name,
+                "extracted_phone": extracted.phone,
+                "extracted_requirements": extracted.requirements,
                 "current_next_field": context_data.get(
                     "next_field"
                 ),

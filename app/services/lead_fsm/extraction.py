@@ -34,6 +34,8 @@ class LeadExtractionEngine:
 
         # ---------------------------------------------------------
         # EXPLICIT NAME PATTERNS
+        # Example:
+        #   my name is hareesh
         # ---------------------------------------------------------
 
         name_match = re.search(
@@ -56,13 +58,13 @@ class LeadExtractionEngine:
 
             return None
 
+        words = raw.split()
+
         # ---------------------------------------------------------
         # NAME + PHONE COMBO
         # Example:
         #   hareesh 9912897433
         # ---------------------------------------------------------
-
-        words = raw.split()
 
         if (
                 len(words) == 2
@@ -93,6 +95,27 @@ class LeadExtractionEngine:
             )
             ):
                 return possible_name.title()
+
+        # ---------------------------------------------------------
+        # PURE NAME FALLBACK
+        # Example:
+        #   hareesh
+        # ---------------------------------------------------------
+
+        normalized_raw = (
+            raw.strip().casefold()
+        )
+
+        if (
+                len(words) == 1
+                and raw.isalpha()
+                and normalized_raw
+                not in self.INVALID_FIRST_WORDS
+                and self._is_valid_name_candidate(
+            raw
+        )
+        ):
+            return raw.title()
 
         return None
 

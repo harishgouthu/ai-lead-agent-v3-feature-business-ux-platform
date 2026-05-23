@@ -21,31 +21,81 @@ class LeadExtractionEngine:
         m = re.search(r"(?:\+?\d[\d\s\-]{8,14}\d)", raw_message or "")
         return normalize_phone(m.group()) if m else None
 
-    def extract_name(self, raw_message: str, normalize_phone) -> str | None:
-        raw = str(raw_message or "")
+    def extract_name(
+            self,
+            raw_message: str,
+            normalize_phone,
+    ) -> str | None:
+
+        raw = str(raw_message or "").strip()
+
+        if not raw:
+            return None
+
+        # ---------------------------------------------------------
+        # EXPLICIT NAME PATTERNS
+        # ---------------------------------------------------------
+
         name_match = re.search(
             r"\b(?:my name is|i am|this is|naa peru|mera naam|en peyar|nanna hesaru)\s+([A-Za-z][A-Za-z' -]{0,48})\b",
             raw,
             flags=re.IGNORECASE,
         )
+
         if name_match:
-            extracted_name = name_match.group(1).strip(" .,!?")
-            if self._is_valid_name_candidate(extracted_name):
+
+            extracted_name = (
+                name_match.group(1)
+                .strip(" .,!?")
+            )
+
+            if self._is_valid_name_candidate(
+                    extracted_name
+            ):
                 return extracted_name.title()
+
             return None
 
+        # ---------------------------------------------------------
+        # NAME + PHONE COMBO
+        # Example:
+        #   hareesh 9912897433
+        # ---------------------------------------------------------
+
         words = raw.split()
-        if len(words) <= 2 and any(char.isdigit() for char in raw):
-            possible_name = words[0]
+
+        if (
+                len(words) == 2
+                and any(
+            char.isdigit()
+            for char in raw
+        )
+        ):
+
+            possible_name = (
+                words[0].strip()
+            )
+
+            normalized_possible = (
+                possible_name.casefold()
+            )
+
             if (
-                len(possible_name) > 2
-                and possible_name.isalpha()
-                and possible_name.lower() not in self.INVALID_FIRST_WORDS
-                and self._is_valid_name_candidate(possible_name)
-                and not normalize_phone(possible_name)
+                    len(possible_name) > 2
+                    and possible_name.isalpha()
+                    and normalized_possible
+                    not in self.INVALID_FIRST_WORDS
+                    and self._is_valid_name_candidate(
+                possible_name
+            )
+                    and not normalize_phone(
+                possible_name
+            )
             ):
                 return possible_name.title()
+
         return None
+
 
     def extract_email(self, raw_message: str) -> str | None:
         m = re.search(r"\b[\w.%-]+@[\w.-]+\.[A-Za-z]{2,}\b", raw_message or "")
@@ -59,9 +109,74 @@ class LeadExtractionEngine:
         m = re.search(r"(?:budget|under|within|between)\s*[:\-]?\s*([\d,]+(?:\.\d+)?(?:\s*(?:k|lakh|lac|cr|crore|m))?)", (raw_message or "").lower())
         return m.group(1).strip() if m else None
 
-    def extract_requirements(self, raw_message: str, intent: str, looks_like_requirement) -> str | None:
-        if len(str(raw_message or "").strip()) > 5 and (intent in {"product_inquiry", "lead_capture", "pricing"} or looks_like_requirement(raw_message)):
-            return str(raw_message)
+    def extract_requirements(
+            self,
+            raw_message: str,
+            intent: str,
+            looks_like_requirement,
+    ) -> str | None:
+
+        cleaned = str(raw_message or "").strip()
+
+        if not cleaned:
+            return None
+
+        lowered = cleaned.casefold()
+
+        # ---------------------------------------------------------
+        # reject short conversational replies
+        # ---------------------------------------------------------
+
+        if len(cleaned.split()) <= 2:
+            return None
+
+        # ---------------------------------------------------------
+        # reject phone-heavy messages
+        # ---------------------------------------------------------
+
+        if re.search(r"\d{10}", cleaned):
+            return None
+
+        # ---------------------------------------------------------
+        # reject invalid conversational phrases
+        # ---------------------------------------------------------
+
+        invalid_requirement_phrases = {
+            "call me",
+            "contact me",
+            "reach me",
+            "callback",
+            "call back",
+            "hi",
+            "hello",
+            "hey",
+            "okay",
+            "ok",
+            "yes",
+            "no",
+            "pricing",
+            "services",
+        }
+
+        if lowered in invalid_requirement_phrases:
+            return None
+
+        # ---------------------------------------------------------
+        # valid requirement detection
+        # ---------------------------------------------------------
+
+        if (
+                (
+                        intent in {
+                    "product_inquiry",
+                    "pricing",
+                }
+                        or looks_like_requirement(cleaned)
+                )
+                and len(cleaned.split()) >= 3
+        ):
+            return cleaned
+
         return None
 
     def extract_entities(self, raw_message: str, intent: str, normalize_phone, looks_like_requirement) -> LeadExtractionResult:

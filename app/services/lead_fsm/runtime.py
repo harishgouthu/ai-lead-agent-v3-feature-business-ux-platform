@@ -576,15 +576,6 @@ async def _handle_lead_fsm(
 
     if fsm_state == LeadFSMState.collecting:
 
-        # ---------------------------------------------------------------------
-        # ENTITY EXTRACTION
-        # ---------------------------------------------------------------------
-        # IMPORTANT:
-        # Extraction is NEVER gated by next_field.
-        # Extraction layer only detects entities.
-        # FSM decides progression later.
-        # ---------------------------------------------------------------------
-
         extracted = (
             extraction_engine.extract_entities(
                 raw_value,
@@ -861,12 +852,18 @@ async def _handle_lead_fsm(
         # Must be OUTSIDE trigger_name block
         # -------------------------------------------------------------
 
+        normalized_raw = (
+            raw_value.strip().casefold()
+        )
+
         if (
                 not extracted_name
                 and current_next_field == "name"
                 and len(raw_value.split()) <= 4
                 and raw_value.replace(" ", "").isalpha()
                 and len(raw_value.strip()) >= 2
+                and normalized_raw
+                not in INVALID_BARE_NAME_VALUES
         ):
             extracted_name = raw_value.strip().title()
 

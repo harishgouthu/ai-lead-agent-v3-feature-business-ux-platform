@@ -1331,11 +1331,9 @@ async def _add_assistant_message_once(
     existing_message_id = (
         await db.execute(
             select(ChatMessage.id)
-            .where(
-                ChatMessage.idempotency_key
-                == idempotency_key
-            )
-            .limit(1)
+            .where(ChatMessage.idempotency_key == idempotency_key)
+            .limit(1),
+            execution_options={"compiled_cache": None}  # ← fix
         )
     ).scalar_one_or_none()
 
@@ -1943,7 +1941,8 @@ async def _persist_user_message(
                     ChatMessage.idempotency_key
                     == idempotency_key
                 )
-                .limit(1)
+                .limit(1),
+            execution_options={"compiled_cache": None}
             )
         ).scalar_one_or_none()
 

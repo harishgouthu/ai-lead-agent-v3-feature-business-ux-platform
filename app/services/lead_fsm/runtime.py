@@ -259,7 +259,7 @@ async def _handle_lead_fsm(
             except Exception:
                 pass
 
-        # Reset to collecting for returning user
+
         # Reset to collecting for returning user
         fsm_state = LeadFSMState.collecting
 
@@ -995,6 +995,7 @@ async def _handle_lead_fsm(
                     "retry_count": retry_count,
                 },
             )
+
             if retry_count >= MAX_RETRIES_PER_FIELD:
                 logger.warning(
                     "fsm_phone_retry_limit_reached",
@@ -1010,6 +1011,11 @@ async def _handle_lead_fsm(
                     "validation_error",
                     None,
                 )
+
+            session.context_data = context_data
+            session.lead_fsm_state = fsm_state
+
+            return fsm_state, context_data
 
 
         # ---------------------------------------------------------------------
@@ -1292,32 +1298,11 @@ async def _handle_lead_fsm(
                 "contact me",
             }
 
-            BUYING_SIGNAL_KEYWORDS = {
-                "buy",
-                "purchase",
-                "price",
-                "pricing",
-                "flat",
-                "apartment",
-                "villa",
-                "plot",
-                "property",
-                "house",
-                "rent",
-                "lease",
-                "bhk",
-                "commercial",
-                "office",
-            }
 
             normalized_candidate = (
                 requirement_candidate.casefold()
             )
 
-            has_buying_signal = any(
-                keyword in normalized_candidate
-                for keyword in BUYING_SIGNAL_KEYWORDS
-            )
 
             is_low_quality = (
                     normalized_candidate
@@ -1332,11 +1317,10 @@ async def _handle_lead_fsm(
                     not is_low_quality
                 )
 
+
             elif (
-                    has_buying_signal
-                    and new_word_count
-                    >= existing_word_count
-            ):
+                    new_word_count
+                    >= existing_word_count):
 
                 should_replace_requirement = True
 
@@ -1420,6 +1404,33 @@ async def _handle_lead_fsm(
                             "lead_id": captured_lead_id,
                         },
                     )
+            else:
+
+                new_lead = Lead(
+                    client_id=client.id,
+                    session_id=session.id,
+                    name=lead_data.get("name"),
+                    phone=lead_data.get("phone"),
+                    requirement=lead_data.get("requirement"),
+                    source="fsm",
+                    status="new",
+                )
+
+                db.add(new_lead)
+
+                await db.flush()
+
+                context_data["captured_lead_id"] = (
+                    str(new_lead.id)
+                )
+
+                logger.info(
+                    "fsm_new_lead_created",
+                    extra={
+                        "session_id": str(session.id),
+                        "lead_id": str(new_lead.id),
+                    },
+                )
 
             context_data["next_field"] = None
             context_data["retry_count"] = 0
@@ -1456,29 +1467,29 @@ async def _handle_lead_fsm(
     # NEXT FIELD DETERMINATION
     # ---------------------------------------------------------------------
 
-    remaining_missing = [
-        field
-        for field in required_fields
-        if not str(
-            lead_data.get(field, "")
-        ).strip()
-    ]
+    if fsm_state == LeadFSMState.collecting:
+        remaining_missing = [
+            field
+            for field in required_fields
+            if not str(
+                lead_data.get(field, "")
+            ).strip()
+        ]
 
-    context_data["next_field"] = (
-        remaining_missing[0]
-        if remaining_missing
-        else None
-    )
+        context_data["next_field"] = (
+            remaining_missing[0]
+            if remaining_missing
+            else None
+        )
 
-    logger.info(
-        "fsm_next_field_updated",
-        extra={
-            "session_id": str(session.id),
-            "new_next_field": context_data.get("next_field"),
-            "remaining_missing": remaining_missing,
-        },
-    )
-
+        logger.info(
+            "fsm_next_field_updated",
+            extra={
+                "session_id": str(session.id),
+                "new_next_field": context_data.get("next_field"),
+                "remaining_missing": remaining_missing,
+            },
+        )
 
 
     # -------------------------------------------------------------------------

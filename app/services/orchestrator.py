@@ -4319,7 +4319,8 @@ async def process_chat_message(
                 clean_message=clean_message,
                 request_fingerprint=request_fingerprint,
             )
-            log_stage("chat_user_message_persisted", message_id=int(user_message.id))
+            if user_message and user_message.id:
+                log_stage("chat_user_message_persisted", message_id=int(user_message.id))
 
             stage = "intent_stage"
             intent_result = await intent_pipeline.run(

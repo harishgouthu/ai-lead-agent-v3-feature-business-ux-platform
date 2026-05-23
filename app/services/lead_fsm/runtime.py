@@ -11,7 +11,7 @@ from app.db.models import (
     ChatSession,
     Client,
     LeadCaptureMode,
-    LeadFSMState, utcnow,
+    LeadFSMState, utcnow, Lead,
 )
 
 from app.services.intent.classifier  import IntentResult
@@ -245,34 +245,30 @@ async def _handle_lead_fsm(
         return fsm_state, context_data
 
     if fsm_state == LeadFSMState.captured:
-        # ---------------------------------------------------------
-        # clear stale FSM state safely
-        # ---------------------------------------------------------
+        # Reset to collecting so returning user can update info
+        fsm_state = LeadFSMState.collecting
 
+        # Clear fields so FSM collects fresh
         context_data["lead_data"] = {}
         context_data["next_field"] = None
         context_data["retry_count"] = 0
+        context_data.pop("validation_error", None)
+        context_data.pop("last_invalid_value", None)
+        context_data.pop("last_requested_field", None)
+        # Keep captured_lead_id so we UPDATE instead of INSERT later
 
-        context_data.pop(
-            "validation_error",
-            None,
-        )
-
-        context_data.pop(
-            "last_invalid_value",
-            None,
-        )
-
-        context_data.pop(
-            "last_requested_field",
-            None,
+        logger.info(
+            "fsm_returning_lead_restart",
+            extra={
+                "session_id": str(session.id),
+                "captured_lead_id": context_data.get("captured_lead_id"),
+            },
         )
 
         session.context_data = context_data
         session.lead_fsm_state = fsm_state
 
-        return fsm_state, context_data
-
+        # DON'T return — fall through to collecting
     raw_value = str(message or "").strip()
 
     normalized_message = re.sub(
@@ -300,6 +296,7 @@ async def _handle_lead_fsm(
             fsm_state == LeadFSMState.collecting
             and not context_data.get("lead_data")
             and not context_data.get("next_field")
+            and not context_data.get("captured_lead_id")
         ):
 
             logger.info(
@@ -438,10 +435,6 @@ async def _handle_lead_fsm(
             logger.exception(
                 "fsm_timeout_parse_failed"
             )
-
-    # -------------------------------------------------------------------------
-    # SAFE NEXT FIELD VALIDATION
-    # -------------------------------------------------------------------------
 
     # -------------------------------------------------------------------------
     # SAFE NEXT FIELD VALIDATION
@@ -1327,28 +1320,34 @@ async def _handle_lead_fsm(
         )
 
         if is_lead_complete(
-            lead_data,
-            required_fields,
+                lead_data,
+                required_fields,
         ):
+            # -------------------------------------------------------
+            # UPDATE existing lead if returning user
+            # -------------------------------------------------------
+            captured_lead_id = context_data.get("captured_lead_id")
+
+            if captured_lead_id:
+                existing_lead = await db.get(Lead, captured_lead_id)
+                if existing_lead:
+                    existing_lead.name = lead_data.get("name", existing_lead.name)
+                    existing_lead.phone = lead_data.get("phone", existing_lead.phone)
+                    existing_lead.requirement = lead_data.get("requirement", existing_lead.requirement)
+                    await db.flush()
+                    logger.info(
+                        "fsm_existing_lead_updated",
+                        extra={
+                            "session_id": str(session.id),
+                            "lead_id": captured_lead_id,
+                        },
+                    )
 
             context_data["next_field"] = None
-
             context_data["retry_count"] = 0
-
-            context_data.pop(
-                "validation_error",
-                None,
-            )
-
-            context_data.pop(
-                "last_invalid_value",
-                None,
-            )
-
-            context_data.pop(
-                "last_requested_field",
-                None,
-            )
+            context_data.pop("validation_error", None)
+            context_data.pop("last_invalid_value", None)
+            context_data.pop("last_requested_field", None)
 
             logger.info(
                 "fsm_auto_capture_completed",
@@ -1366,9 +1365,7 @@ async def _handle_lead_fsm(
                     to_state=LeadFSMState.captured,
                     event_type="lead_auto_captured",
                     payload={
-                        "lead_keys": list(
-                            lead_data.keys()
-                        )
+                        "lead_keys": list(lead_data.keys())
                     },
                 ),
             )

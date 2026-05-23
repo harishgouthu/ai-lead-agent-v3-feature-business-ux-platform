@@ -4191,7 +4191,7 @@ async def process_chat_message(
                 session_external_id=session_external_id,
                 channel=channel,
                 clean_message=clean_message,
-                platform_message_id=platform_message_id,
+                platform_message_id=None,
             )
             fingerprint_prefix = request_fingerprint[:12]
 

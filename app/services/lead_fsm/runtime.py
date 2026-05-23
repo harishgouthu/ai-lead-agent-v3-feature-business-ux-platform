@@ -243,6 +243,28 @@ async def _handle_lead_fsm(
         return fsm_state, context_data
 
     if fsm_state == LeadFSMState.captured:
+        # ---------------------------------------------------------
+        # clear stale FSM state safely
+        # ---------------------------------------------------------
+
+        context_data["lead_data"] = {}
+        context_data["next_field"] = None
+        context_data["retry_count"] = 0
+
+        context_data.pop(
+            "validation_error",
+            None,
+        )
+
+        context_data.pop(
+            "last_invalid_value",
+            None,
+        )
+
+        context_data.pop(
+            "last_requested_field",
+            None,
+        )
 
         session.context_data = context_data
         session.lead_fsm_state = fsm_state
@@ -790,6 +812,33 @@ async def _handle_lead_fsm(
                 "last_requested_field",
                 None,
             )
+        # -------------------------------------------------------------
+        # INVALID PHONE RESPONSE
+        # -------------------------------------------------------------
+
+        if (
+                current_next_field == "phone"
+                and raw_value
+                and not extracted.phone
+        ):
+            retry_count += 1
+
+            context_data["retry_count"] = (
+                retry_count
+            )
+
+            context_data["validation_error"] = (
+                "invalid_phone"
+            )
+
+            logger.warning(
+                "fsm_invalid_phone_detected",
+                extra={
+                    "session_id": str(session.id),
+                    "raw_value": raw_value,
+                    "retry_count": retry_count,
+                },
+            )
 
         # ---------------------------------------------------------------------
         # PHONE EXTRACTION
@@ -1035,11 +1084,12 @@ async def _handle_lead_fsm(
         )
 
         if (
-            requirement_candidate
-            and normalized_requirement
-            not in INVALID_REQUIREMENTS
-            and not is_phone_like
-            and not is_same_as_name
+                requirement_candidate
+                and normalized_requirement
+                not in INVALID_REQUIREMENTS
+                and not is_phone_like
+                and not is_same_as_name
+                and len(requirement_candidate.split()) >= 3
         ):
 
             existing_requirement = str(
@@ -1230,15 +1280,61 @@ async def _handle_lead_fsm(
         # NEXT FIELD DETERMINATION
         # ---------------------------------------------------------------------
 
-        next_missing_field = (
-            missing_fields[0]
-            if missing_fields
-            else None
+        previous_next_field = (
+            context_data.get("next_field")
         )
 
-        previous_next_field = context_data.get(
-            "next_field"
-        )
+        # ---------------------------------------------------------
+        # preserve progression order safely
+        # ---------------------------------------------------------
+
+        if previous_next_field in required_fields:
+
+            current_field_value = str(
+                lead_data.get(
+                    previous_next_field,
+                    ""
+                )
+            ).strip()
+
+            # current field still missing
+            if not current_field_value:
+
+                next_missing_field = (
+                    previous_next_field
+                )
+
+            else:
+
+                remaining_missing = [
+                    field
+                    for field in required_fields
+                    if not str(
+                        lead_data.get(field, "")
+                    ).strip()
+                ]
+
+                next_missing_field = (
+                    remaining_missing[0]
+                    if remaining_missing
+                    else None
+                )
+
+        else:
+
+            remaining_missing = [
+                field
+                for field in required_fields
+                if not str(
+                    lead_data.get(field, "")
+                ).strip()
+            ]
+
+            next_missing_field = (
+                remaining_missing[0]
+                if remaining_missing
+                else None
+            )
 
         context_data["next_field"] = (
             next_missing_field

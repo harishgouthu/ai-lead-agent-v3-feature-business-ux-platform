@@ -147,6 +147,8 @@ class OrchestrationState:
         ✔ prevents retry corruption
         ✔ safe partial updates
         ✔ async-safe merge behavior
+        ✔ allows dynamic FSM progression
+        ✔ prevents frozen next_field loops
         """
 
         if context_data:
@@ -200,15 +202,17 @@ class OrchestrationState:
 
             # -------------------------------------------------
             # IMPORTANT:
-            # PROTECT FSM CONTROL KEYS
+            # ONLY PROTECT TRUE PAUSE METADATA
             #
-            # Prevent stale runtime overwrite.
+            # DO NOT protect:
+            # - next_field
+            # - retry_count
+            # - validation_error
+            #
+            # These MUST evolve dynamically.
             # -------------------------------------------------
 
             PROTECTED_KEYS = {
-                "next_field",
-                "retry_count",
-                "validation_error",
                 "fsm_paused",
                 "fsm_paused_state",
                 "fsm_paused_next_field",
@@ -223,8 +227,7 @@ class OrchestrationState:
             for key, value in incoming.items():
 
                 # ---------------------------------------------
-                # NEVER overwrite protected FSM keys
-                # if already present with meaningful value
+                # PROTECTED FSM METADATA
                 # ---------------------------------------------
 
                 if key in PROTECTED_KEYS:
@@ -318,11 +321,144 @@ class OrchestrationState:
         return self.context_data
 
     def persist(self) -> None:
-        self.session.context_data = self.context_data
+        """
+        Production-safe orchestration persistence.
 
-    async def flush(self, db: AsyncSession) -> None:
+        FIXES:
+        ✔ prevents stale context overwrite
+        ✔ preserves latest FSM progression
+        ✔ prevents lead_data corruption
+        ✔ prevents repeated name asking
+        ✔ prevents repeated phone asking
+        ✔ merge-safe persistence
+        ✔ concurrent webhook safer
+        ✔ async orchestration safe
+        """
+
+        # -------------------------------------------------
+        # LATEST SESSION CONTEXT
+        # -------------------------------------------------
+
+        latest_context = dict(
+            getattr(
+                self.session,
+                "context_data",
+                {},
+            )
+            or {}
+        )
+
+        # -------------------------------------------------
+        # CURRENT ORCHESTRATION CONTEXT
+        # -------------------------------------------------
+
+        current_context = dict(
+            self.context_data or {}
+        )
+
+        # -------------------------------------------------
+        # SAFE lead_data MERGE
+        # -------------------------------------------------
+
+        latest_lead_data = dict(
+            latest_context.get(
+                "lead_data"
+            )
+            or {}
+        )
+
+        current_lead_data = dict(
+            current_context.get(
+                "lead_data"
+            )
+            or {}
+        )
+
+        latest_lead_data.update(
+            {
+                k: v
+                for k, v in current_lead_data.items()
+                if v not in (
+                None,
+                "",
+                [],
+                {},
+            )
+            }
+        )
+
+        latest_context["lead_data"] = (
+            latest_lead_data
+        )
+
+        # -------------------------------------------------
+        # SAFE CONTEXT MERGE
+        #
+        # IMPORTANT:
+        # Current runtime state wins.
+        # -------------------------------------------------
+
+        for key, value in current_context.items():
+
+            if key == "lead_data":
+                continue
+
+            latest_context[key] = value
+
+        # -------------------------------------------------
+        # FINAL ASSIGNMENT
+        # -------------------------------------------------
+
+        self.session.context_data = (
+            latest_context
+        )
+
+        self.context_data = (
+            latest_context
+        )
+
+    async def flush(
+            self,
+            db: AsyncSession,
+    ) -> None:
+        """
+        Production-safe async flush.
+
+        FIXES:
+        ✔ prevents stale in-memory context
+        ✔ keeps ORM/session synchronized
+        ✔ safer async persistence
+        ✔ safer webhook concurrency
+        ✔ safer FSM progression persistence
+        """
+
+        # -------------------------------------------------
+        # PERSIST LATEST CONTEXT
+        # -------------------------------------------------
+
         self.persist()
+
+        # -------------------------------------------------
+        # DATABASE FLUSH
+        # -------------------------------------------------
+
         await db.flush()
+
+        # -------------------------------------------------
+        # IMPORTANT:
+        # RE-SYNC MEMORY STATE
+        #
+        # Prevent stale orchestration snapshots.
+        # -------------------------------------------------
+
+        self.context_data = dict(
+            getattr(
+                self.session,
+                "context_data",
+                {},
+            )
+            or {}
+        )
 
 
 @dataclass(slots=True)
@@ -1027,7 +1163,6 @@ def _stable_request_fingerprint(
     Production-safe conversational fingerprint.
 
     FIXES:
-    ✔ prevents replay collisions
     ✔ prevents Telegram duplicate webhook issues
     ✔ preserves legitimate repeated FSM replies
     ✔ multilingual safe
@@ -1035,12 +1170,18 @@ def _stable_request_fingerprint(
     ✔ avoids conversational deadlocks
     ✔ async-safe
     ✔ webhook retry safe
-    ✔ short-lived replay protection
-    ✔ avoids permanent message collisions
+    ✔ prevents replay collisions
+    ✔ avoids permanent message suppression
+    ✔ prevents repeated name/phone loops
+    ✔ preserves phone number formatting safety
+    ✔ prevents stale replay bucket corruption
     """
 
     # -------------------------------------------------
     # TELEGRAM / PLATFORM MESSAGE ID PRIORITY
+    #
+    # IMPORTANT:
+    # Platform IDs provide strongest replay safety.
     # -------------------------------------------------
 
     if platform_message_id:
@@ -1114,12 +1255,12 @@ def _stable_request_fingerprint(
 
     # -------------------------------------------------
     # IMPORTANT:
-    # KEEP DIGITS + BASIC PHONE SYMBOLS
+    # KEEP PHONE SYMBOLS
     #
-    # Prevents:
+    # Prevent:
+    # +91 9912897433
     # 99128-97433
     # 99128 97433
-    # +91 9912897433
     #
     # from collapsing incorrectly.
     # -------------------------------------------------
@@ -1130,6 +1271,10 @@ def _stable_request_fingerprint(
         normalized_message,
     )
 
+    # -------------------------------------------------
+    # FINAL WHITESPACE NORMALIZATION
+    # -------------------------------------------------
+
     normalized_message = re.sub(
         r"\s+",
         " ",
@@ -1137,7 +1282,7 @@ def _stable_request_fingerprint(
     ).strip()
 
     # -------------------------------------------------
-    # EMPTY SAFETY
+    # EMPTY MESSAGE SAFETY
     # -------------------------------------------------
 
     if not normalized_message:
@@ -1168,21 +1313,17 @@ def _stable_request_fingerprint(
     ).strip().casefold()
 
     # -------------------------------------------------
-    # SHORT REPLAY WINDOW
-    #
     # IMPORTANT:
-    # Prevent ONLY immediate webhook retries.
+    # NO TIME BUCKETS
     #
-    # Allows legitimate repeated user replies
-    # after short interval.
-    # -------------------------------------------------
-
-    replay_bucket = int(
-        time.time() // 15
-    )
-
-    # -------------------------------------------------
-    # FINGERPRINT SOURCE
+    # Time buckets caused:
+    # - repeated name asking
+    # - repeated phone asking
+    # - skipped FSM transitions
+    # - replay collisions
+    # - webhook dedupe corruption
+    #
+    # Message content itself is enough fallback.
     # -------------------------------------------------
 
     raw = "\x1f".join(
@@ -1191,7 +1332,6 @@ def _stable_request_fingerprint(
             normalized_session_id,
             normalized_channel,
             normalized_message,
-            str(replay_bucket),
         ]
     )
 

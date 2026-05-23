@@ -2,10 +2,6 @@ from typing import Any
 
 from app.db.models import LeadFSMState
 
-from typing import Any
-
-from app.db.models import LeadFSMState
-
 
 def build_fsm_assistant_response(
     client_name: str,
@@ -16,14 +12,15 @@ def build_fsm_assistant_response(
     Production-safe FSM assistant response builder.
 
     FIXES:
+    ✔ authoritative next_field-driven prompting
     ✔ prevents repeated field prompts
-    ✔ avoids stale next_field issues
-    ✔ prioritizes actual captured lead data
-    ✔ stable retry handling
-    ✔ deterministic conversational flow
-    ✔ prevents lead capture loops
-    ✔ safe fallback prompting
-    ✔ async-safe conversational continuity
+    ✔ deterministic conversational progression
+    ✔ retry-safe validation handling
+    ✔ stable lead capture flow
+    ✔ multi-tenant safe prompting
+    ✔ prevents stale lead_data branching
+    ✔ requirement collection support
+    ✔ confirmation support
     """
 
     retry_count = int(
@@ -54,81 +51,20 @@ def build_fsm_assistant_response(
             or {}
         )
 
-        has_name = bool(
-            str(
-                lead_data.get(
-                    "name",
-                    ""
-                )
-            ).strip()
-        )
-
-        has_phone = bool(
-            str(
-                lead_data.get(
-                    "phone",
-                    ""
-                )
-            ).strip()
-        )
-
-        # -------------------------------------------------
-        # PRIORITY:
-        # REAL CAPTURED DATA STATE
-        # -------------------------------------------------
-
-        if has_name and not has_phone:
-
-            user_name = str(
-                lead_data.get(
-                    "name",
-                    ""
-                )
-                or ""
-            ).strip()
-
-            if (
-                validation_error
-                == "invalid_phone"
-                and retry_count >= 2
-            ):
-                return (
-                    "Please send a valid phone number "
-                    "with country code if applicable."
-                )
-
-            return (
-                f"Thanks {user_name}, "
-                f"could you share your phone number "
-                f"so {client_name} can contact you?"
-            )
-
-        if has_phone and not has_name:
-
-            if (
-                validation_error
-                == "invalid_name"
-                and retry_count >= 2
-            ):
-                return (
-                    "Please share only your name."
-                )
-
-            return (
-                "Thanks! Could you share your name "
-                "so I can complete your request?"
-            )
-
-        # -------------------------------------------------
-        # FALLBACK TO FSM NEXT FIELD
-        # -------------------------------------------------
-
         next_field = str(
             context_data.get(
                 "next_field"
             )
             or "name"
         ).strip().lower()
+
+        user_name = str(
+            lead_data.get(
+                "name",
+                ""
+            )
+            or ""
+        ).strip()
 
         # ---------------------------------------------
         # PHONE COLLECTION
@@ -144,6 +80,14 @@ def build_fsm_assistant_response(
                 return (
                     "Please send a valid phone number "
                     "with country code if applicable."
+                )
+
+            if user_name:
+
+                return (
+                    f"Thanks {user_name}, "
+                    f"could you share your phone number "
+                    f"so {client_name} can contact you?"
                 )
 
             return (
@@ -167,6 +111,26 @@ def build_fsm_assistant_response(
 
             return (
                 "Could you share your name?"
+            )
+
+        # ---------------------------------------------
+        # REQUIREMENT COLLECTION
+        # ---------------------------------------------
+
+        if next_field == "requirement":
+
+            return (
+                "Could you share your requirement?"
+            )
+
+        # ---------------------------------------------
+        # CONFIRM COLLECTION
+        # ---------------------------------------------
+
+        if next_field == "confirm":
+
+            return (
+                "Thanks! Our team will contact you shortly."
             )
 
         # ---------------------------------------------
@@ -205,12 +169,18 @@ def build_fsm_assistant_response(
                 f"Phone: {lead_data['phone']}"
             )
 
+        if lead_data.get("requirement"):
+
+            summary_bits.append(
+                f"Requirement: {lead_data['requirement']}"
+            )
+
         details = (
             "\n".join(
                 f"- {bit}"
                 for bit in summary_bits
             )
-            or "- Name and phone captured"
+            or "- Lead details captured"
         )
 
         suffix = (
@@ -231,6 +201,16 @@ def build_fsm_assistant_response(
             f"Please confirm these details:\n"
             f"{details}"
             f"{suffix}"
+        )
+
+    # -------------------------------------------------
+    # CAPTURED STATE
+    # -------------------------------------------------
+
+    if fsm_state == LeadFSMState.captured:
+
+        return (
+            "Thanks! Our team will contact you shortly."
         )
 
     # -------------------------------------------------

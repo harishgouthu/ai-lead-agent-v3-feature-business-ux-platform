@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 import re
 from typing import Any
@@ -10,7 +11,7 @@ from app.db.models import (
     ChatSession,
     Client,
     LeadCaptureMode,
-    LeadFSMState,
+    LeadFSMState, utcnow,
 )
 
 from app.services.intent.classifier  import IntentResult
@@ -33,8 +34,10 @@ from app.services.lead_fsm.policies import (
     NO_CONFIRMATIONS,
     YES_CONFIRMATIONS,
 )
+from app.services.orchestration.helpers.guards import is_fsm_interrupting_question
 from app.services.orchestration.helpers.lead import get_required_fields, is_lead_complete
 from app.services.orchestration.helpers.normalization import normalize_phone
+from app.services.orchestrator import _utcnow_iso
 from app.services.policies.lead_policy import should_trigger_lead_flow, looks_like_requirement_or_buying_signal
 
 logger = logging.getLogger(__name__)
@@ -364,6 +367,83 @@ async def _handle_lead_fsm(
         ) or 0
     )
 
+    # ---------------------------------------------------------
+    # FSM TIMEOUT RECOVERY
+    # ---------------------------------------------------------
+
+    fsm_started_at = str(
+        context_data.get(
+            "fsm_started_at"
+        )
+        or ""
+    ).strip()
+
+    if (
+            fsm_state == LeadFSMState.collecting
+            and fsm_started_at
+    ):
+
+        try:
+
+            started_dt = datetime.fromisoformat(
+                fsm_started_at
+            )
+
+            elapsed_seconds = (
+                    utcnow() - started_dt
+            ).total_seconds()
+
+            # 60 minutes timeout
+            if elapsed_seconds > 3600:
+                logger.warning(
+                    "fsm_timeout_reset",
+                    extra={
+                        "session_id": str(session.id),
+                        "elapsed_seconds": elapsed_seconds,
+                    },
+                )
+
+                context_data["lead_data"] = {}
+                context_data["next_field"] = None
+                context_data["retry_count"] = 0
+
+                context_data.pop(
+                    "validation_error",
+                    None,
+                )
+
+                context_data.pop(
+                    "last_invalid_value",
+                    None,
+                )
+
+                context_data.pop(
+                    "last_requested_field",
+                    None,
+                )
+                context_data.pop(
+                    "fsm_started_at",
+                    None,
+                )
+
+                session.lead_fsm_state = (
+                    LeadFSMState.idle
+                )
+
+                fsm_state = (
+                    LeadFSMState.idle
+                )
+
+        except Exception:
+
+            logger.exception(
+                "fsm_timeout_parse_failed"
+            )
+
+    # -------------------------------------------------------------------------
+    # SAFE NEXT FIELD VALIDATION
+    # -------------------------------------------------------------------------
+
     # -------------------------------------------------------------------------
     # SAFE NEXT FIELD VALIDATION
     # -------------------------------------------------------------------------
@@ -629,6 +709,9 @@ async def _handle_lead_fsm(
                 ),
             },
         )
+        context_data["fsm_started_at"] = (
+            _utcnow_iso()
+        )
 
         # ---------------------------------------------------------------------
         # IMMEDIATE PARTIAL STATE PERSIST
@@ -820,6 +903,10 @@ async def _handle_lead_fsm(
                 current_next_field == "phone"
                 and raw_value
                 and not extracted.phone
+                and not is_fsm_interrupting_question(
+            intent,
+            raw_value,
+        )
         ):
             retry_count += 1
 
@@ -839,6 +926,22 @@ async def _handle_lead_fsm(
                     "retry_count": retry_count,
                 },
             )
+            if retry_count >= MAX_RETRIES_PER_FIELD:
+                logger.warning(
+                    "fsm_phone_retry_limit_reached",
+                    extra={
+                        "session_id": str(session.id),
+                        "retry_count": retry_count,
+                    },
+                )
+
+                context_data["retry_count"] = 0
+
+                context_data.pop(
+                    "validation_error",
+                    None,
+                )
+
 
         # ---------------------------------------------------------------------
         # PHONE EXTRACTION

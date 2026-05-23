@@ -3322,7 +3322,6 @@ async def _upsert_captured_lead(
         is_repeat=bool(row_data["is_repeat"]),
         lead_row=lead_row,
     )
-
 async def _handle_captured_lead(
     db: AsyncSession,
     *,
@@ -3337,21 +3336,35 @@ async def _handle_captured_lead(
 ) -> ChatResponse:
 
     captured_lead_data = dict(
-        state.context_data.get(
-            "lead_data"
-        )
-        or {}
+        state.context_data.get("lead_data") or {}
     )
 
-    display_name = (
-        str(
-            captured_lead_data.get(
-                "name"
-            )
-            or "there"
-        ).strip()
-        or "there"
-    )
+    # ---------------------------------------------------------
+    # SAFE DISPLAY NAME
+    # ---------------------------------------------------------
+
+    raw_display_name = str(
+        captured_lead_data.get("name") or ""
+    ).strip()
+
+    invalid_display_names = {
+        "call me",
+        "contact me",
+        "callback",
+        "call back",
+    }
+
+    if (
+        not raw_display_name
+        or raw_display_name.lower() in invalid_display_names
+    ):
+        display_name = "there"
+    else:
+        display_name = raw_display_name.title()
+
+    # ---------------------------------------------------------
+    # RESPONSE BUILD
+    # ---------------------------------------------------------
 
     max_response_chars = _settings_int(
         "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
@@ -3372,29 +3385,33 @@ async def _handle_captured_lead(
         max_chars=max_response_chars,
     )
 
+    # ---------------------------------------------------------
+    # REQUIREMENT
+    # ---------------------------------------------------------
+
     requirement = (
         str(
-            captured_lead_data.get(
-                "requirement"
-            )
-            or ""
+            captured_lead_data.get("requirement") or ""
         ).strip()
         or str(
-            state.context_data.get(
-                "lead_requirement"
-            )
-            or ""
+            state.context_data.get("lead_requirement") or ""
         ).strip()
         or clean_message
     )
 
-    # 🔥 reset notification state for fresh lead capture
+    # ---------------------------------------------------------
+    # RESET NOTIFICATION STATE
+    # ---------------------------------------------------------
+
     state.context_data.pop(
         "lead_capture_notification_sent",
         None,
     )
 
-    # 🔥 idempotency protection
+    # ---------------------------------------------------------
+    # IDEMPOTENCY SAFETY
+    # ---------------------------------------------------------
+
     existing_capture_completed = bool(
         state.context_data.get(
             "lead_capture_completed"
@@ -3404,8 +3421,7 @@ async def _handle_captured_lead(
     existing_capture_message = str(
         state.context_data.get(
             "lead_capture_message"
-        )
-        or ""
+        ) or ""
     ).strip()
 
     if (
@@ -3434,6 +3450,10 @@ async def _handle_captured_lead(
             lead_data={},
         )
 
+    # ---------------------------------------------------------
+    # MARK CAPTURE COMPLETED
+    # ---------------------------------------------------------
+
     state.context_data[
         "lead_capture_completed"
     ] = True
@@ -3446,17 +3466,23 @@ async def _handle_captured_lead(
         "lead_capture_message"
     ] = assistant_text
 
-    capture_result = (
-        await _upsert_captured_lead(
-            db,
-            client_id=client_id,
-            session_id=session_id,
-            channel=channel,
-            lead_data=captured_lead_data,
-            requirement=requirement,
-            context_data=state.context_data,
-        )
+    # ---------------------------------------------------------
+    # UPSERT LEAD
+    # ---------------------------------------------------------
+
+    capture_result = await _upsert_captured_lead(
+        db,
+        client_id=client_id,
+        session_id=session_id,
+        channel=channel,
+        lead_data=captured_lead_data,
+        requirement=requirement,
+        context_data=state.context_data,
     )
+
+    # ---------------------------------------------------------
+    # STORE CAPTURED LEAD INFO
+    # ---------------------------------------------------------
 
     if capture_result.lead_id is not None:
 
@@ -3467,35 +3493,32 @@ async def _handle_captured_lead(
         state.context_data[
             "last_known_phone"
         ] = normalize_phone(
-            captured_lead_data.get(
-                "phone"
-            )
-            or ""
+            captured_lead_data.get("phone") or ""
         )
 
         state.context_data[
             "last_known_name"
         ] = str(
-            captured_lead_data.get(
-                "name"
-            )
-            or ""
+            captured_lead_data.get("name") or ""
         ).strip()
 
     state.context_data[
         "last_captured_lead"
     ] = captured_lead_data
 
-    # 🔥 clear active FSM lead collection data
-    state.context_data.pop(
-        "lead_data",
-        None,
+    # ---------------------------------------------------------
+    # FULL FSM RESET
+    # ---------------------------------------------------------
+
+    state.session.lead_fsm_state = (
+        LeadFSMState.idle
     )
 
-    state.context_data.pop(
-        "next_field",
-        None,
-    )
+    state.context_data["lead_data"] = {}
+
+    state.context_data["next_field"] = None
+
+    state.context_data["retry_count"] = 0
 
     state.context_data.pop(
         "validation_error",
@@ -3503,24 +3526,55 @@ async def _handle_captured_lead(
     )
 
     state.context_data.pop(
-        "retry_count",
+        "last_invalid_value",
         None,
     )
 
-    state.session.lead_fsm_state = (
-        LeadFSMState.idle
+    state.context_data.pop(
+        "last_requested_field",
+        None,
     )
 
-    state.context_data = (
-        cleanup_transient_context(
-            state.context_data,
-            fsm_state=state.session.lead_fsm_state,
-        )
+    state.context_data.pop(
+        "fsm_paused",
+        None,
+    )
+
+    state.context_data.pop(
+        "fsm_paused_state",
+        None,
+    )
+
+    state.context_data.pop(
+        "fsm_paused_next_field",
+        None,
+    )
+
+    state.context_data.pop(
+        "fsm_paused_lead_data",
+        None,
+    )
+
+    state.context_data.pop(
+        "fsm_paused_at",
+        None,
+    )
+
+    # ---------------------------------------------------------
+    # CLEANUP TRANSIENT CONTEXT
+    # ---------------------------------------------------------
+
+    state.context_data = cleanup_transient_context(
+        state.context_data,
+        fsm_state=state.session.lead_fsm_state,
     )
 
     state.persist()
 
-    # 🔥 stable fallback fingerprint
+    # ---------------------------------------------------------
+    # STABLE REQUEST FINGERPRINT
+    # ---------------------------------------------------------
+
     effective_request_fingerprint = (
         request_fingerprint
         or hashlib.sha256(
@@ -3532,25 +3586,25 @@ async def _handle_captured_lead(
         ).hexdigest()
     )
 
-    # 🔥 prevent duplicate assistant message inserts
-    assistant_inserted = (
-        await _add_assistant_message_once(
-            db,
-            session_id=session_id,
-            assistant_text=assistant_text,
-            request_fingerprint=(
-                effective_request_fingerprint
-            ),
-            stage="lead_capture",
-            dedupe_window_seconds=_settings_int(
-                "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
-                _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
-            ),
-            max_chars=_settings_int(
-                "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
-                _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
-            ),
-        )
+    # ---------------------------------------------------------
+    # ASSISTANT MESSAGE INSERT
+    # ---------------------------------------------------------
+
+    assistant_inserted = await _add_assistant_message_once(
+        db,
+        session_id=session_id,
+        assistant_text=assistant_text,
+        request_fingerprint=effective_request_fingerprint,
+        stage="lead_capture",
+        dedupe_window_seconds=_settings_int(
+            "CHAT_ASSISTANT_DEDUPE_WINDOW_SECONDS",
+            _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS,
+        ),
+        max_chars=_settings_int(
+            "CHAT_MAX_ASSISTANT_RESPONSE_CHARS",
+            _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS,
+        ),
+        allow_content_dedupe=False,
     )
 
     await _commit_shielded(db)
@@ -3572,7 +3626,10 @@ async def _handle_captured_lead(
         ),
     )
 
-    # 🔥 notification deduplication
+    # ---------------------------------------------------------
+    # NOTIFICATION DEDUPE
+    # ---------------------------------------------------------
+
     notification_sent = bool(
         state.context_data.get(
             "lead_capture_notification_sent"
@@ -3628,6 +3685,10 @@ async def _handle_captured_lead(
                 ),
             )
 
+    # ---------------------------------------------------------
+    # FINAL RESPONSE
+    # ---------------------------------------------------------
+
     return ChatResponse(
         session_id=session_id,
         message=assistant_text,
@@ -3639,7 +3700,6 @@ async def _handle_captured_lead(
         is_lead_captured=True,
         lead_data={},
     )
-
 def _apply_intelligence_stage(
     *,
     client: Client,

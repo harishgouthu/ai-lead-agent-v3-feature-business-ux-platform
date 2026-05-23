@@ -11,9 +11,9 @@ Table inventory:
   Notifications: NotificationDelivery
   Reporting:     Analytics
 """
-
-from __future__ import annotations
 from sqlalchemy import Index, CheckConstraint
+from __future__ import annotations
+
 import enum
 import uuid
 from datetime import date, datetime, timezone
@@ -270,7 +270,7 @@ class RefreshToken(Base):
 # KNOWLEDGE — Document, DocumentChunk, IngestionJob
 # ═════════════════════════════════════════════════════════════════════════════
 
-from sqlalchemy import Index, CheckConstraint
+
 
 
 

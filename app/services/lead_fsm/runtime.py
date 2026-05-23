@@ -11,7 +11,10 @@ from app.db.models import (
     ChatSession,
     Client,
     LeadCaptureMode,
-    LeadFSMState, utcnow, Lead,
+    LeadFSMState,
+    LeadStatus,
+    utcnow,
+    Lead,
 )
 
 from app.services.intent.classifier  import IntentResult
@@ -48,6 +51,162 @@ retry_engine = LeadRetryEngine()
 recovery_engine = LeadRecoveryEngine()
 
 
+def _log_extra(
+    **values: Any,
+) -> dict[str, Any]:
+
+    safe_payload: dict[str, Any] = {}
+
+    for key, value in values.items():
+
+        safe_key = str(key)
+
+        try:
+
+            # -------------------------------------------------
+            # REDACTION
+            # -------------------------------------------------
+
+            redacted = _redact_scalar(
+                value
+            )
+
+            # -------------------------------------------------
+            # SAFE SERIALIZATION
+            # -------------------------------------------------
+
+            if isinstance(
+                redacted,
+                (
+                    str,
+                    int,
+                    float,
+                    bool,
+                ),
+            ) or redacted is None:
+
+                safe_value = redacted
+
+            elif isinstance(
+                redacted,
+                (
+                    list,
+                    tuple,
+                    set,
+                ),
+            ):
+
+                safe_value = [
+                    _redact_scalar(v)
+                    for v in list(redacted)[
+                        :20
+                    ]
+                ]
+
+            elif isinstance(
+                redacted,
+                dict,
+            ):
+
+                safe_value = {
+                    str(k): _redact_scalar(v)
+                    for k, v in list(
+                        redacted.items()
+                    )[:20]
+                }
+
+            else:
+
+                safe_value = str(
+                    redacted
+                )
+
+            # -------------------------------------------------
+            # STRING CLEANUP
+            # -------------------------------------------------
+
+            if isinstance(
+                safe_value,
+                str,
+            ):
+
+                safe_value = unicodedata.normalize(
+                    "NFKC",
+                    safe_value,
+                )
+
+                safe_value = re.sub(
+                    r"\s+",
+                    " ",
+                    safe_value,
+                ).strip()
+
+                # prevent gigantic logs
+                if len(safe_value) > 500:
+
+                    safe_value = (
+                        safe_value[:497]
+                        + "..."
+                    )
+
+            safe_payload[
+                safe_key
+            ] = safe_value
+
+        except Exception as exc:
+
+            safe_payload[
+                safe_key
+            ] = (
+                f"<log_error:"
+                f"{type(exc).__name__}>"
+            )
+
+    return safe_payload
+
+def _coerce_fsm_state(
+    value: Any,
+    default: LeadFSMState = LeadFSMState.collecting,
+) -> LeadFSMState:
+
+    if isinstance(
+        value,
+        LeadFSMState,
+    ):
+        return value
+
+    if value is None:
+        return default
+
+    normalized = (
+        str(value)
+        .strip()
+    )
+
+    try:
+        return LeadFSMState(
+            normalized
+        )
+
+    except ValueError:
+
+        try:
+            return LeadFSMState(
+                normalized.lower()
+            )
+
+        except ValueError:
+
+            logger.warning(
+                "invalid_fsm_state_detected",
+                extra=_log_extra(
+                    raw_value=value,
+                    normalized=normalized,
+                    default=default.value,
+                ),
+            )
+
+            return default
 def _merge_requirement(existing: str | None, new_value: str | None, limit: int = 5) -> str | None:
     new_requirement = re.sub(r"\s+", " ", str(new_value or "")).strip()
     if not new_requirement:
@@ -186,7 +345,9 @@ async def _handle_lead_fsm(
     # INITIAL STATE
     # -------------------------------------------------------------------------
 
-    fsm_state = session.lead_fsm_state
+    fsm_state = _coerce_fsm_state(
+        session.lead_fsm_state
+    )
 
     context_data_raw = (
         session.context_data
@@ -422,7 +583,13 @@ async def _handle_lead_fsm(
             ).total_seconds()
 
             # 60 minutes timeout
-            if elapsed_seconds > 3600:
+            if (
+                    elapsed < 300
+                    and not any(
+                phrase in normalized_message
+                for phrase in EXPLICIT_LEAD_PHRASES
+            )
+            ):
                 logger.warning(
                     "fsm_timeout_reset",
                     extra={
@@ -1412,8 +1579,14 @@ async def _handle_lead_fsm(
                     name=lead_data.get("name"),
                     phone=lead_data.get("phone"),
                     requirement=lead_data.get("requirement"),
-                    source="fsm",
-                    status="new",
+
+                    # IMPORTANT:
+                    # Use REAL transport channel
+                    source=session.channel,
+
+                    # IMPORTANT:
+                    # Use ENUM not raw string
+                    status=LeadStatus.new,
                 )
 
                 db.add(new_lead)

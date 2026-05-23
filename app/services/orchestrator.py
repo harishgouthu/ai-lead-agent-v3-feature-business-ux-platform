@@ -67,7 +67,11 @@ from app.services.prompting.builders import _build_prompt
 from app.services.requirements.extraction import extract_structured_requirement
 from app.services.response_validation import validate_response
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
-
+from app.services.fsm import (
+    FSMTransitionRequest,
+    transition_fsm,
+    InvalidFSMTransitionError,
+)
 logger = logging.getLogger(__name__)
 
 __all__ = ["process_chat_message", "process_analytics_event"]
@@ -2205,7 +2209,6 @@ async def _persist_user_message(
             "user_message",
             session_id,
             normalized_fingerprint,
-            normalized_message,
         ]
     )
 
@@ -2706,7 +2709,6 @@ async def _pause_fsm_for_interruption(
     )
 
     return True
-
 async def _resume_paused_fsm_if_applicable(
     db: AsyncSession,
     *,
@@ -2898,6 +2900,22 @@ async def _resume_paused_fsm_if_applicable(
         clean_paused_data
     )
 
+    # ---------------------------------------------------------
+    # CRITICAL FIX:
+    # REMOVE EMPTY/CORRUPTED VALUES
+    # ---------------------------------------------------------
+
+    existing_lead_data = {
+        k: v
+        for k, v in existing_lead_data.items()
+        if v not in (
+            None,
+            "",
+            [],
+            {},
+        )
+    }
+
     state.context_data["lead_data"] = (
         existing_lead_data
     )
@@ -2906,15 +2924,8 @@ async def _resume_paused_fsm_if_applicable(
     # AUTHORITATIVE next_field RECALCULATION
     #
     # IMPORTANT:
-    # Never blindly trust paused snapshot.
+    # Never trust paused snapshot blindly.
     # ---------------------------------------------------------
-
-    valid_next_fields = {
-        "name",
-        "phone",
-        "requirement",
-        "confirm",
-    }
 
     required_fields = [
         "name",
@@ -2939,37 +2950,20 @@ async def _resume_paused_fsm_if_applicable(
         else "confirm"
     )
 
-    current_next_field = (
-        state.context_data.get(
-            "next_field"
-        )
-    )
-
     # ---------------------------------------------------------
-    # SAFE next_field RESTORE
+    # CRITICAL FIX:
+    # ALWAYS USE AUTHORITATIVE FIELD
+    #
+    # Prevent stale:
+    # - name
+    # - phone
+    #
+    # loops after pause/resume.
     # ---------------------------------------------------------
 
-    if (
-        paused_next_field
-        and paused_next_field
-        in valid_next_fields
-    ):
-
-        if (
-            not current_next_field
-            or current_next_field
-            not in valid_next_fields
-        ):
-
-            state.context_data[
-                "next_field"
-            ] = authoritative_next_field
-
-    else:
-
-        state.context_data[
-            "next_field"
-        ] = authoritative_next_field
+    state.context_data[
+        "next_field"
+    ] = authoritative_next_field
 
     # ---------------------------------------------------------
     # DEBUG RESTORED FIELDS
@@ -3037,7 +3031,6 @@ async def _resume_paused_fsm_if_applicable(
     )
 
     return True
-
 
 async def _run_fsm_stage(
     db: AsyncSession,
@@ -3249,10 +3242,13 @@ async def _run_fsm_stage(
 
     # ---------------------------------------------------------
     # IMPORTANT:
-    # USE TRANSITION LAYER
+    # USE COERCED FSM STATE
+    #
+    # FIX:
+    # prevents stale enum/string mismatch
     # ---------------------------------------------------------
 
-    current_fsm_state = (
+    current_fsm_state = _coerce_fsm_state(
         state.session.lead_fsm_state
     )
 
@@ -3329,6 +3325,39 @@ async def _run_fsm_stage(
     merged_fsm_context = dict(
         fsm_context or {}
     )
+
+    # ---------------------------------------------------------
+    # CRITICAL FIX:
+    # REMOVE INVALID SOURCE/CHANNEL CORRUPTION
+    #
+    # Prevent:
+    # source='fsm'
+    # channel='fsm'
+    #
+    # from propagating into DB insert.
+    # ---------------------------------------------------------
+
+    invalid_runtime_values = {
+        "fsm",
+        "lead_capture",
+        "capture",
+    }
+
+    for field in (
+        "source",
+        "channel",
+    ):
+
+        field_value = str(
+            merged_fsm_context.get(field, "")
+        ).strip().casefold()
+
+        if field_value in invalid_runtime_values:
+
+            merged_fsm_context.pop(
+                field,
+                None,
+            )
 
     # ---------------------------------------------------------
     # DEFENSIVE lead_data VALIDATION

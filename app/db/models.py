@@ -11,9 +11,9 @@ Table inventory:
   Notifications: NotificationDelivery
   Reporting:     Analytics
 """
-from sqlalchemy import Index, CheckConstraint
-from __future__ import annotations
 
+from __future__ import annotations
+from sqlalchemy import Index, CheckConstraint
 import enum
 import uuid
 from datetime import date, datetime, timezone

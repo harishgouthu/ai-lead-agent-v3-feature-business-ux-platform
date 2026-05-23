@@ -51,8 +51,23 @@ class LeadExtractionEngine:
                 .strip(" .,!?")
             )
 
-            if self._is_valid_name_candidate(
-                    extracted_name
+            normalized_extracted = (
+                extracted_name.casefold()
+            )
+
+            invalid_trigger_names = {
+                "call me",
+                "contact me",
+                "callback",
+                "call back",
+            }
+
+            if (
+                    normalized_extracted
+                    not in invalid_trigger_names
+                    and self._is_valid_name_candidate(
+                extracted_name
+            )
             ):
                 return extracted_name.title()
 
@@ -82,11 +97,20 @@ class LeadExtractionEngine:
                 possible_name.casefold()
             )
 
+            invalid_trigger_names = {
+                "call me",
+                "contact me",
+                "callback",
+                "call back",
+            }
+
             if (
                     len(possible_name) > 2
                     and possible_name.isalpha()
                     and normalized_possible
                     not in self.INVALID_FIRST_WORDS
+                    and normalized_possible
+                    not in invalid_trigger_names
                     and self._is_valid_name_candidate(
                 possible_name
             )
@@ -100,15 +124,38 @@ class LeadExtractionEngine:
         # PURE NAME FALLBACK
         # Example:
         #   hareesh
+        #   harish gouthu
         # ---------------------------------------------------------
 
         normalized_raw = (
             raw.strip().casefold()
         )
 
+        invalid_single_values = {
+            "hi",
+            "hello",
+            "hey",
+            "call me",
+            "contact me",
+            "callback",
+            "call back",
+            "pricing",
+            "services",
+            "details",
+            "yes",
+            "no",
+            "ok",
+            "okay",
+        }
+
         if (
-                len(words) == 1
-                and raw.isalpha()
+                1 <= len(words) <= 3
+                and raw.replace(
+            " ",
+            "",
+        ).isalpha()
+                and normalized_raw
+                not in invalid_single_values
                 and normalized_raw
                 not in self.INVALID_FIRST_WORDS
                 and self._is_valid_name_candidate(
@@ -118,7 +165,6 @@ class LeadExtractionEngine:
             return raw.title()
 
         return None
-
 
     def extract_email(self, raw_message: str) -> str | None:
         m = re.search(r"\b[\w.%-]+@[\w.-]+\.[A-Za-z]{2,}\b", raw_message or "")

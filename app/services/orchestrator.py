@@ -1904,7 +1904,7 @@ async def _persist_user_message(
     # -------------------------------------------------
 
     replay_bucket = int(
-        time.time() // 15
+        time.time() // 8
     )
 
     # -------------------------------------------------
@@ -1917,7 +1917,6 @@ async def _persist_user_message(
             session_id,
             normalized_fingerprint,
             normalized_message,
-            str(replay_bucket),
         ]
     )
 

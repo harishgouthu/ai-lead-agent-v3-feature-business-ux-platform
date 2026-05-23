@@ -135,43 +135,183 @@ class OrchestrationState:
             context_data: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
 
+        """
+        Production-safe orchestration context merge.
+
+        FIXES:
+        ✔ prevents stale FSM overwrites
+        ✔ preserves lead progression
+        ✔ preserves valid lead_data
+        ✔ prevents repeated name/phone asking
+        ✔ protects paused FSM metadata
+        ✔ prevents retry corruption
+        ✔ safe partial updates
+        ✔ async-safe merge behavior
+        """
+
         if context_data:
+
             incoming = dict(context_data)
 
+            # -------------------------------------------------
+            # EXISTING CONTEXT
+            # -------------------------------------------------
+
+            existing_context = dict(
+                self.context_data or {}
+            )
+
             existing_lead_data = dict(
-                self.context_data.get("lead_data") or {}
+                existing_context.get(
+                    "lead_data"
+                )
+                or {}
             )
 
             incoming_lead_data = dict(
-                incoming.get("lead_data") or {}
+                incoming.get(
+                    "lead_data"
+                )
+                or {}
             )
 
-            existing_lead_data.update(
-                {
-                    k: v
-                    for k, v in incoming_lead_data.items()
-                    if v not in (
+            # -------------------------------------------------
+            # SAFE LEAD DATA MERGE
+            # -------------------------------------------------
+
+            safe_incoming_lead_data = {
+                k: v
+                for k, v in incoming_lead_data.items()
+                if v not in (
                     None,
                     "",
                     [],
+                    {},
                 )
-                }
+            }
+
+            existing_lead_data.update(
+                safe_incoming_lead_data
             )
 
-            incoming["lead_data"] = existing_lead_data
+            incoming["lead_data"] = (
+                existing_lead_data
+            )
 
-            self.context_data.update(incoming)
+            # -------------------------------------------------
+            # IMPORTANT:
+            # PROTECT FSM CONTROL KEYS
+            #
+            # Prevent stale runtime overwrite.
+            # -------------------------------------------------
+
+            PROTECTED_KEYS = {
+                "next_field",
+                "retry_count",
+                "validation_error",
+                "fsm_paused",
+                "fsm_paused_state",
+                "fsm_paused_next_field",
+                "fsm_paused_at",
+                "captured_at",
+            }
+
+            # -------------------------------------------------
+            # SAFE CONTEXT MERGE
+            # -------------------------------------------------
+
+            for key, value in incoming.items():
+
+                # ---------------------------------------------
+                # NEVER overwrite protected FSM keys
+                # if already present with meaningful value
+                # ---------------------------------------------
+
+                if key in PROTECTED_KEYS:
+
+                    existing_value = (
+                        existing_context.get(key)
+                    )
+
+                    if existing_value not in (
+                            None,
+                            "",
+                            [],
+                            {},
+                    ):
+                        continue
+
+                self.context_data[key] = value
+
+        # -------------------------------------------------
+        # SAFETY:
+        # ENSURE lead_data EXISTS
+        # -------------------------------------------------
 
         self.context_data.setdefault(
             "lead_data",
             {},
         )
 
+        # -------------------------------------------------
+        # SAFETY:
+        # ENSURE lead_data IS DICT
+        # -------------------------------------------------
+
         if not isinstance(
                 self.context_data["lead_data"],
                 dict,
         ):
             self.context_data["lead_data"] = {}
+
+        # -------------------------------------------------
+        # SAFETY:
+        # VALIDATE next_field
+        # -------------------------------------------------
+
+        valid_next_fields = {
+            "name",
+            "phone",
+            "requirement",
+            "confirm",
+            None,
+        }
+
+        next_field = self.context_data.get(
+            "next_field"
+        )
+
+        if next_field not in valid_next_fields:
+            self.context_data["next_field"] = (
+                None
+            )
+
+        # -------------------------------------------------
+        # SAFETY:
+        # VALIDATE retry_count
+        # -------------------------------------------------
+
+        retry_count = self.context_data.get(
+            "retry_count",
+            0,
+        )
+
+        try:
+            retry_count = int(retry_count)
+
+        except Exception:
+            retry_count = 0
+
+        self.context_data["retry_count"] = (
+            max(
+                0,
+                min(retry_count, 5),
+            )
+        )
+
+        # -------------------------------------------------
+        # PERSIST
+        # -------------------------------------------------
 
         self.persist()
 
@@ -889,12 +1029,14 @@ def _stable_request_fingerprint(
     FIXES:
     ✔ prevents replay collisions
     ✔ prevents Telegram duplicate webhook issues
-    ✔ preserves repeated FSM replies
+    ✔ preserves legitimate repeated FSM replies
     ✔ multilingual safe
     ✔ stable normalization
     ✔ avoids conversational deadlocks
     ✔ async-safe
     ✔ webhook retry safe
+    ✔ short-lived replay protection
+    ✔ avoids permanent message collisions
     """
 
     # -------------------------------------------------
@@ -905,8 +1047,14 @@ def _stable_request_fingerprint(
 
         raw = "\x1f".join(
             [
-                str(client_id or "").strip().lower(),
-                str(session_external_id or "").strip().lower(),
+                str(client_id or "")
+                .strip()
+                .casefold(),
+
+                str(session_external_id or "")
+                .strip()
+                .casefold(),
+
                 str(
                     getattr(
                         channel,
@@ -914,8 +1062,12 @@ def _stable_request_fingerprint(
                         channel,
                     )
                     or ""
-                ).strip().lower(),
-                str(platform_message_id).strip(),
+                )
+                .strip()
+                .casefold(),
+
+                str(platform_message_id)
+                .strip(),
             ]
         )
 
@@ -924,7 +1076,7 @@ def _stable_request_fingerprint(
         ).hexdigest()
 
     # -------------------------------------------------
-    # FALLBACK NORMALIZATION
+    # RAW MESSAGE NORMALIZATION
     # -------------------------------------------------
 
     normalized_message = unicodedata.normalize(
@@ -937,7 +1089,7 @@ def _stable_request_fingerprint(
     )
 
     # -------------------------------------------------
-    # REMOVE CONTROL CHARS
+    # REMOVE CONTROL CHARACTERS
     # -------------------------------------------------
 
     normalized_message = "".join(
@@ -961,11 +1113,19 @@ def _stable_request_fingerprint(
     ).strip()
 
     # -------------------------------------------------
-    # REMOVE PUNCTUATION NOISE
+    # IMPORTANT:
+    # KEEP DIGITS + BASIC PHONE SYMBOLS
+    #
+    # Prevents:
+    # 99128-97433
+    # 99128 97433
+    # +91 9912897433
+    #
+    # from collapsing incorrectly.
     # -------------------------------------------------
 
     normalized_message = re.sub(
-        r"[^\w\s]",
+        r"[^\w\s\+\-\(\)]",
         "",
         normalized_message,
     )
@@ -1008,14 +1168,21 @@ def _stable_request_fingerprint(
     ).strip().casefold()
 
     # -------------------------------------------------
+    # SHORT REPLAY WINDOW
+    #
     # IMPORTANT:
+    # Prevent ONLY immediate webhook retries.
     #
-    # NO TIME BUCKETS
-    #
-    # Prevents:
-    # - repeated conversational collisions
-    # - FSM loops
-    # - Telegram replay false positives
+    # Allows legitimate repeated user replies
+    # after short interval.
+    # -------------------------------------------------
+
+    replay_bucket = int(
+        time.time() // 15
+    )
+
+    # -------------------------------------------------
+    # FINGERPRINT SOURCE
     # -------------------------------------------------
 
     raw = "\x1f".join(
@@ -1024,8 +1191,13 @@ def _stable_request_fingerprint(
             normalized_session_id,
             normalized_channel,
             normalized_message,
+            str(replay_bucket),
         ]
     )
+
+    # -------------------------------------------------
+    # FINAL HASH
+    # -------------------------------------------------
 
     return hashlib.sha256(
         raw.encode("utf-8")
@@ -1203,6 +1375,7 @@ async def _commit_shielded(db: AsyncSession) -> None:
 
 async def _rollback_shielded(db: AsyncSession) -> None:
     await asyncio.shield(db.rollback())
+
 async def _add_assistant_message_once(
     db: AsyncSession,
     *,
@@ -1218,14 +1391,14 @@ async def _add_assistant_message_once(
     Production-safe assistant persistence.
 
     FIXES:
-    ✔ prevents FSM response suppression
+    ✔ prevents FSM prompt suppression
     ✔ preserves replay protection
-    ✔ avoids duplicate webhook spam
     ✔ allows repeated FSM prompts
-    ✔ prevents semantic duplicate loops
+    ✔ prevents semantic duplicate corruption
+    ✔ webhook replay safe
+    ✔ retry-safe conversational flow
     ✔ multilingual safe
     ✔ async-safe persistence
-    ✔ stable idempotency behavior
     """
 
     # -------------------------------------------------
@@ -1277,18 +1450,21 @@ async def _add_assistant_message_once(
     )
 
     # -------------------------------------------------
-    # REPLAY-SAFE IDEMPOTENCY BUCKET
+    # IMPORTANT:
+    # DISABLE CONTENT DEDUPE FOR FSM STAGES
     # -------------------------------------------------
 
-    safe_window = max(
-        1,
-        dedupe_window_seconds,
-    )
+    FSM_STAGES = {
+        "fsm",
+        "lead_fsm",
+        "lead_capture",
+        "fsm_collecting",
+        "fsm_confirming",
+    }
 
-    idempotency_bucket = int(
-        now.timestamp()
-        // safe_window
-    )
+    if normalized_stage in FSM_STAGES:
+
+        allow_content_dedupe = False
 
     # -------------------------------------------------
     # CONTENT HASH
@@ -1321,19 +1497,19 @@ async def _add_assistant_message_once(
 
     # -------------------------------------------------
     # PRIMARY IDEMPOTENCY CHECK
-    #
-    # Protects against:
-    # - webhook replay
-    # - retry duplication
-    # - network retries
     # -------------------------------------------------
 
     existing_message_id = (
         await db.execute(
             select(ChatMessage.id)
-            .where(ChatMessage.idempotency_key == idempotency_key)
+            .where(
+                ChatMessage.idempotency_key
+                == idempotency_key
+            )
             .limit(1),
-            execution_options={"compiled_cache": None}  # ← fix
+            execution_options={
+                "compiled_cache": None
+            },
         )
     ).scalar_one_or_none()
 
@@ -1355,15 +1531,7 @@ async def _add_assistant_message_once(
     # -------------------------------------------------
     # SECONDARY CONTENT DEDUPE
     #
-    # IMPORTANT:
-    # NEVER run for FSM collection stages.
-    #
-    # FSM conversations naturally repeat:
-    # - "Please share your phone number"
-    # - validation retries
-    # - confirmation prompts
-    #
-    # Blocking those breaks lead capture.
+    # NEVER RUN FOR FSM STAGES
     # -------------------------------------------------
 
     if allow_content_dedupe:
@@ -1554,6 +1722,7 @@ async def _add_assistant_message_once(
     )
 
     return True
+
 def cleanup_transient_context(
     context_data: Mapping[str, Any],
     *,
@@ -1807,7 +1976,6 @@ def _should_skip_retrieval(
     )
 
     return False
-
 async def _persist_user_message(
     db: AsyncSession,
     *,
@@ -1819,15 +1987,13 @@ async def _persist_user_message(
     Production-safe user message persistence.
 
     FIXES:
-    ✔ prevents FSM progression blocking
-    ✔ allows repeated conversational inputs
-    ✔ avoids stale message reuse
-    ✔ replay-safe webhook protection
-    ✔ multilingual normalization
-    ✔ async-safe persistence
+    ✔ prevents duplicate webhook replay
+    ✔ prevents repeated FSM execution
+    ✔ preserves legitimate repeated conversations
     ✔ race-condition safe
-    ✔ preserves conversational continuity
-    ✔ avoids lead capture corruption
+    ✔ multilingual safe
+    ✔ avoids repeated lead prompts
+    ✔ async-safe persistence
     """
 
     # -------------------------------------------------
@@ -1891,21 +2057,6 @@ async def _persist_user_message(
         )
 
     # -------------------------------------------------
-    # SHORT REPLAY WINDOW
-    #
-    # IMPORTANT:
-    # Protect ONLY against immediate
-    # webhook retries.
-    #
-    # DO NOT permanently block
-    # repeated conversational values.
-    # -------------------------------------------------
-
-    replay_bucket = int(
-        time.time() // 8
-    )
-
-    # -------------------------------------------------
     # IDEMPOTENCY KEY
     # -------------------------------------------------
 
@@ -1925,26 +2076,24 @@ async def _persist_user_message(
     ).hexdigest()
 
     # -------------------------------------------------
-    # PRIMARY REPLAY CHECK
-    #
-    # IMPORTANT:
-    # Detect replay,
-    # BUT NEVER reuse stale message objects.
+    # PRIMARY DUPLICATE CHECK
     # -------------------------------------------------
 
     try:
 
         existing_message = (
             await db.execute(
-                select(ChatMessage.id)
+                select(ChatMessage)
                 .where(
                     ChatMessage.idempotency_key
                     == idempotency_key
                 )
                 .limit(1),
-            execution_options={"compiled_cache": None}
+                execution_options={
+                    "compiled_cache": None
+                },
             )
-        ).scalar_one_or_none()
+        ).scalars().first()
 
     except SQLAlchemyError as exc:
 
@@ -1961,14 +2110,7 @@ async def _persist_user_message(
         raise
 
     # -------------------------------------------------
-    # DUPLICATE DETECTED
-    #
-    # IMPORTANT:
-    # Log replay detection,
-    # but DO NOT return old message.
-    #
-    # FSM systems require fresh
-    # conversational persistence.
+    # DUPLICATE REPLAY DETECTED
     # -------------------------------------------------
 
     if existing_message is not None:
@@ -1981,10 +2123,12 @@ async def _persist_user_message(
                     normalized_fingerprint[:12]
                 ),
                 existing_message_id=(
-                    existing_message
+                    existing_message.id
                 ),
             ),
         )
+
+        return existing_message
 
     # -------------------------------------------------
     # DATABASE INSERT
@@ -2045,23 +2189,21 @@ async def _persist_user_message(
             ),
         )
 
-        # IMPORTANT:
-        # Create fresh fallback object instead
-        # of reusing stale conversational rows.
+        existing_message = (
+            await db.execute(
+                select(ChatMessage)
+                .where(
+                    ChatMessage.idempotency_key
+                    == idempotency_key
+                )
+                .limit(1)
+            )
+        ).scalars().first()
 
-        retry_message = ChatMessage(
-            session_id=session_id,
-            role=MessageRole.user,
-            content=raw_message,
-            tokens_used=token_count(
-                raw_message
-            ),
-            created_at=datetime.now(
-                timezone.utc
-            ),
-        )
+        if existing_message:
+            return existing_message
 
-        return retry_message
+        raise
 
     # -------------------------------------------------
     # DATABASE FAILURE
@@ -2083,6 +2225,7 @@ async def _persist_user_message(
         )
 
         raise
+
 async def _expire_paused_fsm_if_needed(
     db: AsyncSession,
     *,
@@ -2100,6 +2243,11 @@ async def _expire_paused_fsm_if_needed(
     ✔ FSM-safe state handling
     ✔ safe context reset
     ✔ rollback-safe logging
+    ✔ preserves lead identity
+    ✔ prevents repeated name asking
+    ✔ prevents repeated phone asking
+    ✔ CRM-safe pause expiration
+    ✔ authoritative next_field recalculation
     """
 
     # -------------------------------------------------
@@ -2167,16 +2315,87 @@ async def _expire_paused_fsm_if_needed(
 
     try:
 
+        # -------------------------------------------------
+        # PRESERVE EXISTING LEAD IDENTITY
+        #
+        # IMPORTANT:
+        # Avoid repeated name/phone asking
+        # after pause expiration.
+        # -------------------------------------------------
+
+        existing_lead_data = dict(
+            state.context_data.get(
+                "lead_data"
+            )
+            or {}
+        )
+
+        PRESERVED_FIELDS = {
+            "name",
+            "phone",
+            "email",
+        }
+
+        safe_preserved = {
+            k: v
+            for k, v in existing_lead_data.items()
+            if (
+                k in PRESERVED_FIELDS
+                and v not in (
+                    None,
+                    "",
+                    [],
+                    {},
+                )
+            )
+        }
+
+        # -------------------------------------------------
+        # CLEAR PAUSED METADATA
+        # -------------------------------------------------
+
         _clear_paused_fsm_context(
             state.context_data
         )
 
-        # IMPORTANT:
-        # Reset stale lead data after
-        # pause expiration.
+        # -------------------------------------------------
+        # RESTORE SAFE IDENTITY
+        # -------------------------------------------------
+
         state.context_data[
             "lead_data"
-        ] = {}
+        ] = safe_preserved
+
+        # -------------------------------------------------
+        # AUTHORITATIVE next_field RECALCULATION
+        # -------------------------------------------------
+
+        required_fields = [
+            "name",
+            "phone",
+            "requirement",
+        ]
+
+        remaining_missing = [
+            field
+            for field in required_fields
+            if not str(
+                safe_preserved.get(
+                    field,
+                    ""
+                )
+            ).strip()
+        ]
+
+        authoritative_next_field = (
+            remaining_missing[0]
+            if remaining_missing
+            else "confirm"
+        )
+
+        state.context_data[
+            "next_field"
+        ] = authoritative_next_field
 
         # -------------------------------------------------
         # RESET FSM STATE
@@ -2186,6 +2405,22 @@ async def _expire_paused_fsm_if_needed(
             LeadFSMState.idle
         )
 
+        # -------------------------------------------------
+        # CLEAR VALIDATION STATE
+        # -------------------------------------------------
+
+        for key in (
+            "validation_error",
+            "retry_count",
+            "last_invalid_value",
+            "last_requested_field",
+        ):
+
+            state.context_data.pop(
+                key,
+                None,
+            )
+
         await state.flush(db)
 
         logger.info(
@@ -2193,6 +2428,12 @@ async def _expire_paused_fsm_if_needed(
             extra=_log_extra(
                 client_id=client_id,
                 session_id=session_id,
+                preserved_fields=list(
+                    safe_preserved.keys()
+                ),
+                next_field=(
+                    authoritative_next_field
+                ),
             ),
         )
 
@@ -2379,11 +2620,7 @@ async def _resume_paused_fsm_if_applicable(
         return False
 
     # ---------------------------------------------------------
-    # RESTORE ONLY EXPLICIT PAUSED FIELD
-    #
-    # IMPORTANT:
-    # Never fallback to live next_field.
-    # Prevents stale progression restoration.
+    # SAFE PAUSED SNAPSHOT
     # ---------------------------------------------------------
 
     paused_next_field = (
@@ -2391,10 +2628,6 @@ async def _resume_paused_fsm_if_applicable(
             "fsm_paused_next_field"
         )
     )
-
-    # ---------------------------------------------------------
-    # SAFE PAUSED LEAD SNAPSHOT
-    # ---------------------------------------------------------
 
     paused_lead_data = dict(
         state.context_data.get(
@@ -2467,16 +2700,6 @@ async def _resume_paused_fsm_if_applicable(
     )
 
     # ---------------------------------------------------------
-    # RESTORE NEXT FIELD
-    # ---------------------------------------------------------
-
-    if paused_next_field:
-
-        state.context_data["next_field"] = (
-            paused_next_field
-        )
-
-    # ---------------------------------------------------------
     # EXISTING LEAD DATA
     # ---------------------------------------------------------
 
@@ -2504,9 +2727,6 @@ async def _resume_paused_fsm_if_applicable(
 
     # ---------------------------------------------------------
     # SAFE FIELD FILTERING
-    #
-    # IMPORTANT:
-    # Prevents restoring arbitrary/stale fields.
     # ---------------------------------------------------------
 
     SAFE_LEAD_FIELDS = {
@@ -2525,12 +2745,13 @@ async def _resume_paused_fsm_if_applicable(
                 None,
                 "",
                 [],
+                {},
             )
         )
     }
 
     # ---------------------------------------------------------
-    # RESTORE FILTERED LEAD DATA
+    # SAFE RESTORE
     # ---------------------------------------------------------
 
     existing_lead_data.update(
@@ -2540,6 +2761,75 @@ async def _resume_paused_fsm_if_applicable(
     state.context_data["lead_data"] = (
         existing_lead_data
     )
+
+    # ---------------------------------------------------------
+    # AUTHORITATIVE next_field RECALCULATION
+    #
+    # IMPORTANT:
+    # Never blindly trust paused snapshot.
+    # ---------------------------------------------------------
+
+    valid_next_fields = {
+        "name",
+        "phone",
+        "requirement",
+        "confirm",
+    }
+
+    required_fields = [
+        "name",
+        "phone",
+        "requirement",
+    ]
+
+    remaining_missing = [
+        field
+        for field in required_fields
+        if not str(
+            existing_lead_data.get(
+                field,
+                ""
+            )
+        ).strip()
+    ]
+
+    authoritative_next_field = (
+        remaining_missing[0]
+        if remaining_missing
+        else "confirm"
+    )
+
+    current_next_field = (
+        state.context_data.get(
+            "next_field"
+        )
+    )
+
+    # ---------------------------------------------------------
+    # SAFE next_field RESTORE
+    # ---------------------------------------------------------
+
+    if (
+        paused_next_field
+        and paused_next_field
+        in valid_next_fields
+    ):
+
+        if (
+            not current_next_field
+            or current_next_field
+            not in valid_next_fields
+        ):
+
+            state.context_data[
+                "next_field"
+            ] = authoritative_next_field
+
+    else:
+
+        state.context_data[
+            "next_field"
+        ] = authoritative_next_field
 
     # ---------------------------------------------------------
     # DEBUG RESTORED FIELDS
@@ -2552,6 +2842,9 @@ async def _resume_paused_fsm_if_applicable(
             session_id=session_id,
             restored_fields=list(
                 clean_paused_data.keys()
+            ),
+            authoritative_next_field=(
+                authoritative_next_field
             ),
             final_lead_data=existing_lead_data,
         ),
@@ -2604,6 +2897,7 @@ async def _resume_paused_fsm_if_applicable(
     )
 
     return True
+
 
 async def _run_fsm_stage(
     db: AsyncSession,
@@ -2782,6 +3076,10 @@ async def _run_fsm_stage(
             ),
         )
 
+    # ---------------------------------------------------------
+    # RUN FSM ENGINE
+    # ---------------------------------------------------------
+
     new_fsm_state, fsm_context = (
         await _handle_lead_fsm(
             db=db,
@@ -2809,9 +3107,67 @@ async def _run_fsm_stage(
             f"{new_fsm_state}"
         )
 
-    state.session.lead_fsm_state = (
-        new_fsm_state
+    # ---------------------------------------------------------
+    # IMPORTANT:
+    # USE TRANSITION LAYER
+    # ---------------------------------------------------------
+
+    current_fsm_state = (
+        state.session.lead_fsm_state
     )
+
+    if current_fsm_state != new_fsm_state:
+
+        try:
+
+            transitioned_state, _ = (
+                await transition_fsm(
+                    db,
+                    FSMTransitionRequest(
+                        session=state.session,
+                        from_state=current_fsm_state,
+                        to_state=new_fsm_state,
+                        event_type="fsm_runtime_transition",
+                        payload={
+                            "intent": effective_intent,
+                        },
+                    ),
+                )
+            )
+
+            state.session.lead_fsm_state = (
+                transitioned_state
+            )
+
+        except InvalidFSMTransitionError:
+
+            logger.warning(
+                "fsm_transition_blocked",
+                extra=_log_extra(
+                    client_id=client_id,
+                    session_id=session_id,
+                    from_state=str(
+                        current_fsm_state
+                    ),
+                    to_state=str(
+                        new_fsm_state
+                    ),
+                ),
+            )
+
+            state.session.lead_fsm_state = (
+                current_fsm_state
+            )
+
+            new_fsm_state = (
+                current_fsm_state
+            )
+
+    else:
+
+        state.session.lead_fsm_state = (
+            current_fsm_state
+        )
 
     # ---------------------------------------------------------
     # DEFENSIVE FSM CONTEXT VALIDATION
@@ -2834,6 +3190,19 @@ async def _run_fsm_stage(
         fsm_context or {}
     )
 
+    # ---------------------------------------------------------
+    # DEFENSIVE lead_data VALIDATION
+    # ---------------------------------------------------------
+
+    if not isinstance(
+        merged_fsm_context.get(
+            "lead_data",
+            {},
+        ),
+        dict,
+    ):
+        merged_fsm_context["lead_data"] = {}
+
     incoming_lead_data = dict(
         merged_fsm_context.get(
             "lead_data"
@@ -2853,12 +3222,57 @@ async def _run_fsm_stage(
                 None,
                 "",
                 [],
+                {},
             )
         }
     )
 
     merged_fsm_context["lead_data"] = (
         existing_lead_data
+    )
+
+    # ---------------------------------------------------------
+    # SAFE next_field VALIDATION
+    # ---------------------------------------------------------
+
+    valid_next_fields = {
+        "name",
+        "phone",
+        "requirement",
+        "confirm",
+        None,
+    }
+
+    if (
+        merged_fsm_context.get(
+            "next_field"
+        )
+        not in valid_next_fields
+    ):
+        merged_fsm_context["next_field"] = (
+            None
+        )
+
+    # ---------------------------------------------------------
+    # SAFE retry_count VALIDATION
+    # ---------------------------------------------------------
+
+    retry_count = merged_fsm_context.get(
+        "retry_count",
+        0,
+    )
+
+    try:
+        retry_count = int(retry_count)
+
+    except Exception:
+        retry_count = 0
+
+    merged_fsm_context["retry_count"] = (
+        max(
+            0,
+            min(retry_count, 5),
+        )
     )
 
     # ---------------------------------------------------------
@@ -2944,7 +3358,6 @@ async def _run_fsm_stage(
             fsm_paused_for_retrieval
         ),
     )
-
 async def _load_formatted_history(db: AsyncSession, *, session_id: str) -> list[str]:
     history_rows = (
         await db.execute(

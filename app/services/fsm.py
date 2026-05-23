@@ -16,7 +16,7 @@ Valid transitions:
   IDLE       → COLLECTING
   COLLECTING → CONFIRMING | IDLE (reset)
   CONFIRMING → CAPTURED | COLLECTING (declined) | IDLE (reset)
-  CAPTURED   → (terminal — no further transitions allowed)
+  CAPTURED → COLLECTING (reopen existing lead)
 
 PII masking:
   field_value is masked before insert so the event log never stores
@@ -30,7 +30,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import ChatSession, LeadFlowEvent, LeadFSMState
+from app.db.models import ChatSession, LeadFlowEvent, LeadFSMState, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +62,10 @@ VALID_STATE_TRANSITIONS: dict[LeadFSMState, set[LeadFSMState]] = {
         LeadFSMState.idle,
     },
 
-    LeadFSMState.captured: set(),
+    LeadFSMState.captured: {
+        LeadFSMState.collecting,
+        LeadFSMState.captured,
+    },
 }
 
 # ── Domain exception ───────────────────────────────────────────────────────────
@@ -235,6 +238,10 @@ async def transition_fsm(
 
     # Update denormalized cache AFTER writing event — order matters
     request.session.lead_fsm_state = request.to_state
+
+    # IMPORTANT:
+    # Keep session freshness accurate
+    request.session.updated_at = utcnow()
 
     await db.flush()
 

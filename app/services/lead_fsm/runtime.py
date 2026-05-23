@@ -260,13 +260,35 @@ async def _handle_lead_fsm(
                 pass
 
         # Reset to collecting for returning user
+        # Reset to collecting for returning user
         fsm_state = LeadFSMState.collecting
-        context_data["lead_data"] = {}
-        context_data["next_field"] = None
+
+        existing_lead_data = context_data.get(
+            "lead_data",
+            {}
+        )
+
+        remaining_missing = [
+            field
+            for field in required_fields
+            if not str(
+                existing_lead_data.get(field, "")
+            ).strip()
+        ]
+
+        context_data["next_field"] = (
+            remaining_missing[0]
+            if remaining_missing
+            else "confirm"
+        )
+
         context_data["retry_count"] = 0
+
         context_data.pop("validation_error", None)
         context_data.pop("last_invalid_value", None)
         context_data.pop("last_requested_field", None)
+
+        context_data.pop("captured_at", None)
 
         logger.info(
             "fsm_returning_lead_restart",
@@ -319,7 +341,6 @@ async def _handle_lead_fsm(
 
             fsm_state = LeadFSMState.idle
 
-            context_data["lead_data"] = {}
             context_data["next_field"] = None
 
         session.context_data = context_data
@@ -410,7 +431,7 @@ async def _handle_lead_fsm(
                     },
                 )
 
-                context_data["lead_data"] = {}
+
                 context_data["next_field"] = None
                 context_data["retry_count"] = 0
 
@@ -677,6 +698,52 @@ async def _handle_lead_fsm(
         # DETERMINE INITIAL NEXT FIELD
         # ---------------------------------------------------------------------
 
+        # ---------------------------------------------------------------------
+        # PRE-START ENTITY EXTRACTION
+        # IMPORTANT:
+        # Extract BEFORE computing missing fields
+        # ---------------------------------------------------------------------
+
+        prestart_extracted = (
+            extraction_engine.extract_entities(
+                raw_value,
+                intent,
+                normalize_phone,
+                looks_like_requirement_or_buying_signal,
+            )
+        )
+
+        if prestart_extracted.phone:
+
+            normalized_phone = normalize_phone(
+                prestart_extracted.phone
+            )
+
+            if normalized_phone:
+                lead_data["phone"] = normalized_phone
+
+        if prestart_extracted.name:
+
+            extracted_name = str(
+                prestart_extracted.name
+            ).strip()
+
+            if extracted_name:
+                lead_data["name"] = extracted_name
+
+        if prestart_extracted.requirements:
+
+            requirement_value = str(
+                prestart_extracted.requirements
+            ).strip()
+
+            if requirement_value:
+                lead_data["requirement"] = requirement_value
+
+        # ---------------------------------------------------------------------
+        # DETERMINE INITIAL NEXT FIELD
+        # ---------------------------------------------------------------------
+
         initial_missing_fields = [
             field
             for field in required_fields
@@ -691,10 +758,6 @@ async def _handle_lead_fsm(
             else None
         )
 
-        previous_next_field = context_data.get(
-            "next_field"
-        )
-
         context_data["next_field"] = (
             initial_next_field
         )
@@ -705,17 +768,16 @@ async def _handle_lead_fsm(
                 "session_id": str(session.id),
                 "required_fields": required_fields,
                 "initial_missing_fields": initial_missing_fields,
-                "previous_next_field": previous_next_field,
                 "initial_next_field": initial_next_field,
                 "existing_lead_keys": list(
                     lead_data.keys()
                 ),
             },
         )
+
         context_data["fsm_started_at"] = (
             utcnow().isoformat()
         )
-
         # ---------------------------------------------------------------------
         # IMMEDIATE PARTIAL STATE PERSIST
         # ---------------------------------------------------------------------
@@ -902,10 +964,14 @@ async def _handle_lead_fsm(
         # INVALID PHONE RESPONSE
         # -------------------------------------------------------------
 
+        digit_count = len(
+            re.findall(r"\d", raw_value)
+        )
+
         if (
                 current_next_field == "phone"
                 and raw_value
-                and not extracted.phone
+                and digit_count < 10
                 and not is_fsm_interrupting_question(
             intent,
             raw_value,
@@ -1076,7 +1142,7 @@ async def _handle_lead_fsm(
                 not extracted_name
                 and current_next_field == "name"
                 and len(raw_value.split()) <= 4
-                and raw_value.replace(" ", "").isalpha()
+                and re.fullmatch(r"[A-Za-z][A-Za-z\s\.]{1,40}", raw_value.strip(),)
                 and len(raw_value.strip()) >= 2
                 and normalized_raw
                 not in INVALID_BARE_NAME_VALUES
@@ -1195,7 +1261,7 @@ async def _handle_lead_fsm(
                 not in INVALID_REQUIREMENTS
                 and not is_phone_like
                 and not is_same_as_name
-                and len(requirement_candidate.split()) >= 3
+                and len(requirement_candidate.split()) >= 1
         ):
 
             existing_requirement = str(
@@ -1386,80 +1452,34 @@ async def _handle_lead_fsm(
             session.lead_fsm_state = fsm_state
 
             return fsm_state, context_data
+    # ---------------------------------------------------------------------
+    # NEXT FIELD DETERMINATION
+    # ---------------------------------------------------------------------
 
-        # ---------------------------------------------------------------------
-        # NEXT FIELD DETERMINATION
-        # ---------------------------------------------------------------------
+    remaining_missing = [
+        field
+        for field in required_fields
+        if not str(
+            lead_data.get(field, "")
+        ).strip()
+    ]
 
-        previous_next_field = (
-            context_data.get("next_field")
-        )
+    context_data["next_field"] = (
+        remaining_missing[0]
+        if remaining_missing
+        else None
+    )
 
-        # ---------------------------------------------------------
-        # preserve progression order safely
-        # ---------------------------------------------------------
+    logger.info(
+        "fsm_next_field_updated",
+        extra={
+            "session_id": str(session.id),
+            "new_next_field": context_data.get("next_field"),
+            "remaining_missing": remaining_missing,
+        },
+    )
 
-        if previous_next_field in required_fields:
 
-            current_field_value = str(
-                lead_data.get(
-                    previous_next_field,
-                    ""
-                )
-            ).strip()
-
-            # current field still missing
-            if not current_field_value:
-
-                next_missing_field = (
-                    previous_next_field
-                )
-
-            else:
-
-                remaining_missing = [
-                    field
-                    for field in required_fields
-                    if not str(
-                        lead_data.get(field, "")
-                    ).strip()
-                ]
-
-                next_missing_field = (
-                    remaining_missing[0]
-                    if remaining_missing
-                    else None
-                )
-
-        else:
-
-            remaining_missing = [
-                field
-                for field in required_fields
-                if not str(
-                    lead_data.get(field, "")
-                ).strip()
-            ]
-
-            next_missing_field = (
-                remaining_missing[0]
-                if remaining_missing
-                else None
-            )
-
-        context_data["next_field"] = (
-            next_missing_field
-        )
-
-        logger.info(
-            "fsm_next_field_updated",
-            extra={
-                "session_id": str(session.id),
-                "previous_next_field": previous_next_field,
-                "new_next_field": next_missing_field,
-                "missing_fields": missing_fields,
-            },
-        )
 
     # -------------------------------------------------------------------------
     # FINAL PERSIST

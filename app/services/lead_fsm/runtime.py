@@ -69,17 +69,54 @@ def _merge_requirement(existing: str | None, new_value: str | None, limit: int =
 
     return " | ".join(parts[-limit:])
 
+def _extract_trigger_name(
+    raw_value: str,
+) -> str | None:
 
-def _extract_trigger_name(raw_value: str) -> str | None:
+    raw = str(raw_value or "").strip()
+
+    if not raw:
+        return None
+
+    normalized = (
+        raw.casefold().strip()
+    )
+
+    # ---------------------------------------------------------
+    # reject plain trigger phrases
+    # ---------------------------------------------------------
+
+    invalid_trigger_only = {
+        "call me",
+        "contact me",
+        "callback",
+        "call back",
+        "reach me",
+    }
+
+    if normalized in invalid_trigger_only:
+        return None
+
+    # ---------------------------------------------------------
+    # valid trigger + name pattern
+    # Example:
+    #   call me hareesh
+    # ---------------------------------------------------------
+
     match = re.search(
         r"\b(?:call me|contact me|callback|call back)\s+([A-Za-z][A-Za-z' -]{1,48})\b",
-        str(raw_value or ""),
+        raw,
         flags=re.IGNORECASE,
     )
+
     if not match:
         return None
 
-    candidate = match.group(1).strip(" .,!?")
+    candidate = (
+        match.group(1)
+        .strip(" .,!?")
+    )
+
     candidate = re.sub(
         r"\b(?:today|tomorrow|morning|afternoon|evening|night|please|pls)\b.*$",
         "",
@@ -87,14 +124,38 @@ def _extract_trigger_name(raw_value: str) -> str | None:
         flags=re.IGNORECASE,
     ).strip(" .,!?")
 
-    if not candidate or len(candidate.split()) > 3:
+    if (
+        not candidate
+        or len(candidate.split()) > 3
+    ):
         return None
 
-    if not extraction_engine._is_valid_name_candidate(candidate):
+    normalized_candidate = (
+        candidate.casefold()
+    )
+
+    # ---------------------------------------------------------
+    # reject invalid captures
+    # ---------------------------------------------------------
+
+    invalid_candidates = {
+        "me",
+        "call me",
+        "contact me",
+        "callback",
+        "call back",
+        "reach me",
+    }
+
+    if normalized_candidate in invalid_candidates:
+        return None
+
+    if not extraction_engine._is_valid_name_candidate(
+        candidate
+    ):
         return None
 
     return candidate.title()
-
 
 def _has_initial_lead_detail(raw_value: str) -> bool:
     return bool(

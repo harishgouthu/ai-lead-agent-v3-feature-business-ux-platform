@@ -245,17 +245,28 @@ async def _handle_lead_fsm(
         return fsm_state, context_data
 
     if fsm_state == LeadFSMState.captured:
-        # Reset to collecting so returning user can update info
-        fsm_state = LeadFSMState.collecting
 
-        # Clear fields so FSM collects fresh
+        # Only reset if 5 minutes passed since capture
+        captured_at = context_data.get("captured_at")
+        if captured_at:
+            try:
+                captured_dt = datetime.fromisoformat(str(captured_at))
+                elapsed = (utcnow() - captured_dt).total_seconds()
+                if elapsed < 300:  # 5 minutes
+                    session.context_data = context_data
+                    session.lead_fsm_state = fsm_state
+                    return fsm_state, context_data
+            except Exception:
+                pass
+
+        # Reset to collecting for returning user
+        fsm_state = LeadFSMState.collecting
         context_data["lead_data"] = {}
         context_data["next_field"] = None
         context_data["retry_count"] = 0
         context_data.pop("validation_error", None)
         context_data.pop("last_invalid_value", None)
         context_data.pop("last_requested_field", None)
-        # Keep captured_lead_id so we UPDATE instead of INSERT later
 
         logger.info(
             "fsm_returning_lead_restart",
@@ -1323,6 +1334,7 @@ async def _handle_lead_fsm(
                 lead_data,
                 required_fields,
         ):
+            context_data["captured_at"] = utcnow().isoformat()
             # -------------------------------------------------------
             # UPDATE existing lead if returning user
             # -------------------------------------------------------

@@ -40,6 +40,7 @@ from app.services.lead_fsm.policies import (
 from app.services.orchestration.helpers.guards import is_fsm_interrupting_question
 from app.services.orchestration.helpers.lead import get_required_fields, is_lead_complete
 from app.services.orchestration.helpers.normalization import normalize_phone
+from app.services.orchestrator import _redact_scalar
 from app.services.policies.lead_policy import should_trigger_lead_flow, looks_like_requirement_or_buying_signal
 
 logger = logging.getLogger(__name__)
@@ -583,8 +584,9 @@ async def _handle_lead_fsm(
             ).total_seconds()
 
             # 60 minutes timeout
+
             if (
-                    elapsed < 300
+                    elapsed_seconds > 3600
                     and not any(
                 phrase in normalized_message
                 for phrase in EXPLICIT_LEAD_PHRASES
@@ -1130,20 +1132,29 @@ async def _handle_lead_fsm(
         # -------------------------------------------------------------
         # INVALID PHONE RESPONSE
         # -------------------------------------------------------------
-
-        digit_count = len(
-            re.findall(r"\d", raw_value)
-        )
+        # -------------------------------------------------------------
+        # INVALID PHONE RESPONSE
+        #
+        # IMPORTANT:
+        # Use extraction engine as authoritative source.
+        #
+        # Prevents:
+        # - repeated phone asking
+        # - stale invalid_phone loops
+        # - formatted phone rejection
+        # - multilingual phone issues
+        # -------------------------------------------------------------
 
         if (
                 current_next_field == "phone"
                 and raw_value
-                and digit_count < 10
+                and not extracted.phone
                 and not is_fsm_interrupting_question(
             intent,
             raw_value,
         )
         ):
+
             retry_count += 1
 
             context_data["retry_count"] = (
@@ -1152,6 +1163,14 @@ async def _handle_lead_fsm(
 
             context_data["validation_error"] = (
                 "invalid_phone"
+            )
+
+            context_data["last_invalid_value"] = (
+                raw_value
+            )
+
+            context_data["last_requested_field"] = (
+                current_next_field
             )
 
             logger.warning(
@@ -1179,11 +1198,20 @@ async def _handle_lead_fsm(
                     None,
                 )
 
+                context_data.pop(
+                    "last_invalid_value",
+                    None,
+                )
+
+                context_data.pop(
+                    "last_requested_field",
+                    None,
+                )
+
             session.context_data = context_data
             session.lead_fsm_state = fsm_state
 
             return fsm_state, context_data
-
 
         # ---------------------------------------------------------------------
         # PHONE EXTRACTION
@@ -1196,13 +1224,38 @@ async def _handle_lead_fsm(
             )
 
             if normalized_phone:
-
                 previous_phone = lead_data.get(
                     "phone"
                 )
 
                 lead_data["phone"] = (
                     normalized_phone
+                )
+
+                # -------------------------------------------------
+                # CRITICAL FIX:
+                # CLEAR STALE PHONE VALIDATION STATE
+                #
+                # Prevent:
+                # validation_error=invalid_phone
+                # surviving after valid phone capture.
+                # -------------------------------------------------
+
+                context_data["retry_count"] = 0
+
+                context_data.pop(
+                    "validation_error",
+                    None,
+                )
+
+                context_data.pop(
+                    "last_invalid_value",
+                    None,
+                )
+
+                context_data.pop(
+                    "last_requested_field",
+                    None,
                 )
 
                 logger.info(
@@ -1213,6 +1266,7 @@ async def _handle_lead_fsm(
                         "new_phone": normalized_phone,
                     },
                 )
+
 
         # ---------------------------------------------------------------------
         # INVALID NAME FILTERS
@@ -1434,7 +1488,11 @@ async def _handle_lead_fsm(
                 not in INVALID_REQUIREMENTS
                 and not is_phone_like
                 and not is_same_as_name
-                and len(requirement_candidate.split()) >= 1
+                and (
+                len(requirement_candidate.split()) >= 3
+                or looks_like_requirement_or_buying_signal(
+            requirement_candidate)
+        )
         ):
 
             existing_requirement = str(

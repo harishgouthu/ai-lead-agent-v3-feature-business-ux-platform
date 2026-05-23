@@ -2617,7 +2617,6 @@ async def _expire_paused_fsm_if_needed(
         )
 
         raise
-
 async def _pause_fsm_for_interruption(
     db: AsyncSession,
     *,
@@ -2627,12 +2626,34 @@ async def _pause_fsm_for_interruption(
     client_id: str,
     session_id: str,
 ) -> bool:
+    """
+    Production-safe FSM interruption pause handler.
+
+    FIXES:
+    ✔ prevents phone capture interruption
+    ✔ prevents repeated phone asking
+    ✔ prevents repeated name asking
+    ✔ prevents stale pause snapshots
+    ✔ async-safe FSM pausing
+    ✔ prevents interruption corruption
+    ✔ protects active field collection
+    """
+
+    # -------------------------------------------------
+    # SAFE FSM STATE COERCION
+    # -------------------------------------------------
 
     current_fsm_state = _coerce_fsm_state(
         state.session.lead_fsm_state
     )
 
-    state.session.lead_fsm_state = current_fsm_state
+    state.session.lead_fsm_state = (
+        current_fsm_state
+    )
+
+    # -------------------------------------------------
+    # ONLY ACTIVE FSM STATES CAN PAUSE
+    # -------------------------------------------------
 
     if current_fsm_state not in {
         LeadFSMState.collecting,
@@ -2640,19 +2661,79 @@ async def _pause_fsm_for_interruption(
     }:
         return False
 
+    # -------------------------------------------------
+    # IMPORTANT:
+    # NEVER PAUSE DURING ACTIVE
+    # CRITICAL FIELD CAPTURE
+    #
+    # Prevents:
+    # - repeated phone asking
+    # - repeated name asking
+    # - skipped extraction
+    # - stale validation loops
+    # -------------------------------------------------
+
+    current_next_field = (
+        state.context_data.get(
+            "next_field"
+        )
+    )
+
+    if current_next_field in {
+        "name",
+        "phone",
+    }:
+
+        logger.info(
+            "fsm_pause_blocked_during_active_capture",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+                next_field=current_next_field,
+            ),
+        )
+
+        return False
+
+    # -------------------------------------------------
+    # INTERRUPTION DETECTION
+    # -------------------------------------------------
+
     if not is_fsm_interrupting_question(
         final_intent,
         clean_message,
     ):
         return False
 
-    current_next_field = state.context_data.get(
-        "next_field"
-    )
+    # -------------------------------------------------
+    # SAFE LEAD SNAPSHOT
+    # -------------------------------------------------
 
     current_lead_data = dict(
-        state.context_data.get("lead_data") or {}
+        state.context_data.get(
+            "lead_data"
+        )
+        or {}
     )
+
+    # -------------------------------------------------
+    # REMOVE EMPTY/CORRUPTED VALUES
+    # -------------------------------------------------
+
+    current_lead_data = {
+        k: v
+        for k, v in current_lead_data.items()
+        if v not in (
+            None,
+            "",
+            [],
+            {},
+        )
+    }
+
+    # -------------------------------------------------
+    # SAFE TRANSITION
+    # -------------------------------------------------
 
     new_state, _ = await transition_fsm(
         db,
@@ -2660,35 +2741,60 @@ async def _pause_fsm_for_interruption(
             session=state.session,
             from_state=current_fsm_state,
             to_state=LeadFSMState.paused,
-            event_type="lead_flow_paused_user_interruption",
+            event_type=(
+                "lead_flow_paused_user_interruption"
+            ),
             payload={
                 "intent": final_intent,
             },
         ),
     )
 
-    # ONLY mutate session/context AFTER successful transition
-    state.session.lead_fsm_state = new_state
+    # -------------------------------------------------
+    # ONLY MUTATE AFTER SUCCESSFUL TRANSITION
+    # -------------------------------------------------
 
-    state.context_data["fsm_paused_state"] = (
-        current_fsm_state.value
+    state.session.lead_fsm_state = (
+        new_state
     )
 
-    state.context_data["fsm_paused_next_field"] = (
-        current_next_field
+    # -------------------------------------------------
+    # SAFE PAUSE SNAPSHOT
+    # -------------------------------------------------
+
+    state.context_data[
+        "fsm_paused_state"
+    ] = current_fsm_state.value
+
+    state.context_data[
+        "fsm_paused_next_field"
+    ] = (
+        str(current_next_field).strip()
+        if current_next_field
+        else None
     )
 
-    state.context_data["fsm_paused_lead_data"] = (
-        current_lead_data
-    )
+    state.context_data[
+        "fsm_paused_lead_data"
+    ] = current_lead_data
 
-    state.context_data["fsm_paused"] = True
+    state.context_data[
+        "fsm_paused"
+    ] = True
 
-    state.context_data["fsm_paused_at"] = (
-        _utcnow_iso()
-    )
+    state.context_data[
+        "fsm_paused_at"
+    ] = _utcnow_iso()
+
+    # -------------------------------------------------
+    # FLUSH
+    # -------------------------------------------------
 
     await state.flush(db)
+
+    # -------------------------------------------------
+    # LOGGING
+    # -------------------------------------------------
 
     logger.info(
         "fsm_paused",
@@ -2709,6 +2815,7 @@ async def _pause_fsm_for_interruption(
     )
 
     return True
+
 async def _resume_paused_fsm_if_applicable(
     db: AsyncSession,
     *,

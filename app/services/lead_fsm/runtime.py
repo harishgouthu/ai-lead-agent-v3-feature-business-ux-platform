@@ -37,7 +37,6 @@ from app.services.lead_fsm.policies import (
 from app.services.orchestration.helpers.guards import is_fsm_interrupting_question
 from app.services.orchestration.helpers.lead import get_required_fields, is_lead_complete
 from app.services.orchestration.helpers.normalization import normalize_phone
-from app.services.orchestrator import _utcnow_iso
 from app.services.policies.lead_policy import should_trigger_lead_flow, looks_like_requirement_or_buying_signal
 
 logger = logging.getLogger(__name__)
@@ -710,7 +709,7 @@ async def _handle_lead_fsm(
             },
         )
         context_data["fsm_started_at"] = (
-            _utcnow_iso()
+            utcnow().isoformat()
         )
 
         # ---------------------------------------------------------------------

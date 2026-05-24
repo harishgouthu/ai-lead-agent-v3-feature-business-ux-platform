@@ -5,6 +5,7 @@ import logging
 import re
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -253,44 +254,17 @@ async def _handle_lead_fsm(
 
     if fsm_state == LeadFSMState.captured:
 
-        # Only reset if 5 minutes passed since capture
-        captured_at = context_data.get("captured_at")
-        if captured_at:
-            try:
-                captured_dt = datetime.fromisoformat(str(captured_at))
-                elapsed = (utcnow() - captured_dt).total_seconds()
-                if elapsed < 300:  # 5 minutes
-                    session.context_data = context_data
-                    session.lead_fsm_state = fsm_state
-                    return fsm_state, context_data
-            except Exception:
-                pass
-
-
-        # Reset to collecting for returning user
         fsm_state = LeadFSMState.collecting
 
-        existing_lead_data = context_data.get(
-            "lead_data",
-            {}
+        context_data["lead_data"] = {}
+        context_data.pop(
+            "captured_lead_id",
+            None,
         )
 
-        remaining_missing = [
-            field
-            for field in required_fields
-            if not str(
-                existing_lead_data.get(field, "")
-            ).strip()
-        ]
-
-        context_data["next_field"] = (
-            remaining_missing[0]
-            if remaining_missing
-            else "confirm"
-        )
+        context_data["next_field"] = "name"
 
         context_data["retry_count"] = 0
-
         context_data.pop("validation_error", None)
         context_data.pop("last_invalid_value", None)
         context_data.pop("last_requested_field", None)
@@ -301,7 +275,6 @@ async def _handle_lead_fsm(
             "fsm_returning_lead_restart",
             extra={
                 "session_id": str(session.id),
-                "captured_lead_id": context_data.get("captured_lead_id"),
             },
         )
 
@@ -447,6 +420,7 @@ async def _handle_lead_fsm(
 
 
                 context_data["next_field"] = None
+                context_data["lead_data"] = {}
                 context_data["retry_count"] = 0
 
                 context_data.pop(
@@ -708,9 +682,7 @@ async def _handle_lead_fsm(
             None,
         )
 
-        # ---------------------------------------------------------------------
-        # DETERMINE INITIAL NEXT FIELD
-        # ---------------------------------------------------------------------
+
 
         # ---------------------------------------------------------------------
         # PRE-START ENTITY EXTRACTION
@@ -974,26 +946,68 @@ async def _handle_lead_fsm(
                 "last_requested_field",
                 None,
             )
+
+        # ---------------------------------------------------------------------
+        # PHONE EXTRACTION
+        # ---------------------------------------------------------------------
+
+        if extracted.phone:
+
+            normalized_phone = normalize_phone(
+                extracted.phone
+            )
+
+            if normalized_phone:
+                previous_phone = lead_data.get(
+                    "phone"
+                )
+
+                lead_data["phone"] = (
+                    normalized_phone
+                )
+
+                # -------------------------------------------------
+                # CRITICAL FIX:
+                # CLEAR STALE PHONE VALIDATION STATE
+                #
+                # Prevent:
+                # validation_error=invalid_phone
+                # surviving after valid phone capture.
+                # -------------------------------------------------
+
+                context_data["retry_count"] = 0
+
+                context_data.pop(
+                    "validation_error",
+                    None,
+                )
+
+                context_data.pop(
+                    "last_invalid_value",
+                    None,
+                )
+
+                context_data.pop(
+                    "last_requested_field",
+                    None,
+                )
+
+                logger.info(
+                    "fsm_phone_captured",
+                    extra={
+                        "session_id": str(session.id),
+                        "previous_phone": previous_phone,
+                        "new_phone": normalized_phone,
+                    },
+                )
         # -------------------------------------------------------------
         # INVALID PHONE RESPONSE
-        # -------------------------------------------------------------
-        # -------------------------------------------------------------
-        # INVALID PHONE RESPONSE
-        #
-        # IMPORTANT:
-        # Use extraction engine as authoritative source.
-        #
-        # Prevents:
-        # - repeated phone asking
-        # - stale invalid_phone loops
-        # - formatted phone rejection
-        # - multilingual phone issues
         # -------------------------------------------------------------
 
         if (
                 current_next_field == "phone"
                 and raw_value
-                and not extracted.phone
+                and not lead_data.get("phone")
                 and not is_fsm_interrupting_question(
             intent,
             raw_value,
@@ -1058,64 +1072,9 @@ async def _handle_lead_fsm(
 
             return fsm_state, context_data
 
-        # ---------------------------------------------------------------------
-        # PHONE EXTRACTION
-        # ---------------------------------------------------------------------
-
-        if extracted.phone:
-
-            normalized_phone = normalize_phone(
-                extracted.phone
-            )
-
-            if normalized_phone:
-                previous_phone = lead_data.get(
-                    "phone"
-                )
-
-                lead_data["phone"] = (
-                    normalized_phone
-                )
-
-                # -------------------------------------------------
-                # CRITICAL FIX:
-                # CLEAR STALE PHONE VALIDATION STATE
-                #
-                # Prevent:
-                # validation_error=invalid_phone
-                # surviving after valid phone capture.
-                # -------------------------------------------------
-
-                context_data["retry_count"] = 0
-
-                context_data.pop(
-                    "validation_error",
-                    None,
-                )
-
-                context_data.pop(
-                    "last_invalid_value",
-                    None,
-                )
-
-                context_data.pop(
-                    "last_requested_field",
-                    None,
-                )
-
-                logger.info(
-                    "fsm_phone_captured",
-                    extra={
-                        "session_id": str(session.id),
-                        "previous_phone": previous_phone,
-                        "new_phone": normalized_phone,
-                    },
-                )
-
-
-        # ---------------------------------------------------------------------
-        # INVALID NAME FILTERS
-        # ---------------------------------------------------------------------
+# ---------------------------------------------------------------------
+# INVALID NAME FILTERS
+# ---------------------------------------------------------------------
 
         INVALID_BARE_NAME_VALUES = {
 
@@ -1454,26 +1413,93 @@ async def _handle_lead_fsm(
                 lead_data,
                 required_fields,
         ):
-            context_data["captured_at"] = utcnow().isoformat()
-            # -------------------------------------------------------
-            # UPDATE existing lead if returning user
-            # -------------------------------------------------------
-            captured_lead_id = context_data.get("captured_lead_id")
 
-            if captured_lead_id:
-                existing_lead = await db.get(Lead, captured_lead_id)
-                if existing_lead:
-                    existing_lead.name = lead_data.get("name", existing_lead.name)
-                    existing_lead.phone = lead_data.get("phone", existing_lead.phone)
-                    existing_lead.requirement = lead_data.get("requirement", existing_lead.requirement)
-                    await db.flush()
-                    logger.info(
-                        "fsm_existing_lead_updated",
-                        extra={
-                            "session_id": str(session.id),
-                            "lead_id": captured_lead_id,
-                        },
+            context_data["captured_at"] = (
+                utcnow().isoformat()
+            )
+
+            # -------------------------------------------------------
+            # PRODUCTION-SAFE UPSERT LOGIC
+            #
+            # IMPORTANT:
+            # Update existing lead using phone number,
+            # NOT stale session state.
+            # -------------------------------------------------------
+
+            normalized_phone = normalize_phone(
+                lead_data.get("phone", "")
+            )
+            if not normalized_phone:
+                logger.warning(
+                    "fsm_missing_normalized_phone",
+                    extra={
+                        "session_id": str(session.id),
+                        "lead_data": lead_data,
+                    },
+                )
+
+                session.context_data = context_data
+                session.lead_fsm_state = fsm_state
+
+                return fsm_state, context_data
+
+            existing_lead = (
+                await db.execute(
+                    select(Lead).where(
+                        Lead.client_id == client.id,
+                        Lead.phone == normalized_phone,
                     )
+                )
+            ).scalars().first()
+
+            # -------------------------------------------------------
+            # UPDATE EXISTING LEAD
+            # -------------------------------------------------------
+
+            if existing_lead:
+
+                existing_lead.name = lead_data.get(
+                    "name",
+                    existing_lead.name,
+                )
+
+                existing_lead.phone = lead_data.get(
+                    "phone",
+                    existing_lead.phone,
+                )
+
+                existing_lead.requirement = lead_data.get(
+                    "requirement",
+                    existing_lead.requirement,
+                )
+
+                existing_lead.session_id = session.id
+
+                existing_lead.source = (
+                    session.channel
+                )
+
+                existing_lead.updated_at = utcnow()
+
+                await db.flush()
+
+                context_data["captured_lead_id"] = (
+                    str(existing_lead.id)
+                )
+
+                logger.info(
+                    "fsm_existing_lead_updated",
+                    extra={
+                        "session_id": str(session.id),
+                        "lead_id": str(existing_lead.id),
+                        "phone": normalized_phone,
+                    },
+                )
+
+            # -------------------------------------------------------
+            # CREATE NEW LEAD
+            # -------------------------------------------------------
+
             else:
 
                 new_lead = Lead(
@@ -1481,7 +1507,9 @@ async def _handle_lead_fsm(
                     session_id=session.id,
                     name=lead_data.get("name"),
                     phone=lead_data.get("phone"),
-                    requirement=lead_data.get("requirement"),
+                    requirement=lead_data.get(
+                        "requirement"
+                    ),
 
                     # IMPORTANT:
                     # Use REAL transport channel
@@ -1505,14 +1533,32 @@ async def _handle_lead_fsm(
                     extra={
                         "session_id": str(session.id),
                         "lead_id": str(new_lead.id),
+                        "phone": normalized_phone,
                     },
                 )
 
+            # -------------------------------------------------------
+            # RESET VALIDATION STATE
+            # -------------------------------------------------------
+
             context_data["next_field"] = None
+
             context_data["retry_count"] = 0
-            context_data.pop("validation_error", None)
-            context_data.pop("last_invalid_value", None)
-            context_data.pop("last_requested_field", None)
+
+            context_data.pop(
+                "validation_error",
+                None,
+            )
+
+            context_data.pop(
+                "last_invalid_value",
+                None,
+            )
+
+            context_data.pop(
+                "last_requested_field",
+                None,
+            )
 
             logger.info(
                 "fsm_auto_capture_completed",
@@ -1522,6 +1568,10 @@ async def _handle_lead_fsm(
                 },
             )
 
+            # -------------------------------------------------------
+            # FSM TRANSITION
+            # -------------------------------------------------------
+
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
@@ -1530,7 +1580,9 @@ async def _handle_lead_fsm(
                     to_state=LeadFSMState.captured,
                     event_type="lead_auto_captured",
                     payload={
-                        "lead_keys": list(lead_data.keys())
+                        "lead_keys": list(
+                            lead_data.keys()
+                        )
                     },
                 ),
             )

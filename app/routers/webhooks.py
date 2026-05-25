@@ -262,6 +262,7 @@ async def whatsapp_webhook(
                         message=body,
                         session_external_id=external_id,
                         channel=ChannelEnum.whatsapp,
+                        platform_message_id=message_id,
                     )
 
                     # ✅ send reply using tenant-specific credentials

@@ -48,6 +48,7 @@ from app.services.orchestration.helpers.guards import (
     is_greeting_only,
     is_soft_cta_consent_message,
 )
+from app.services.orchestration.helpers.lead import get_required_fields
 from app.services.orchestration.helpers.normalization import (
     normalize_intent,
     normalize_phone,
@@ -120,6 +121,18 @@ _DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS = 8
 _DEFAULT_ASSISTANT_DEDUPE_WINDOW_SECONDS = 90
 _DEFAULT_MAX_ASSISTANT_RESPONSE_CHARS = 12000
 _INVALID_TEXT_RESPONSES = {"none", "null", "undefined"}
+_FSM_PAUSE_CONTEXT_KEYS = (
+    "fsm_paused",
+    "fsm_paused_state",
+    "fsm_paused_next_field",
+    "fsm_paused_lead_data",
+    "fsm_paused_at",
+)
+_ACTIVE_REQUIRED_CAPTURE_FIELDS = {
+    "name",
+    "phone",
+    "requirement",
+}
 
 
 @dataclass(slots=True)
@@ -222,10 +235,6 @@ class OrchestrationState:
             # -------------------------------------------------
 
             PROTECTED_KEYS = {
-                "fsm_paused",
-                "fsm_paused_state",
-                "fsm_paused_next_field",
-                "fsm_paused_at",
                 "captured_at",
             }
 
@@ -400,6 +409,21 @@ class OrchestrationState:
             latest_lead_data
         )
 
+        if not bool(current_context.get("fsm_paused")):
+            for key in _FSM_PAUSE_CONTEXT_KEYS:
+                latest_context.pop(key, None)
+
+            if "fsm_paused" in current_context:
+                latest_context["fsm_paused"] = False
+
+        if not current_context.get("validation_error"):
+            for key in (
+                "validation_error",
+                "last_invalid_value",
+                "last_requested_field",
+            ):
+                latest_context.pop(key, None)
+
         # -------------------------------------------------
         # SAFE CONTEXT MERGE
         #
@@ -516,31 +540,116 @@ def _is_fsm_pause_expired(context_data: Mapping[str, Any], timeout_minutes: int)
     return age_seconds > max(1, int(timeout_minutes or 30)) * 60
 
 
+def _has_pause_metadata(
+    context_data: Mapping[str, Any] | None,
+) -> bool:
+    data = context_data if isinstance(context_data, Mapping) else {}
+    return any(bool(data.get(key)) for key in _FSM_PAUSE_CONTEXT_KEYS)
+
+
+def _is_authoritatively_paused(
+    state: OrchestrationState,
+) -> bool:
+    return (
+        _coerce_fsm_state(state.session.lead_fsm_state)
+        == LeadFSMState.paused
+        and bool(state.context_data.get("fsm_paused"))
+    )
+
+
+def _clear_stale_pause_metadata(
+    state: OrchestrationState,
+    *,
+    reason: str,
+    client_id: str | None = None,
+    session_id: str | None = None,
+) -> bool:
+    if not _has_pause_metadata(state.context_data):
+        return False
+
+    for key in _FSM_PAUSE_CONTEXT_KEYS:
+        state.context_data.pop(key, None)
+
+    state.context_data["fsm_paused"] = False
+    state.persist()
+
+    logger.warning(
+        "fsm_stale_pause_metadata_cleared",
+        extra=_log_extra(
+            client_id=client_id,
+            session_id=session_id,
+            reason=reason,
+            fsm_state=getattr(
+                _coerce_fsm_state(state.session.lead_fsm_state),
+                "value",
+                state.session.lead_fsm_state,
+            ),
+            next_field=state.context_data.get("next_field"),
+        ),
+    )
+
+    return True
+
+
+def _clear_invalid_active_capture_validation(
+    state: OrchestrationState,
+    *,
+    required_fields: Sequence[str] | None = None,
+    client_id: str | None = None,
+    session_id: str | None = None,
+) -> bool:
+    next_field = state.context_data.get("next_field")
+    if next_field not in _ACTIVE_REQUIRED_CAPTURE_FIELDS:
+        return False
+
+    lead_data = state.context_data.get("lead_data")
+    if not isinstance(lead_data, Mapping):
+        return False
+
+    if not str(lead_data.get(next_field, "") or "").strip():
+        return False
+
+    stale_error = state.context_data.get("validation_error")
+    stale_retry_count = state.context_data.get("retry_count")
+
+    state.context_data["retry_count"] = 0
+    state.context_data.pop("validation_error", None)
+    state.context_data.pop("last_invalid_value", None)
+    state.context_data.pop("last_requested_field", None)
+    remaining_missing = [
+        field
+        for field in list(required_fields or [])
+        if not str(lead_data.get(field, "") or "").strip()
+    ]
+    state.context_data["next_field"] = (
+        remaining_missing[0]
+        if remaining_missing
+        else None
+    )
+
+    logger.warning(
+        "fsm_stale_validation_state_cleared",
+        extra=_log_extra(
+            client_id=client_id,
+            session_id=session_id,
+            field=next_field,
+            validation_error=stale_error,
+            retry_count=stale_retry_count,
+        ),
+    )
+
+    return True
+
+
 def _clear_paused_fsm_context(
     context_data: dict[str, Any],
 ) -> dict[str, Any]:
 
     context_data["fsm_paused"] = False
 
-    context_data.pop(
-        "fsm_paused_state",
-        None,
-    )
-
-    context_data.pop(
-        "fsm_paused_next_field",
-        None,
-    )
-
-    context_data.pop(
-        "fsm_paused_lead_data",
-        None,
-    )
-
-    context_data.pop(
-        "fsm_paused_at",
-        None,
-    )
+    for key in _FSM_PAUSE_CONTEXT_KEYS:
+        if key != "fsm_paused":
+            context_data.pop(key, None)
 
     context_data.pop(
         "next_field",
@@ -1579,9 +1688,7 @@ def cleanup_transient_context(
         for key in (
             "validation_error",
             "retry_count",
-            "fsm_paused_state",
-            "fsm_paused_next_field",
-            "fsm_paused_at",
+            *_FSM_PAUSE_CONTEXT_KEYS,
         ):
             cleaned.pop(key, None)
 
@@ -1898,16 +2005,11 @@ async def _persist_user_message(
     # IDEMPOTENCY KEY
     # -------------------------------------------------
 
-    message_nonce = str(
-        time.time_ns()
-    )
-
     idempotency_source = "\x1f".join(
         [
             "user_message",
             session_id,
             normalized_fingerprint,
-            message_nonce,
         ]
     )
 
@@ -2370,6 +2472,13 @@ async def _pause_fsm_for_interruption(
     }:
         return False
 
+    _clear_stale_pause_metadata(
+        state,
+        reason="active_fsm_state",
+        client_id=client_id,
+        session_id=session_id,
+    )
+
     # -------------------------------------------------
     # IMPORTANT:
     # NEVER PAUSE DURING ACTIVE
@@ -2388,10 +2497,7 @@ async def _pause_fsm_for_interruption(
         )
     )
 
-    if current_next_field in {
-        "name",
-        "phone",
-    }:
+    if current_next_field in _ACTIVE_REQUIRED_CAPTURE_FIELDS:
 
         logger.info(
             "fsm_pause_blocked_during_active_capture",
@@ -2400,6 +2506,13 @@ async def _pause_fsm_for_interruption(
                 session_id=session_id,
                 next_field=current_next_field,
             ),
+        )
+
+        _clear_stale_pause_metadata(
+            state,
+            reason="pause_blocked_active_capture",
+            client_id=client_id,
+            session_id=session_id,
         )
 
         return False
@@ -2869,6 +2982,73 @@ async def _run_fsm_stage(
         session_id=session_id,
     )
 
+    current_fsm_state = _coerce_fsm_state(
+        state.session.lead_fsm_state
+    )
+
+    state.session.lead_fsm_state = current_fsm_state
+
+    if (
+        not _is_authoritatively_paused(state)
+        and _has_pause_metadata(state.context_data)
+    ):
+        _clear_stale_pause_metadata(
+            state,
+            reason="non_authoritative_pause_before_fsm",
+            client_id=client_id,
+            session_id=session_id,
+        )
+
+    if (
+        current_fsm_state == LeadFSMState.paused
+        and not bool(state.context_data.get("fsm_paused"))
+    ):
+        recovered_state = (
+            LeadFSMState.collecting
+            if (
+                state.context_data.get("next_field")
+                or state.context_data.get("lead_data")
+            )
+            else LeadFSMState.idle
+        )
+
+        try:
+            transitioned_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=state.session,
+                    from_state=LeadFSMState.paused,
+                    to_state=recovered_state,
+                    event_type="fsm_non_authoritative_pause_repaired",
+                    payload={
+                        "next_field": state.context_data.get("next_field"),
+                        "lead_data_keys": list(
+                            (
+                                state.context_data.get("lead_data")
+                                if isinstance(
+                                    state.context_data.get("lead_data"),
+                                    Mapping,
+                                )
+                                else {}
+                            ).keys()
+                        ),
+                    },
+                ),
+            )
+            state.session.lead_fsm_state = transitioned_state
+        except InvalidFSMTransitionError:
+            state.session.lead_fsm_state = recovered_state
+
+        logger.warning(
+            "fsm_non_authoritative_pause_state_repaired",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+                recovered_state=recovered_state.value,
+                next_field=state.context_data.get("next_field"),
+            ),
+        )
+
     fsm_paused_for_retrieval = (
         await _pause_fsm_for_interruption(
             db,
@@ -2894,13 +3074,30 @@ async def _run_fsm_stage(
         )
 
         fsm_paused_for_retrieval = (
-            bool(
-                state.context_data.get(
-                    "fsm_paused"
-                )
-            )
+            _is_authoritatively_paused(state)
             and not resumed
         )
+
+    current_fsm_state = _coerce_fsm_state(
+        state.session.lead_fsm_state
+    )
+
+    if (
+        current_fsm_state in {
+            LeadFSMState.collecting,
+            LeadFSMState.confirming,
+        }
+        and state.context_data.get("next_field")
+        in _ACTIVE_REQUIRED_CAPTURE_FIELDS
+        and fsm_paused_for_retrieval
+    ):
+        _clear_stale_pause_metadata(
+            state,
+            reason="active_capture_runtime_required",
+            client_id=client_id,
+            session_id=session_id,
+        )
+        fsm_paused_for_retrieval = False
 
     # ---------------------------------------------------------
     # PAUSED RETRIEVAL PROTECTION
@@ -3266,6 +3463,18 @@ async def _run_fsm_stage(
 
     state.replace(
         merged_fsm_context
+    )
+
+    if not merged_fsm_context.get("validation_error"):
+        state.context_data.pop("validation_error", None)
+        state.context_data.pop("last_invalid_value", None)
+        state.context_data.pop("last_requested_field", None)
+
+    _clear_invalid_active_capture_validation(
+        state,
+        required_fields=get_required_fields(client),
+        client_id=client_id,
+        session_id=session_id,
     )
 
     # ---------------------------------------------------------
@@ -4587,7 +4796,7 @@ async def process_chat_message(
                 session_external_id=session_external_id,
                 channel=channel,
                 clean_message=clean_message,
-                platform_message_id=None,
+                platform_message_id=platform_message_id,
             )
             fingerprint_prefix = request_fingerprint[:12]
 
@@ -4844,6 +5053,11 @@ async def process_chat_message(
                         "fsm_response_not_persisted",
                         response_chars=len(assistant_text),
                     )
+                transport_message = (
+                    assistant_text
+                    if assistant_inserted
+                    else ""
+                )
                 state.context_data = cleanup_transient_context(
                     state.context_data,
                     fsm_state=safe_fsm_state,
@@ -4857,7 +5071,7 @@ async def process_chat_message(
                 )
                 return ChatResponse(
                     session_id=session_id,
-                    message=assistant_text,
+                    message=transport_message,
                     intent=final_intent,
                     lead_fsm_state=safe_fsm_state,
                     retrieved_chunk_ids=[],

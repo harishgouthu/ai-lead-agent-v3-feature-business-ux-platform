@@ -68,7 +68,7 @@ async def _process_telegram_message(
                     message=text,
                     session_external_id=chat_id,
                     channel=ChannelEnum.telegram,
-                    platform_message_id=None,
+                    platform_message_id=message_id,
                 ),
                 timeout=25,
             )

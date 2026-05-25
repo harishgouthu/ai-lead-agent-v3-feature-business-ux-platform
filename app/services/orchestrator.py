@@ -2329,7 +2329,6 @@ async def _expire_paused_fsm_if_needed(
         required_fields = [
             "name",
             "phone",
-            "requirement",
         ]
 
         remaining_missing = [
@@ -2861,7 +2860,6 @@ async def _resume_paused_fsm_if_applicable(
     required_fields = [
         "name",
         "phone",
-        "requirement",
     ]
 
     remaining_missing = [

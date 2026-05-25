@@ -1,6 +1,7 @@
+from dataclasses import dataclass
 from typing import Any
 
-from app.db.models import Client
+from app.db.models import Client, Lead
 
 
 def is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> bool:
@@ -51,3 +52,10 @@ def get_required_fields(client: Client) -> list[str]:
         filtered.append("phone")
 
     return filtered
+
+
+@dataclass(slots=True)
+class LeadCaptureResult:
+    lead_id: int | None
+    is_repeat: bool | None
+    lead_row: Lead | None

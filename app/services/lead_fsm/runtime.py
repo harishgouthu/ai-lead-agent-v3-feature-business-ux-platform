@@ -39,7 +39,7 @@ from app.services.lead_fsm.policies import (
     YES_CONFIRMATIONS,
 )
 from app.services.orchestration.helpers.guards import is_fsm_interrupting_question
-from app.services.orchestration.helpers.lead import get_required_fields, is_lead_complete
+from app.services.orchestration.helpers.lead import get_required_fields, is_lead_complete, LeadCaptureResult
 from app.services.orchestration.helpers.normalization import normalize_phone
 
 from app.services.policies.lead_policy import should_trigger_lead_flow, looks_like_requirement_or_buying_signal
@@ -186,7 +186,7 @@ async def _handle_lead_fsm(
     client: Client,
     is_low_intent: bool = False,
     skip_llm_trigger: bool = False,
-) -> tuple[LeadFSMState, dict[str, Any]]:
+) -> tuple[LeadFSMState, dict[str, Any], LeadCaptureResult | None,]:
 
     # -------------------------------------------------------------------------
     # INITIAL STATE
@@ -209,6 +209,7 @@ async def _handle_lead_fsm(
     context_data: dict[str, Any] = (
         context.to_dict()
     )
+    lead_capture_result = None
 
     consent_granted = bool(
         context_data.get(
@@ -236,7 +237,11 @@ async def _handle_lead_fsm(
         session.context_data = context_data
         session.lead_fsm_state = fsm_state
 
-        return fsm_state, context_data
+        return (
+            fsm_state,
+            context_data,
+            lead_capture_result,
+        )
 
     # -------------------------------------------------------------------------
     # EARLY EXIT
@@ -250,7 +255,11 @@ async def _handle_lead_fsm(
         session.context_data = context_data
         session.lead_fsm_state = fsm_state
 
-        return fsm_state, context_data
+        return (
+            fsm_state,
+            context_data,
+            lead_capture_result,
+        )
 
     if fsm_state == LeadFSMState.captured:
 
@@ -295,7 +304,11 @@ async def _handle_lead_fsm(
         session.context_data = context_data
         session.lead_fsm_state = fsm_state
 
-        return fsm_state, context_data
+        return (
+            fsm_state,
+            context_data,
+            lead_capture_result,
+        )
 
     # -------------------------------------------------------------------------
     # SAFE GREETING HANDLING
@@ -326,7 +339,10 @@ async def _handle_lead_fsm(
         session.context_data = context_data
         session.lead_fsm_state = fsm_state
 
-        return fsm_state, context_data
+        return (
+            fsm_state,
+            context_data,
+            lead_capture_result,)
 
     # -------------------------------------------------------------------------
     # SAFE CONTEXT INITIALIZATION
@@ -923,7 +939,11 @@ async def _handle_lead_fsm(
             session.context_data = context_data
             session.lead_fsm_state = fsm_state
 
-            return fsm_state, context_data
+            return (
+                fsm_state,
+                context_data,
+                lead_capture_result,
+            )
 
         # ---------------------------------------------------------------------
         # RESET RETRIES AFTER VALID CAPTURE
@@ -1070,7 +1090,11 @@ async def _handle_lead_fsm(
             session.context_data = context_data
             session.lead_fsm_state = fsm_state
 
-            return fsm_state, context_data
+            return (
+                fsm_state,
+                context_data,
+                lead_capture_result,
+            )
 
 # ---------------------------------------------------------------------
 # INVALID NAME FILTERS
@@ -1433,7 +1457,11 @@ async def _handle_lead_fsm(
                 session.context_data = context_data
                 session.lead_fsm_state = fsm_state
 
-                return fsm_state, context_data
+                return (
+                    fsm_state,
+                    context_data,
+                    lead_capture_result,
+                )
 
             existing_lead = (
                 await db.execute(
@@ -1487,6 +1515,11 @@ async def _handle_lead_fsm(
                         "phone": normalized_phone,
                     },
                 )
+                lead_capture_result = LeadCaptureResult(
+                    lead_id=existing_lead.id,
+                    is_repeat=True,
+                    lead_row=existing_lead,
+                )
 
             # -------------------------------------------------------
             # CREATE NEW LEAD
@@ -1527,6 +1560,11 @@ async def _handle_lead_fsm(
                         "lead_id": str(new_lead.id),
                         "phone": normalized_phone,
                     },
+                )
+                lead_capture_result = LeadCaptureResult(
+                    lead_id=new_lead.id,
+                    is_repeat=False,
+                    lead_row=new_lead,
                 )
 
             # -------------------------------------------------------
@@ -1582,7 +1620,11 @@ async def _handle_lead_fsm(
             session.context_data = context_data
             session.lead_fsm_state = fsm_state
 
-            return fsm_state, context_data
+            return (
+                fsm_state,
+                context_data,
+                lead_capture_result,
+            )
     # ---------------------------------------------------------------------
     # NEXT FIELD DETERMINATION
     # ---------------------------------------------------------------------
@@ -1636,4 +1678,8 @@ async def _handle_lead_fsm(
         },
     )
 
-    return fsm_state, context_data
+    return (
+        fsm_state,
+        context_data,
+        lead_capture_result,
+    )

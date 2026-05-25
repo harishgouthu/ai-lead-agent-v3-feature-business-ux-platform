@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.encryption import decrypt_token
 from app.db.models import (
     ChannelEnum,
     ChatMessage,
@@ -22,7 +23,7 @@ from app.db.models import (
     Client,
     Lead,
     LeadFSMState,
-    MessageRole,
+    MessageRole, TelegramIntegration,
 )
 from app.schemas.chat import ChatResponse
 from app.services.analytics.processor import process_analytics_event
@@ -35,7 +36,6 @@ from app.services.conversation_intelligence import (
     TopicMemoryEngine,
     TrustEngine,
 )
-from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.intent.history import update_intent_history
 from app.services.lead_fsm.policies import NO_CONFIRMATIONS, YES_CONFIRMATIONS
 from app.services.lead_fsm.responses import build_fsm_assistant_response
@@ -73,6 +73,7 @@ from app.services.fsm import (
     transition_fsm,
     InvalidFSMTransitionError,
 )
+from app.services.telegram import get_telegram_service
 from app.services.utils.logging_utils import (
     _redact_scalar,
     _log_extra,
@@ -499,6 +500,7 @@ class FSMStageResult:
     lead_just_captured: bool
     fsm_paused_for_retrieval: bool
     returned_fsm_priority_response: bool = False
+    lead_capture_result: LeadCaptureResult | None = None
 
 
 @dataclass(slots=True)
@@ -3118,6 +3120,7 @@ async def _run_fsm_stage(
         return FSMStageResult(
             lead_just_captured=False,
             fsm_paused_for_retrieval=True,
+            lead_capture_result=None,
         )
 
     normalized_message = (
@@ -3190,7 +3193,8 @@ async def _run_fsm_stage(
 
         return FSMStageResult(
             lead_just_captured=False,
-            fsm_paused_for_retrieval=False,
+            fsm_paused_for_retrieval=True,
+            lead_capture_result=None,
         )
 
     existing_lead_data = dict(
@@ -3226,17 +3230,19 @@ async def _run_fsm_stage(
     # RUN FSM ENGINE
     # ---------------------------------------------------------
 
-    new_fsm_state, fsm_context = (
-        await _handle_lead_fsm(
-            db=db,
-            session=state.session,
-            message=clean_message,
-            intent=effective_intent,
-            intent_confidence=intent_confidence,
-            client=client,
-            is_low_intent=False,
-            skip_llm_trigger=is_noise_guard,
-        )
+    (
+        new_fsm_state,
+        fsm_context,
+        lead_capture_result,
+    ) = await _handle_lead_fsm(
+        db=db,
+        session=state.session,
+        message=clean_message,
+        intent=effective_intent,
+        intent_confidence=intent_confidence,
+        client=client,
+        is_low_intent=False,
+        skip_llm_trigger=is_noise_guard,
     )
 
     # ---------------------------------------------------------
@@ -3543,14 +3549,15 @@ async def _run_fsm_stage(
 
     return FSMStageResult(
         lead_just_captured=(
-            previous_fsm_state
-            != LeadFSMState.captured
-            and state.session.lead_fsm_state
-            == LeadFSMState.captured
+                previous_fsm_state
+                != LeadFSMState.captured
+                and state.session.lead_fsm_state
+                == LeadFSMState.captured
         ),
         fsm_paused_for_retrieval=(
             fsm_paused_for_retrieval
         ),
+        lead_capture_result=lead_capture_result,
     )
 async def _load_formatted_history(db: AsyncSession, *, session_id: str) -> list[str]:
     history_rows = (
@@ -3926,6 +3933,123 @@ async def _upsert_captured_lead(
         is_repeat=bool(row_data["is_repeat"]),
         lead_row=lead_row,
     )
+
+async def _notify_owner_about_captured_lead(
+    db: AsyncSession,
+    *,
+    client: Client,
+    session: ChatSession,
+    lead: Lead,
+    is_repeat: bool,
+    channel: ChannelEnum,
+) -> None:
+
+    title = (
+        "♻️ Existing Lead Updated"
+        if is_repeat
+        else "🆕 New Lead Captured"
+    )
+
+    lead_name = (
+        str(lead.name or "Unknown").strip()
+    )
+
+    lead_phone = (
+        str(lead.phone or "N/A").strip()
+    )
+
+    lead_requirement = (
+        str(
+            lead.requirement
+            or "Not provided"
+        ).strip()
+    )
+
+    owner_message = (
+        f"{title}\n\n"
+        f"👤 Name: {lead_name}\n"
+        f"📞 Phone: {lead_phone}\n"
+        f"📝 Requirement: {lead_requirement}\n\n"
+        f"📍 Source: {channel.value}"
+    )
+
+    try:
+
+        telegram_integration = await db.scalar(
+            select(TelegramIntegration)
+            .where(
+                TelegramIntegration.client_id
+                == client.id,
+                TelegramIntegration.is_active.is_(True),
+            )
+            .limit(1)
+        )
+
+        if (
+            telegram_integration
+            and telegram_integration.owner_chat_id
+            and telegram_integration.encrypted_bot_token
+        ):
+
+            token = decrypt_token(
+                telegram_integration.encrypted_bot_token
+            )
+
+            telegram = get_telegram_service(
+                token
+            )
+
+            await telegram.send_text(
+                chat_id=str(
+                    telegram_integration.owner_chat_id
+                ),
+                text=owner_message,
+            )
+
+            logger.info(
+                "telegram_owner_notification_sent",
+                extra=_log_extra(
+                    client_id=str(client.id),
+                    session_id=str(session.id),
+                    lead_id=str(lead.id),
+                    is_repeat=is_repeat,
+                    owner_chat_id=str(
+                        telegram_integration.owner_chat_id
+                    ),
+                ),
+            )
+
+        else:
+
+            logger.warning(
+                "telegram_owner_notification_skipped",
+                extra=_log_extra(
+                    client_id=str(client.id),
+                    session_id=str(session.id),
+                    lead_id=str(lead.id),
+                    has_integration=bool(
+                        telegram_integration
+                    ),
+                    has_owner_chat_id=bool(
+                        getattr(
+                            telegram_integration,
+                            "owner_chat_id",
+                            None,
+                        )
+                    ),
+                ),
+            )
+
+    except Exception:
+
+        logger.exception(
+            "telegram_owner_notification_failed",
+            extra=_log_extra(
+                client_id=str(client.id),
+                session_id=str(session.id),
+                lead_id=str(lead.id),
+            ),
+        )
 
 def _apply_intelligence_stage(
     *,
@@ -5081,21 +5205,141 @@ async def process_chat_message(
                     lead_data=state.context_data.get("lead_data", {}),
                 )
 
-            if (safe_fsm_state == LeadFSMState.captured
-                and fsm_result.lead_just_captured
+            if (
+                    safe_fsm_state == LeadFSMState.captured
+                    and fsm_result.lead_just_captured
             ):
+
                 stage = "lead_capture_finalization"
-                log_stage("lead_capture_finalization_started")
-                return await _handle_captured_lead(
-                    db,
-                    state=state,
-                    client_id=client_id,
+
+                log_stage(
+                    "lead_capture_finalization_started"
+                )
+
+                captured_lead_id = (
+                    state.context_data.get(
+                        "captured_lead_id"
+                    )
+                )
+
+                lead_capture_result = getattr(
+                    fsm_result,
+                    "lead_capture_result",
+                    None,
+                )
+
+                lead_row = None
+                is_repeat = False
+
+                if lead_capture_result:
+                    lead_row = getattr(
+                        lead_capture_result,
+                        "lead_row",
+                        None,
+                    )
+
+                    is_repeat = bool(
+                        getattr(
+                            lead_capture_result,
+                            "is_repeat",
+                            False,
+                        )
+                    )
+
+
+
+                # -------------------------------------------------
+                # SUCCESS RESPONSE
+                # -------------------------------------------------
+
+                assistant_text = _sanitize_assistant_text(
+                    (
+                        f"Thanks for sharing your details. "
+                        f"{client_name} will contact you shortly."
+                    ),
+                    fallback=SAFE_FALLBACK_MESSAGE,
+                    max_chars=max_response_chars,
+                )
+
+                assistant_inserted = (
+                    await _add_assistant_message_once(
+                        db,
+                        session_id=session_id,
+                        assistant_text=assistant_text,
+                        request_fingerprint=request_fingerprint,
+                        stage="lead_captured",
+                        dedupe_window_seconds=assistant_dedupe_window_seconds,
+                        max_chars=max_response_chars,
+                        allow_content_dedupe=False,
+                    )
+                )
+
+                transport_message = (
+                    assistant_text
+                    if assistant_inserted
+                    else ""
+                )
+
+                state.context_data = (
+                    cleanup_transient_context(
+                        state.context_data,
+                        fsm_state=safe_fsm_state,
+                    )
+                )
+
+                state.persist()
+
+                await _commit_shielded(db)
+
+                log_stage(
+                    "lead_capture_finalization_completed",
+                    lead_id=str(captured_lead_id),
+                    is_repeat=is_repeat,
+                    assistant_inserted=assistant_inserted,
+                )
+                # -------------------------------------------------
+                # OWNER NOTIFICATION
+                # -------------------------------------------------
+
+                if lead_row:
+
+                    try:
+
+                        await _notify_owner_about_captured_lead(
+                            db=db,
+                            client=client,
+                            session=state.session,
+                            lead=lead_row,
+                            is_repeat=is_repeat,
+                            channel=channel,
+                        )
+
+                    except Exception:
+
+                        logger.exception(
+                            "owner_notification_failed",
+                            extra=_log_extra(
+                                client_id=client_id,
+                                session_id=session_id,
+                                lead_id=str(
+                                    captured_lead_id
+                                ),
+                            ),
+                        )
+
+                return ChatResponse(
                     session_id=session_id,
-                    channel=channel,
-                    clean_message=clean_message,
-                    final_intent=final_intent,
-                    client_name=client_name,
-                    request_fingerprint=request_fingerprint,
+                    message=transport_message,
+                    intent=final_intent,
+                    lead_fsm_state=safe_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=[],
+                    is_lead_captured=True,
+                    lead_data=state.context_data.get(
+                        "lead_data",
+                        {},
+                    ),
                 )
 
             stage = "retrieval_stage"

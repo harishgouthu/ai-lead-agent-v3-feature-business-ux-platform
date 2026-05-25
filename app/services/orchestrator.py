@@ -1813,6 +1813,7 @@ def _should_skip_retrieval(
     )
 
     return False
+
 async def _persist_user_message(
     db: AsyncSession,
     *,
@@ -1897,11 +1898,16 @@ async def _persist_user_message(
     # IDEMPOTENCY KEY
     # -------------------------------------------------
 
+    message_nonce = str(
+        time.time_ns()
+    )
+
     idempotency_source = "\x1f".join(
         [
             "user_message",
             session_id,
             normalized_fingerprint,
+            message_nonce,
         ]
     )
 
@@ -1951,8 +1957,8 @@ async def _persist_user_message(
 
     if existing_message is not None:
 
-        logger.warning(
-            "duplicate_user_message_detected",
+        logger.info(
+            "duplicate_user_message_allowed",
             extra=_log_extra(
                 session_id=session_id,
                 fingerprint=(
@@ -1964,7 +1970,17 @@ async def _persist_user_message(
             ),
         )
 
-        return existing_message
+    else:
+
+        logger.info(
+            "user_message_new",
+            extra=_log_extra(
+                session_id=session_id,
+                fingerprint=(
+                    normalized_fingerprint[:12]
+                ),
+            ),
+        )
 
     # -------------------------------------------------
     # DATABASE INSERT

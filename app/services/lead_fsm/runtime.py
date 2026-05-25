@@ -965,15 +965,7 @@ async def _handle_lead_fsm(
                 lead_data["phone"] = (
                     normalized_phone
                 )
-
-                # -------------------------------------------------
-                # CRITICAL FIX:
-                # CLEAR STALE PHONE VALIDATION STATE
-                #
-                # Prevent:
-                # validation_error=invalid_phone
-                # surviving after valid phone capture.
-                # -------------------------------------------------
+                context_data["next_field"] = None
 
                 context_data["retry_count"] = 0
 
@@ -1004,10 +996,17 @@ async def _handle_lead_fsm(
         # INVALID PHONE RESPONSE
         # -------------------------------------------------------------
 
+        normalized_candidate_phone = None
+
+        if extracted.phone:
+            normalized_candidate_phone = normalize_phone(
+                extracted.phone
+            )
+
         if (
                 current_next_field == "phone"
                 and raw_value
-                and not lead_data.get("phone")
+                and not normalized_candidate_phone
                 and not is_fsm_interrupting_question(
             intent,
             raw_value,
@@ -1417,14 +1416,6 @@ async def _handle_lead_fsm(
             context_data["captured_at"] = (
                 utcnow().isoformat()
             )
-
-            # -------------------------------------------------------
-            # PRODUCTION-SAFE UPSERT LOGIC
-            #
-            # IMPORTANT:
-            # Update existing lead using phone number,
-            # NOT stale session state.
-            # -------------------------------------------------------
 
             normalized_phone = normalize_phone(
                 lead_data.get("phone", "")

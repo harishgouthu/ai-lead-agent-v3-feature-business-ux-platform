@@ -898,7 +898,10 @@ class Lead(Base):
     )
 
     # 🔥 CORE DATA
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    name: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True
+    )
 
     phone: Mapped[str] = mapped_column(
         String(64),
@@ -908,7 +911,10 @@ class Lead(Base):
 
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
-    requirement: Mapped[str] = mapped_column(Text, nullable=False)
+    requirement: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
 
     # 🔥 SOURCE TRACKING
     source: Mapped[ChannelEnum] = mapped_column(

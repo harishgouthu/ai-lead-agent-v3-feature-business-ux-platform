@@ -265,7 +265,14 @@ async def _handle_lead_fsm(
 
         fsm_state = LeadFSMState.collecting
 
-        context_data["lead_data"] = {}
+        existing_lead_data = dict(
+            context_data.get("lead_data") or {}
+        )
+
+        context_data["lead_data"] = {
+            "name": existing_lead_data.get("name"),
+            "phone": existing_lead_data.get("phone"),
+        }
         context_data.pop(
             "confirmed_fields",
             None,
@@ -858,9 +865,6 @@ async def _handle_lead_fsm(
             "thank you",
         }
 
-        current_next_field = context_data.get(
-            "next_field"
-        )
 
         normalized_response = (
             normalized_message.casefold()
@@ -875,7 +879,7 @@ async def _handle_lead_fsm(
         )
 
         if (
-                current_next_field
+                context_data.get("next_field") == "phone"
                 and normalized_response
                 in INVALID_FIELD_RESPONSES
                 and not has_meaningful_capture

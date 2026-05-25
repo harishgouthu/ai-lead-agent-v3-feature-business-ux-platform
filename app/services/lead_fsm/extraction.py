@@ -18,8 +18,16 @@ class LeadExtractionEngine:
     ]
 
     def extract_phone(self, raw_message: str, normalize_phone) -> str | None:
-        m = re.search(r"(?:\+?\d[\d\s\-]{8,14}\d)", raw_message or "")
-        return normalize_phone(m.group()) if m else None
+
+        m = re.search(
+            r"(?:\+?\d[\d\s\-]{8,14}\d)",
+            raw_message or "",
+        )
+
+        if not m:
+            return None
+
+        return m.group().strip()
 
     def extract_name(
             self,

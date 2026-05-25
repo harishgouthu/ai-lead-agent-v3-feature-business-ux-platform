@@ -1005,7 +1005,8 @@ async def _handle_lead_fsm(
 
         if (
                 current_next_field == "phone"
-                and raw_value
+                and raw_value.strip()
+                and len(raw_value.strip()) >= 5
                 and not normalized_candidate_phone
                 and not is_fsm_interrupting_question(
             intent,

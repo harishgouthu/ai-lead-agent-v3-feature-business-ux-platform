@@ -356,6 +356,10 @@ async def _handle_lead_fsm(
         "lead_data",
         {},
     )
+    context_data.setdefault(
+        "confirmed_fields",
+        {},
+    )
 
     if not isinstance(
         context_data["lead_data"],
@@ -1607,6 +1611,11 @@ async def _handle_lead_fsm(
             context_data["next_field"] = None
 
             context_data["retry_count"] = 0
+
+            context_data.pop(
+                "confirmed_fields",
+                None,
+            )
 
 
             context_data.pop(

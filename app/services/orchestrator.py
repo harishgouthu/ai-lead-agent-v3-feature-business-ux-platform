@@ -5136,10 +5136,17 @@ async def process_chat_message(
                 fsm_paused_for_retrieval=fsm_result.fsm_paused_for_retrieval,
             )
 
-            if safe_fsm_state in {
+            current_next_field = state.context_data.get(
+                "next_field"
+            )
+
+            if (
+                    safe_fsm_state in {
                 LeadFSMState.collecting,
                 LeadFSMState.confirming,
-            }:
+            }
+                    and current_next_field
+            ):
                 stage = "fsm_response_persistence"
                 state.context_data.pop(
                     "awaiting_soft_cta_consent",

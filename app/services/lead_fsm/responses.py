@@ -51,12 +51,37 @@ def build_fsm_assistant_response(
             or {}
         )
 
-        next_field = str(
-            context_data.get(
-                "next_field"
-            )
-            or "name"
-        ).strip().lower()
+        raw_next_field = context_data.get(
+            "next_field"
+        )
+
+        next_field = (
+            str(raw_next_field).strip().lower()
+            if raw_next_field is not None
+            else None
+        )
+        # -------------------------------------------------
+        # SELF-HEALING FSM SAFETY
+        # -------------------------------------------------
+
+        if (
+                next_field == "name"
+                and lead_data.get("name")
+        ):
+            next_field = "phone"
+
+        if (
+                next_field == "phone"
+                and lead_data.get("phone")
+        ):
+            next_field = "confirm"
+
+        if (
+                not next_field
+                and lead_data.get("name")
+                and lead_data.get("phone")
+        ):
+            return None
 
         user_name = str(
             lead_data.get(
@@ -136,6 +161,23 @@ def build_fsm_assistant_response(
         # ---------------------------------------------
         # FINAL SAFE FALLBACK
         # ---------------------------------------------
+
+        if (
+                lead_data.get("name")
+                and not lead_data.get("phone")
+        ):
+            return (
+                f"Thanks {user_name}, "
+                f"could you share your phone number?"
+            )
+
+        if (
+                lead_data.get("phone")
+                and not lead_data.get("name")
+        ):
+            return (
+                "Could you share your name?"
+            )
 
         return (
             "Could you share your name "

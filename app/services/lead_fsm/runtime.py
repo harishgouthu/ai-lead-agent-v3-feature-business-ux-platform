@@ -617,13 +617,14 @@ async def _handle_lead_fsm(
         )
 
         context_data["lead_data"] = {
-            "name": existing_lead_data.get("name"),
-            "phone": existing_lead_data.get("phone"),
+            "previous_name": existing_lead_data.get(
+                "name"
+            ),
+            "previous_phone": existing_lead_data.get(
+                "phone"
+            ),
         }
-        context_data.pop(
-            "confirmed_fields",
-            None,
-        )
+        context_data["confirmed_fields"] = {}
         context_data.pop(
             "captured_lead_id",
             None,

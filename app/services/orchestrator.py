@@ -5104,20 +5104,50 @@ async def process_chat_message(
             )
 
             stage = "fsm_stage"
-            fsm_result = await _run_fsm_stage(
-                db,
-                state=state,
-                client=client,
-                client_id=client_id,
-                session_id=session_id,
-                clean_message=clean_message,
-                final_intent=final_intent,
-                intent_confidence=intent_confidence,
-                is_noise_guard=is_noise_guard,
-                previous_fsm_state=previous_fsm_state,
-            )
-            if not isinstance(fsm_result, FSMStageResult):
-                raise ValueError("FSM stage returned invalid result")
+
+            try:
+
+                fsm_result = await _run_fsm_stage(
+                    db,
+                    state=state,
+                    client=client,
+                    client_id=client_id,
+                    session_id=session_id,
+                    clean_message=clean_message,
+                    final_intent=final_intent,
+                    intent_confidence=intent_confidence,
+                    is_noise_guard=is_noise_guard,
+                    previous_fsm_state=previous_fsm_state,
+                )
+
+                if not isinstance(
+                        fsm_result,
+                        FSMStageResult,
+                ):
+                    raise ValueError(
+                        "FSM stage returned invalid result"
+                    )
+
+            except Exception:
+
+                logger.exception(
+                    "fsm_stage_failed",
+                    extra=_log_extra(
+                        client_id=client_id,
+                        session_id=session_id,
+                        stage=stage,
+                    ),
+                )
+
+                fsm_result = FSMStageResult(
+                    lead_just_captured=False,
+                    fsm_paused_for_retrieval=False,
+                    lead_capture_result=None,
+                )
+
+                state.session.lead_fsm_state = (
+                    LeadFSMState.idle
+                )
             safe_fsm_state = _coerce_fsm_state(
                 getattr(
                     state.session,

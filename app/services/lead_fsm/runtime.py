@@ -892,22 +892,23 @@ async def _handle_lead_fsm(
             )
 
             context_data["validation_error"] = (
-                f"invalid_{current_next_field}"
+                f"invalid_{context_data.get('next_field')}"
             )
+
 
             context_data["last_invalid_value"] = (
                 raw_value
             )
 
             context_data["last_requested_field"] = (
-                current_next_field
+                context_data.get("next_field")
             )
 
             logger.warning(
                 "fsm_invalid_field_response",
                 extra={
                     "session_id": str(session.id),
-                    "current_next_field": current_next_field,
+                    "current_next_field": context_data.get("next_field"),
                     "retry_count": retry_count,
                     "user_response": raw_value,
                 },
@@ -922,7 +923,7 @@ async def _handle_lead_fsm(
                     "fsm_retry_limit_reached",
                     extra={
                         "session_id": str(session.id),
-                        "field": current_next_field,
+                        "field": context_data.get("next_field"),
                         "retry_count": retry_count,
                     },
                 )
@@ -974,9 +975,6 @@ async def _handle_lead_fsm(
                 "last_requested_field",
                 None,
             )
-        previous_phone = str(
-            lead_data.get("phone", "")
-        ).strip()
 
         # ---------------------------------------------------------------------
         # PHONE EXTRACTION
@@ -1041,10 +1039,11 @@ async def _handle_lead_fsm(
             )
 
         if (
-                current_next_field == "phone"
+                context_data.get("next_field") == "phone"
                 and raw_value.strip()
                 and len(raw_value.strip()) >= 5
                 and not normalized_candidate_phone
+                and not extracted.name
                 and not is_fsm_interrupting_question(
             intent,
             raw_value,
@@ -1066,7 +1065,7 @@ async def _handle_lead_fsm(
             )
 
             context_data["last_requested_field"] = (
-                current_next_field
+                context_data.get("next_field")
             )
 
             logger.warning(
@@ -1212,7 +1211,7 @@ async def _handle_lead_fsm(
 
         if (
                 not extracted_name
-                and current_next_field == "name"
+                and context_data.get("next_field") == "name"
                 and len(raw_value.split()) <= 4
                 and re.fullmatch(r"[A-Za-z][A-Za-z\s\.]{1,40}", raw_value.strip(),)
                 and len(raw_value.strip()) >= 2
@@ -1255,7 +1254,7 @@ async def _handle_lead_fsm(
             )
 
             if (
-                    len(extracted_name) >= 2
+                    len(extracted_name.strip()) >= 3
                     and normalized_name
                     not in INVALID_BARE_NAME_VALUES
                     and has_letters
@@ -1370,6 +1369,11 @@ async def _handle_lead_fsm(
                 "details",
                 "call me",
                 "contact me",
+                "interested",
+                "need info",
+                "more info",
+                "information",
+                "looking",
             }
 
 

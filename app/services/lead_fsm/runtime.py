@@ -261,46 +261,6 @@ async def _handle_lead_fsm(
             lead_capture_result,
         )
 
-    if fsm_state == LeadFSMState.captured:
-
-        fsm_state = LeadFSMState.collecting
-
-        existing_lead_data = dict(
-            context_data.get("lead_data") or {}
-        )
-
-        context_data["lead_data"] = {
-            "name": existing_lead_data.get("name"),
-            "phone": existing_lead_data.get("phone"),
-        }
-        context_data.pop(
-            "confirmed_fields",
-            None,
-        )
-        context_data.pop(
-            "captured_lead_id",
-            None,
-        )
-
-        context_data["next_field"] = "name"
-
-        context_data["retry_count"] = 0
-        context_data.pop("validation_error", None)
-        context_data.pop("last_invalid_value", None)
-        context_data.pop("last_requested_field", None)
-
-        context_data.pop("captured_at", None)
-
-        logger.info(
-            "fsm_returning_lead_restart",
-            extra={
-                "session_id": str(session.id),
-            },
-        )
-
-        session.context_data = context_data
-        session.lead_fsm_state = fsm_state
-
         # DON'T return — fall through to collecting
     raw_value = str(message or "").strip()
 
@@ -646,6 +606,47 @@ async def _handle_lead_fsm(
             "llm_used": llm_used,
         },
     )
+    if (
+            fsm_state == LeadFSMState.captured
+            and should_start_flow
+    ):
+        fsm_state = LeadFSMState.collecting
+
+        existing_lead_data = dict(
+            context_data.get("lead_data") or {}
+        )
+
+        context_data["lead_data"] = {
+            "name": existing_lead_data.get("name"),
+            "phone": existing_lead_data.get("phone"),
+        }
+        context_data.pop(
+            "confirmed_fields",
+            None,
+        )
+        context_data.pop(
+            "captured_lead_id",
+            None,
+        )
+
+        context_data["next_field"] = "name"
+
+        context_data["retry_count"] = 0
+        context_data.pop("validation_error", None)
+        context_data.pop("last_invalid_value", None)
+        context_data.pop("last_requested_field", None)
+
+        context_data.pop("captured_at", None)
+
+        logger.info(
+            "fsm_returning_lead_restart",
+            extra={
+                "session_id": str(session.id),
+            },
+        )
+
+        session.context_data = context_data
+        session.lead_fsm_state = fsm_state
     # -------------------------------------------------------------------------
     # START FLOW
     # -------------------------------------------------------------------------
@@ -1398,7 +1399,7 @@ async def _handle_lead_fsm(
 
             elif (
                     new_word_count
-                    >= existing_word_count):
+                    > existing_word_count):
 
                 should_replace_requirement = True
 
@@ -1476,14 +1477,6 @@ async def _handle_lead_fsm(
             confirmed_fields.get("phone")
         )
 
-        has_requirement = bool(
-            str(
-                lead_data.get(
-                    "requirement",
-                    "",
-                )
-            ).strip()
-        )
 
         # ---------------------------------------------------------
         # REQUIRED CONVERSATIONAL CONFIRMATION

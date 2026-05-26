@@ -778,6 +778,11 @@ async def _handle_lead_fsm(
             prestart_extracted.requirements or ""
         ).strip()
 
+        if prestart_requirement:
+            context_data[
+                "prestart_requirement"
+            ] = prestart_requirement
+
         # ---------------------------------------------------------------------
         # DETERMINE INITIAL NEXT FIELD
         # ---------------------------------------------------------------------
@@ -1315,20 +1320,32 @@ async def _handle_lead_fsm(
         # later collecting cycles.
         # ---------------------------------------------------------------------
 
+        stored_prestart_requirement = str(
+            context_data.get(
+                "prestart_requirement",
+                ""
+            )
+        ).strip()
+
         if (
                 context_data.get("next_field") == "name"
-                and prestart_requirement
+                and stored_prestart_requirement
                 and not lead_data.get("requirement")
         ):
             lead_data["requirement"] = (
-                prestart_requirement
+                stored_prestart_requirement
+            )
+
+            context_data.pop(
+                "prestart_requirement",
+                None,
             )
 
             logger.info(
                 "fsm_prestart_requirement_preserved",
                 extra={
                     "session_id": str(session.id),
-                    "requirement": prestart_requirement,
+                    "requirement": stored_prestart_requirement,
                 },
             )
         # ---------------------------------------------------------------------

@@ -618,15 +618,38 @@ def _clear_invalid_active_capture_validation(
     state.context_data.pop("validation_error", None)
     state.context_data.pop("last_invalid_value", None)
     state.context_data.pop("last_requested_field", None)
+    # -------------------------------------------------
+    # CONVERSATIONAL ORDER
+    # IMPORTANT:
+    # Preserve natural human sequencing
+    # -------------------------------------------------
+
+    conversation_order = [
+        "name",
+        "phone",
+        "requirement",
+    ]
+
     remaining_missing = [
         field
-        for field in list(required_fields or [])
-        if not str(lead_data.get(field, "") or "").strip()
+        for field in conversation_order
+        if field in list(required_fields or [])
+           and not str(
+            lead_data.get(
+                field,
+                "",
+            ) or ""
+        ).strip()
     ]
+
+    # -------------------------------------------------
+    # SAFE CONVERSATIONAL RESTART
+    # -------------------------------------------------
+
     state.context_data["next_field"] = (
         remaining_missing[0]
         if remaining_missing
-        else None
+        else "name"
     )
 
     logger.warning(
@@ -2323,34 +2346,18 @@ async def _expire_paused_fsm_if_needed(
         ] = safe_preserved
 
         # -------------------------------------------------
-        # AUTHORITATIVE next_field RECALCULATION
+        # SAFE CONVERSATIONAL RESTART
+        #
+        # IMPORTANT:
+        # Runtime FSM now owns progression sequencing.
+        #
+        # After pause expiration:
+        # restart naturally from conversational flow.
         # -------------------------------------------------
-
-        required_fields = [
-            "name",
-            "phone",
-        ]
-
-        remaining_missing = [
-            field
-            for field in required_fields
-            if not str(
-                safe_preserved.get(
-                    field,
-                    ""
-                )
-            ).strip()
-        ]
-
-        authoritative_next_field = (
-            remaining_missing[0]
-            if remaining_missing
-            else "confirm"
-        )
 
         state.context_data[
             "next_field"
-        ] = authoritative_next_field
+        ] = "name"
 
         # -------------------------------------------------
         # RESET FSM STATE
@@ -2387,7 +2394,9 @@ async def _expire_paused_fsm_if_needed(
                     safe_preserved.keys()
                 ),
                 next_field=(
-                    authoritative_next_field
+                    state.context_data.get(
+                        "next_field"
+                    ),
                 ),
             ),
         )
@@ -2638,7 +2647,6 @@ async def _pause_fsm_for_interruption(
     )
 
     return True
-
 async def _resume_paused_fsm_if_applicable(
     db: AsyncSession,
     *,
@@ -2831,7 +2839,6 @@ async def _resume_paused_fsm_if_applicable(
     )
 
     # ---------------------------------------------------------
-    # CRITICAL FIX:
     # REMOVE EMPTY/CORRUPTED VALUES
     # ---------------------------------------------------------
 
@@ -2851,48 +2858,31 @@ async def _resume_paused_fsm_if_applicable(
     )
 
     # ---------------------------------------------------------
-    # AUTHORITATIVE next_field RECALCULATION
-    #
     # IMPORTANT:
-    # Never trust paused snapshot blindly.
+    # Runtime FSM now owns conversational progression.
+    #
+    # Orchestrator should ONLY restore snapshot state,
+    # NOT recompute next_field or progression.
     # ---------------------------------------------------------
 
-    required_fields = [
+    valid_next_fields = {
         "name",
         "phone",
-    ]
+        "requirement",
+        "confirm",
+        None,
+    }
 
-    remaining_missing = [
-        field
-        for field in required_fields
-        if not str(
-            existing_lead_data.get(
-                field,
-                ""
-            )
-        ).strip()
-    ]
-
-    authoritative_next_field = (
-        remaining_missing[0]
-        if remaining_missing
-        else "confirm"
+    restored_next_field = (
+        paused_next_field
+        if paused_next_field
+        in valid_next_fields
+        else "name"
     )
-
-    # ---------------------------------------------------------
-    # CRITICAL FIX:
-    # ALWAYS USE AUTHORITATIVE FIELD
-    #
-    # Prevent stale:
-    # - name
-    # - phone
-    #
-    # loops after pause/resume.
-    # ---------------------------------------------------------
 
     state.context_data[
         "next_field"
-    ] = authoritative_next_field
+    ] = restored_next_field
 
     # ---------------------------------------------------------
     # DEBUG RESTORED FIELDS
@@ -2906,8 +2896,8 @@ async def _resume_paused_fsm_if_applicable(
             restored_fields=list(
                 clean_paused_data.keys()
             ),
-            authoritative_next_field=(
-                authoritative_next_field
+            restored_next_field=(
+                restored_next_field
             ),
             final_lead_data=existing_lead_data,
         ),

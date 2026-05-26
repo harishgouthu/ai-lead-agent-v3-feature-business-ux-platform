@@ -53,7 +53,105 @@ validation_engine = LeadValidationEngine()
 retry_engine = LeadRetryEngine()
 recovery_engine = LeadRecoveryEngine()
 
+def _has_value(
+    lead_data: dict,
+    field: str,
+) -> bool:
 
+    return bool(
+        str(
+            lead_data.get(field, "")
+        ).strip()
+    )
+def _compute_missing_fields(
+    lead_data: dict,
+    required_fields: list[str],
+) -> list[str]:
+
+    return [
+        field
+        for field in required_fields
+        if not _has_value(
+            lead_data,
+            field,
+        )
+    ]
+
+def _compute_next_field(
+    lead_data: dict,
+    required_fields: list[str],
+) -> str | None:
+
+    missing = _compute_missing_fields(
+        lead_data,
+        required_fields,
+    )
+
+    return (
+        missing[0]
+        if missing
+        else None
+    )
+
+
+def _reset_conversational_capture_state(
+    context_data: dict[str, Any],
+) -> dict[str, Any]:
+
+    context_data["lead_data"] = {}
+
+    context_data["next_field"] = "name"
+
+    context_data["retry_count"] = 0
+
+    context_data.pop(
+        "validation_error",
+        None,
+    )
+
+    context_data.pop(
+        "last_invalid_value",
+        None,
+    )
+
+    context_data.pop(
+        "last_requested_field",
+        None,
+    )
+
+    context_data.pop(
+        "captured_lead_id",
+        None,
+    )
+    context_data.pop(
+        "captured_at",
+        None,
+    )
+    context_data["fsm_started_at"] = (
+        utcnow().isoformat()
+    )
+
+    return context_data
+def _compute_conversational_missing_fields(
+    lead_data: dict,
+    required_fields: list[str],
+) -> list[str]:
+
+    conversation_order = [
+        "name",
+        "phone",
+        "requirement",
+    ]
+
+    return [
+        field
+        for field in conversation_order
+        if field in required_fields
+        and not _has_value(
+            lead_data,
+            field,
+        )
+    ]
 def _merge_requirement(existing: str | None, new_value: str | None, limit: int = 5) -> str | None:
     new_requirement = re.sub(r"\s+", " ", str(new_value or "")).strip()
     if not new_requirement:
@@ -210,6 +308,7 @@ async def _handle_lead_fsm(
         context.to_dict()
     )
     lead_capture_result = None
+    prestart_requirement = ""
 
     consent_granted = bool(
         context_data.get(
@@ -319,20 +418,10 @@ async def _handle_lead_fsm(
     # SAFE CONTEXT INITIALIZATION
     # -------------------------------------------------------------------------
 
-    context_data.setdefault(
-        "lead_data",
-        {},
-    )
-    context_data.setdefault(
-        "confirmed_fields",
-        {},
-    )
-
     if not isinstance(
-        context_data["lead_data"],
-        dict,
+            context_data.get("lead_data"),
+            dict,
     ):
-
         logger.warning(
             "fsm_lead_data_corruption_detected",
             extra={
@@ -341,7 +430,6 @@ async def _handle_lead_fsm(
         )
 
         context_data["lead_data"] = {}
-
     # -------------------------------------------------------------------------
     # RECOVERY ENGINE
     # -------------------------------------------------------------------------
@@ -409,29 +497,14 @@ async def _handle_lead_fsm(
                     },
                 )
 
+                context_data = (
+                    _reset_conversational_capture_state(
+                        context_data
+                    )
+                )
 
                 context_data["next_field"] = None
-                context_data["lead_data"] = {}
-                context_data.pop(
-                    "confirmed_fields",
-                    None,
-                )
-                context_data["retry_count"] = 0
 
-                context_data.pop(
-                    "validation_error",
-                    None,
-                )
-
-                context_data.pop(
-                    "last_invalid_value",
-                    None,
-                )
-
-                context_data.pop(
-                    "last_requested_field",
-                    None,
-                )
                 context_data.pop(
                     "fsm_started_at",
                     None,
@@ -612,32 +685,16 @@ async def _handle_lead_fsm(
     ):
         fsm_state = LeadFSMState.collecting
 
-        existing_lead_data = dict(
-            context_data.get("lead_data") or {}
+        context_data = (
+            _reset_conversational_capture_state(
+                context_data
+            )
         )
 
-        context_data["lead_data"] = {
-            "previous_name": existing_lead_data.get(
-                "name"
-            ),
-            "previous_phone": existing_lead_data.get(
-                "phone"
-            ),
-        }
-        context_data["confirmed_fields"] = {}
         context_data.pop(
-            "captured_lead_id",
+            "captured_at",
             None,
         )
-
-        context_data["next_field"] = "name"
-
-        context_data["retry_count"] = 0
-        context_data.pop("validation_error", None)
-        context_data.pop("last_invalid_value", None)
-        context_data.pop("last_requested_field", None)
-
-        context_data.pop("captured_at", None)
 
         logger.info(
             "fsm_returning_lead_restart",
@@ -648,6 +705,7 @@ async def _handle_lead_fsm(
 
         session.context_data = context_data
         session.lead_fsm_state = fsm_state
+
     # -------------------------------------------------------------------------
     # START FLOW
     # -------------------------------------------------------------------------
@@ -685,46 +743,26 @@ async def _handle_lead_fsm(
         # SAFE STATE INITIALIZATION
         # ---------------------------------------------------------------------
 
-        context_data.setdefault(
-            "lead_data",
-            {},
+        context_data = (
+            _reset_conversational_capture_state(
+                context_data
+            )
         )
-
-        if not isinstance(
-                context_data["lead_data"],
-                dict,
-        ):
-            context_data["lead_data"] = {}
 
         lead_data = context_data["lead_data"]
-
-        # ---------------------------------------------------------------------
-        # RESET RETRY / VALIDATION STATE
-        # ---------------------------------------------------------------------
-
-        context_data["retry_count"] = 0
-
-        context_data.pop(
-            "validation_error",
-            None,
-        )
-
-        context_data.pop(
-            "last_invalid_value",
-            None,
-        )
-
-        context_data.pop(
-            "last_requested_field",
-            None,
-        )
-
-
-
         # ---------------------------------------------------------------------
         # PRE-START ENTITY EXTRACTION
         # IMPORTANT:
-        # Extract BEFORE computing missing fields
+        # Extract entities BEFORE conversational progression.
+        #
+        # BUT:
+        # Do NOT immediately persist requirement into lead_data.
+        #
+        # Old conversational flow behavior:
+        # interest → name → phone → requirement
+        #
+        # So we temporarily store requirement candidate
+        # and persist later after conversational progression.
         # ---------------------------------------------------------------------
 
         prestart_extracted = (
@@ -736,46 +774,29 @@ async def _handle_lead_fsm(
             )
         )
 
-        if prestart_extracted.requirements:
-
-            requirement_value = str(
-                prestart_extracted.requirements
-            ).strip()
-
-            if requirement_value:
-                lead_data["requirement"] = requirement_value
+        prestart_requirement = str(
+            prestart_extracted.requirements or ""
+        ).strip()
 
         # ---------------------------------------------------------------------
         # DETERMINE INITIAL NEXT FIELD
         # ---------------------------------------------------------------------
 
-        confirmed_fields = context_data.get(
-            "confirmed_fields",
-            {},
-        )
+        # IMPORTANT:
+        # Always start conversationally with name first,
+        # even for existing leads.
+        # This restores old smooth conversational flow.
 
-        initial_missing_fields = []
+        context_data["next_field"] = "name"
 
-        if not confirmed_fields.get("name"):
-            initial_missing_fields.append(
-                "name"
+        initial_missing_fields = (
+            _compute_missing_fields(
+                lead_data,
+                required_fields,
             )
-
-        if not confirmed_fields.get("phone"):
-            initial_missing_fields.append(
-                "phone"
-            )
-
-
-        initial_next_field = (
-            initial_missing_fields[0]
-            if initial_missing_fields
-            else None
         )
 
-        context_data["next_field"] = (
-            initial_next_field
-        )
+        initial_next_field = "name"
 
         logger.info(
             "fsm_start_flow_initialized",
@@ -997,13 +1018,6 @@ async def _handle_lead_fsm(
                     normalized_phone
                 )
 
-                context_data.setdefault(
-                    "confirmed_fields",
-                    {}
-                )["phone"] = True
-
-                context_data["next_field"] = None
-
                 context_data["retry_count"] = 0
 
                 context_data.pop(
@@ -1043,7 +1057,8 @@ async def _handle_lead_fsm(
         if (
                 context_data.get("next_field") == "phone"
                 and raw_value.strip()
-                and len(raw_value.strip()) >= 5
+                and re.search(r"\d", raw_value)
+                and len(re.findall(r"\d", raw_value)) >= 5
                 and not normalized_candidate_phone
                 and not extracted.name
                 and not is_fsm_interrupting_question(
@@ -1270,10 +1285,7 @@ async def _handle_lead_fsm(
                 lead_data["name"] = (
                     extracted_name
                 )
-                context_data.setdefault(
-                    "confirmed_fields",
-                    {}
-                )["name"] = True
+
 
                 logger.info(
                     "fsm_name_captured",
@@ -1293,7 +1305,32 @@ async def _handle_lead_fsm(
                         "candidate": extracted_name,
                     },
                 )
+        # ---------------------------------------------------------------------
+        # SAFE PRESTART REQUIREMENT PERSIST
+        # IMPORTANT:
+        # Preserve initial buying signal ONLY during
+        # early conversational collection flow.
+        #
+        # Prevent stale requirement carryover during
+        # later collecting cycles.
+        # ---------------------------------------------------------------------
 
+        if (
+                context_data.get("next_field") == "name"
+                and prestart_requirement
+                and not lead_data.get("requirement")
+        ):
+            lead_data["requirement"] = (
+                prestart_requirement
+            )
+
+            logger.info(
+                "fsm_prestart_requirement_preserved",
+                extra={
+                    "session_id": str(session.id),
+                    "requirement": prestart_requirement,
+                },
+            )
         # ---------------------------------------------------------------------
         # REQUIREMENT EXTRACTION
         # ---------------------------------------------------------------------
@@ -1442,18 +1479,12 @@ async def _handle_lead_fsm(
         # DETERMINISTIC FSM PROGRESSION
         # ---------------------------------------------------------------------
 
-        confirmed_fields = context_data.get(
-            "confirmed_fields",
-            {},
+        missing_fields = (
+            _compute_missing_fields(
+                lead_data,
+                required_fields,
+            )
         )
-
-        missing_fields = []
-
-        if not confirmed_fields.get("name"):
-            missing_fields.append("name")
-
-        if not confirmed_fields.get("phone"):
-            missing_fields.append("phone")
 
 
         logger.info(
@@ -1465,18 +1496,6 @@ async def _handle_lead_fsm(
                 "lead_data": lead_data,
             },
         )
-        confirmed_fields = context_data.get(
-            "confirmed_fields",
-            {},
-        )
-
-        has_confirmed_name = bool(
-            confirmed_fields.get("name")
-        )
-
-        has_confirmed_phone = bool(
-            confirmed_fields.get("phone")
-        )
 
 
         # ---------------------------------------------------------
@@ -1486,8 +1505,10 @@ async def _handle_lead_fsm(
         # ---------------------------------------------------------
 
         is_conversation_complete = (
-                has_confirmed_name
-                and has_confirmed_phone
+            not _compute_conversational_missing_fields(
+                lead_data,
+                required_fields,
+            )
         )
 
         existing_lead = None
@@ -1541,6 +1562,7 @@ async def _handle_lead_fsm(
                 existing_lead.updated_at = utcnow()
 
                 await db.flush()
+                await db.refresh(existing_lead)
 
                 context_data["captured_lead_id"] = (
                     str(existing_lead.id)
@@ -1587,6 +1609,7 @@ async def _handle_lead_fsm(
                 db.add(new_lead)
 
                 await db.flush()
+                await db.refresh(new_lead)
 
                 context_data["captured_lead_id"] = (
                     str(new_lead.id)
@@ -1613,12 +1636,6 @@ async def _handle_lead_fsm(
             context_data["next_field"] = None
 
             context_data["retry_count"] = 0
-
-            context_data.pop(
-                "confirmed_fields",
-                None,
-            )
-
 
             context_data.pop(
                 "validation_error",
@@ -1678,35 +1695,37 @@ async def _handle_lead_fsm(
     # NEXT FIELD DETERMINATION
     # ---------------------------------------------------------------------
 
-    if fsm_state == LeadFSMState.collecting:
-        confirmed_fields = context_data.get(
-            "confirmed_fields",
-            {},
-        )
-
-        remaining_missing = []
-
-        if not confirmed_fields.get("name"):
-            remaining_missing.append("name")
-
-        if not confirmed_fields.get("phone"):
-            remaining_missing.append("phone")
+        if fsm_state == LeadFSMState.collecting:
+            # -------------------------------------------------------------
+            # CONVERSATIONAL FIELD ORDER
+            # IMPORTANT:
+            # Preserve natural human conversational sequence
+            # -------------------------------------------------------------
 
 
-        context_data["next_field"] = (
-            remaining_missing[0]
-            if remaining_missing
-            else None
-        )
+            remaining_missing = (
+                _compute_conversational_missing_fields(
+                    lead_data,
+                    required_fields,
+                )
+            )
 
-        logger.info(
-            "fsm_next_field_updated",
-            extra={
-                "session_id": str(session.id),
-                "new_next_field": context_data.get("next_field"),
-                "remaining_missing": remaining_missing,
-            },
-        )
+            context_data["next_field"] = (
+                remaining_missing[0]
+                if remaining_missing
+                else None
+            )
+
+            logger.info(
+                "fsm_next_field_updated",
+                extra={
+                    "session_id": str(session.id),
+                    "new_next_field": context_data.get(
+                        "next_field"
+                    ),
+                    "remaining_missing": remaining_missing,
+                },
+            )
 
 
     # -------------------------------------------------------------------------

@@ -593,9 +593,10 @@ async def _handle_lead_fsm(
     }
 
     if not (
-        is_low_intent
-        or skip_llm_trigger
-        or intent in LLM_BYPASS_INTENTS
+            has_explicit_lead_phrase
+            or is_low_intent
+            or skip_llm_trigger
+            or intent in LLM_BYPASS_INTENTS
     ):
 
         llm_used = True

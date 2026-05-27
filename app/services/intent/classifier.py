@@ -1352,17 +1352,127 @@ LEAD_CAPTURE_KEYWORDS = (
     + LEAD_CAPTURE_KEYWORDS_GU
     + LEAD_CAPTURE_KEYWORDS_PA
 )
+# ---------------------------------------------------
+# AFFIRMATIVE KEYWORDS
+# IMPORTANT:
+# Removed dangerous generic tokens:
+# - ok
+# - okay
+#
+# These were conflicting with:
+# - "ok call me"
+# - "ok callback"
+# - "ok demo"
+# - "okay contact me"
+#
+# causing lead_capture to become affirmative.
+# ---------------------------------------------------
 
-AFFIRMATIVE_KEYWORDS_EN = ("yes", "y", "yeah", "yep", "ok", "okay", "sure", "confirm", "confirmed", "correct", "proceed", "go ahead")
-AFFIRMATIVE_KEYWORDS_TE = ("అవును", "సరే", "ఓకే", "అలాగే", "ha", "haa", "avunu", "sare", "okay andi", "yes andi")
-AFFIRMATIVE_KEYWORDS_HI = ("हाँ", "हां", "जी", "ठीक है", "haan", "han", "ha", "ji", "theek hai", "thik hai")
-AFFIRMATIVE_KEYWORDS_TA = ("ஆம்", "ஆமாம்", "சரி", "ஓகே", "aam", "amam", "seri", "sari", "ok")
-AFFIRMATIVE_KEYWORDS_KN = ("ಹೌದು", "ಸರಿ", "ಓಕೆ", "haudu", "howdu", "sari", "okay")
-AFFIRMATIVE_KEYWORDS_ML = ("അതെ", "ശരി", "ഓകെ", "athe", "sheri", "shari", "ok")
-AFFIRMATIVE_KEYWORDS_BN = ("হ্যাঁ", "হ্যা", "ঠিক আছে", "haan", "hyan", "thik ache")
-AFFIRMATIVE_KEYWORDS_MR = ("हो", "होय", "ठीक आहे", "ho", "hoy", "thik aahe")
-AFFIRMATIVE_KEYWORDS_GU = ("હા", "બરાબર", "હા ઠીક છે", "ha", "haan", "barabar")
-AFFIRMATIVE_KEYWORDS_PA = ("ਹਾਂ", "ਠੀਕ ਹੈ", "han", "haan", "theek hai")
+AFFIRMATIVE_KEYWORDS_EN = (
+    "yes",
+    "y",
+    "yeah",
+    "yep",
+    "sure",
+    "confirm",
+    "confirmed",
+    "correct",
+    "proceed",
+    "go ahead",
+    "sounds good",
+    "fine",
+    "alright",
+    "all right",
+)
+
+AFFIRMATIVE_KEYWORDS_TE = (
+    "అవును",
+    "సరే",
+    "ఓకే",
+    "అలాగే",
+    "ha",
+    "haa",
+    "avunu",
+    "sare",
+    "yes andi",
+    "correct andi",
+)
+
+AFFIRMATIVE_KEYWORDS_HI = (
+    "हाँ",
+    "हां",
+    "जी",
+    "ठीक है",
+    "haan",
+    "han",
+    "ha",
+    "ji",
+    "theek hai",
+    "thik hai",
+    "sahi hai",
+)
+
+AFFIRMATIVE_KEYWORDS_TA = (
+    "ஆம்",
+    "ஆமாம்",
+    "சரி",
+    "aam",
+    "amam",
+    "seri",
+    "sari",
+)
+
+AFFIRMATIVE_KEYWORDS_KN = (
+    "ಹೌದು",
+    "ಸರಿ",
+    "haudu",
+    "howdu",
+    "sari",
+)
+
+AFFIRMATIVE_KEYWORDS_ML = (
+    "അതെ",
+    "ശരി",
+    "athe",
+    "sheri",
+    "shari",
+)
+
+AFFIRMATIVE_KEYWORDS_BN = (
+    "হ্যাঁ",
+    "হ্যা",
+    "ঠিক আছে",
+    "haan",
+    "hyan",
+    "thik ache",
+)
+
+AFFIRMATIVE_KEYWORDS_MR = (
+    "हो",
+    "होय",
+    "ठीक आहे",
+    "ho",
+    "hoy",
+    "thik aahe",
+)
+
+AFFIRMATIVE_KEYWORDS_GU = (
+    "હા",
+    "બરાબર",
+    "હા ઠીક છે",
+    "ha",
+    "haan",
+    "barabar",
+)
+
+AFFIRMATIVE_KEYWORDS_PA = (
+    "ਹਾਂ",
+    "ਠੀਕ ਹੈ",
+    "han",
+    "haan",
+    "theek hai",
+)
+
 AFFIRMATIVE_KEYWORDS = (
     AFFIRMATIVE_KEYWORDS_EN
     + AFFIRMATIVE_KEYWORDS_TE
@@ -1480,6 +1590,18 @@ _KEYWORD_GROUPS: dict[str, tuple[str, ...]] = {
 }
 
 
+INTENT_PRIORITY = {
+    "lead_capture": 100,
+    "contact": 90,
+    "pricing": 80,
+    "product_inquiry": 70,
+    "services": 60,
+    "restart": 50,
+    "affirmative": 20,
+    "negative": 20,
+    "general": 10,
+}
+
 def _validate_keyword_groups() -> None:
     missing_or_empty = [name for name, keywords in _KEYWORD_GROUPS.items() if not keywords]
     if missing_or_empty:
@@ -1502,11 +1624,21 @@ def _keyword_match(
     if not text or not keyword:
         return False
 
-    # Native-script phrases must work in mixed-script messages, but single
-    # tokens need script-aware boundaries so "मत" does not match "कीमत".
+    # ---------------------------------------------------
+    # Native script matching
+    # ---------------------------------------------------
+
     if _has_non_ascii(keyword):
+
         if " " in keyword:
-            return keyword in text
+
+            return bool(
+                re.search(
+                    rf"(?<![\w\u0900-\u0D7F]){re.escape(keyword)}(?![\w\u0900-\u0D7F])",
+                    text,
+                )
+            )
+
         return bool(
             re.search(
                 rf"(?<![\w\u0900-\u0D7F]){re.escape(keyword)}(?![\w\u0900-\u0D7F])",
@@ -1514,12 +1646,10 @@ def _keyword_match(
             )
         )
 
-    # Multi-word Romanized phrases should match naturally inside mixed text.
-    if " " in keyword:
-        return keyword in text
+    # ---------------------------------------------------
+    # Romanized / English matching
+    # ---------------------------------------------------
 
-    # Single-word Romanized/English keywords use strict ASCII token boundaries
-    # to avoid false positives such as matching "rate" inside "corporate".
     return bool(
         re.search(
             rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])",
@@ -1548,83 +1678,136 @@ async def semantic_classify_intent(
 
     if cached_result is not None:
         return cached_result
+    # ---------------------------------------------------
+    # Collect deterministic matches
+    # ---------------------------------------------------
 
-    # -----------------------------------
-    # Fast rule-based routing
-    # -----------------------------------
-    if any(_keyword_match(clean_message, keyword) for keyword in AFFIRMATIVE_KEYWORDS):
-        result = IntentResult(intent="affirmative", confidence=0.94)
-        _INTENT_RESULT_CACHE[clean_message] = result
-        return result
+    matched_intents: list[
+        tuple[str, float]
+    ] = []
 
-    if any(_keyword_match(clean_message, keyword) for keyword in NEGATIVE_KEYWORDS):
-        result = IntentResult(intent="negative", confidence=0.94)
-        _INTENT_RESULT_CACHE[clean_message] = result
-        return result
-
-    if any(_keyword_match(clean_message, keyword) for keyword in RESTART_KEYWORDS):
-        result = IntentResult(intent="restart", confidence=0.94)
-        _INTENT_RESULT_CACHE[clean_message] = result
-        return result
-
-    if any(_keyword_match(clean_message, keyword) for keyword in CALLBACK_KEYWORDS):
-        result = IntentResult(intent="lead_capture", confidence=0.96)
-        _INTENT_RESULT_CACHE[clean_message] = result
-        return result
+    # ---------------------------------------------------
+    # LEAD CAPTURE (highest business priority)
+    # ---------------------------------------------------
 
     if any(
         _keyword_match(clean_message, keyword)
-        for keyword in PRICE_KEYWORDS
+        for keyword in LEAD_CAPTURE_KEYWORDS
     ):
 
-        result = IntentResult(
-            intent="pricing",
-            confidence=0.95,
+        matched_intents.append(
+            ("lead_capture", 0.97)
         )
 
-        _INTENT_RESULT_CACHE[
-            clean_message
-        ] = result
-
-        return result
     if any(
-            _keyword_match(clean_message, keyword)
-            for keyword in LEAD_CAPTURE_KEYWORDS
+        _keyword_match(clean_message, keyword)
+        for keyword in CALLBACK_KEYWORDS
     ):
-        result = IntentResult(
-            intent="lead_capture",
-            confidence=0.97,
+
+        matched_intents.append(
+            ("lead_capture", 0.96)
         )
 
-        _INTENT_RESULT_CACHE[
-            clean_message
-        ] = result
+    if any(
+        _keyword_match(clean_message, keyword)
+        for keyword in DEMO_KEYWORDS
+    ):
 
-        return result
+        matched_intents.append(
+            ("lead_capture", 0.95)
+        )
+
+    # ---------------------------------------------------
+    # CONTACT
+    # ---------------------------------------------------
 
     if any(
         _keyword_match(clean_message, keyword)
         for keyword in CONTACT_KEYWORDS
     ):
 
-        result = IntentResult(
-            intent="contact",
-            confidence=0.95,
+        matched_intents.append(
+            ("contact", 0.95)
         )
 
-        _INTENT_RESULT_CACHE[
-            clean_message
-        ] = result
-
-        return result
+    # ---------------------------------------------------
+    # PRICING
+    # ---------------------------------------------------
 
     if any(
-            _keyword_match(clean_message, keyword)
-            for keyword in DEMO_KEYWORDS
+        _keyword_match(clean_message, keyword)
+        for keyword in PRICE_KEYWORDS
     ):
+
+        matched_intents.append(
+            ("pricing", 0.95)
+        )
+
+    # ---------------------------------------------------
+    # RESTART
+    # ---------------------------------------------------
+
+    if any(
+        _keyword_match(clean_message, keyword)
+        for keyword in RESTART_KEYWORDS
+    ):
+
+        matched_intents.append(
+            ("restart", 0.94)
+        )
+
+    # ---------------------------------------------------
+    # NEGATIVE
+    # ---------------------------------------------------
+
+    if any(
+        _keyword_match(clean_message, keyword)
+        for keyword in NEGATIVE_KEYWORDS
+    ):
+
+        matched_intents.append(
+            ("negative", 0.94)
+        )
+
+    # ---------------------------------------------------
+    # AFFIRMATIVE
+    # LOWEST conversational priority
+    # ---------------------------------------------------
+
+    if any(
+        _keyword_match(clean_message, keyword)
+        for keyword in AFFIRMATIVE_KEYWORDS
+    ):
+
+        matched_intents.append(
+            ("affirmative", 0.90)
+        )
+
+    # ---------------------------------------------------
+    # Resolve deterministic matches
+    # using business-priority ordering
+    # ---------------------------------------------------
+
+    if matched_intents:
+
+        matched_intents.sort(
+            key=lambda x: (
+                x[1],
+                INTENT_PRIORITY.get(
+                    x[0],
+                    0,
+                ),
+            ),
+            reverse=True,
+        )
+
+        best_intent, best_confidence = (
+            matched_intents[0]
+        )
+
         result = IntentResult(
-            intent="lead_capture",
-            confidence=0.95,
+            intent=best_intent,
+            confidence=best_confidence,
         )
 
         _INTENT_RESULT_CACHE[
@@ -1634,9 +1817,11 @@ async def semantic_classify_intent(
         return result
 
     try:
+
         # -----------------------------------
         # Query embedding cache
         # -----------------------------------
+
         cached_vector = _QUERY_EMBED_CACHE.get(
             clean_message
         )
@@ -1666,13 +1851,9 @@ async def semantic_classify_intent(
                 query_vector
             )
 
-
             if len(_QUERY_EMBED_CACHE) >= MAX_CACHE_SIZE:
                 _QUERY_EMBED_CACHE.clear()
 
-            # -----------------------------------
-            # Cache query embedding
-            # -----------------------------------
             _QUERY_EMBED_CACHE[
                 clean_message
             ] = query_vector
@@ -1697,6 +1878,7 @@ async def semantic_classify_intent(
     # -----------------------------------
     # Semantic similarity search
     # -----------------------------------
+
     for intent, vectors in _EXAMPLE_EMBEDDINGS.items():
 
         scores = [
@@ -1733,6 +1915,7 @@ async def semantic_classify_intent(
     # -----------------------------------
     # Confidence threshold
     # -----------------------------------
+
     if best_score < MIN_CONFIDENCE:
         best_intent = "general"
 
@@ -1749,6 +1932,7 @@ async def semantic_classify_intent(
     # -----------------------------------
     # Cache final result
     # -----------------------------------
+
     _INTENT_RESULT_CACHE[
         clean_message
     ] = result

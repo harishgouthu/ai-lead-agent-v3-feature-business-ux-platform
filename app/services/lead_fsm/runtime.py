@@ -379,22 +379,46 @@ async def _handle_lead_fsm(
             context_data,
             lead_capture_result,
         )
+    # ---------------------------------------------------------
+    # HARD OVERRIDE:
+    # Explicit lead phrases ALWAYS start FSM
+    #
+    # Restores old deterministic lead behavior.
+    # ---------------------------------------------------------
 
+    has_explicit_lead_phrase = any(
+        phrase in normalized_message
+        for phrase in EXPLICIT_LEAD_PHRASES
+    )
+
+    should_start_flow = (
+        has_explicit_lead_phrase
+    )
     # -------------------------------------------------------------------------
     # SAFE GREETING HANDLING
+    # IMPORTANT:
+    # Do NOT suppress explicit lead phrases.
+    #
+    # Restores old conversational behavior:
+    # - "hi call me"
+    # - "hello callback"
+    # - "hey contact me"
+    # should still trigger lead flow.
     # -------------------------------------------------------------------------
 
-    if flow_engine.is_pure_greeting_only(
-        raw_value
+    if (
+            flow_engine.is_pure_greeting_only(
+                raw_value
+            )
+            and not has_explicit_lead_phrase
     ):
 
         if (
-            fsm_state == LeadFSMState.collecting
-            and not context_data.get("lead_data")
-            and not context_data.get("next_field")
-            and not context_data.get("captured_lead_id")
+                fsm_state == LeadFSMState.collecting
+                and not context_data.get("lead_data")
+                and not context_data.get("next_field")
+                and not context_data.get("captured_lead_id")
         ):
-
             logger.info(
                 "fsm_reset_from_empty_greeting",
                 extra={
@@ -412,8 +436,8 @@ async def _handle_lead_fsm(
         return (
             fsm_state,
             context_data,
-            lead_capture_result,)
-
+            lead_capture_result,
+        )
     # -------------------------------------------------------------------------
     # SAFE CONTEXT INITIALIZATION
     # -------------------------------------------------------------------------
@@ -488,6 +512,7 @@ async def _handle_lead_fsm(
                 phrase in normalized_message
                 for phrase in EXPLICIT_LEAD_PHRASES
             )
+                    and not lead_data
             ):
                 logger.warning(
                     "fsm_timeout_reset",
@@ -583,17 +608,26 @@ async def _handle_lead_fsm(
             )
         )
 
-    should_start_flow = (
-        flow_engine.should_start_lead_flow(
-            message=raw_value,
-            intent=intent,
-            intent_confidence=intent_confidence,
-            is_low_intent=is_low_intent,
-            skip_llm_trigger=skip_llm_trigger,
-            consent_granted=consent_granted,
-            llm_decision=llm_decision,
+    # ---------------------------------------------------------
+    # IMPORTANT:
+    # Explicit lead phrases already triggered flow.
+    #
+    # Do NOT allow later routing logic
+    # to override deterministic lead start.
+    # ---------------------------------------------------------
+
+    if not should_start_flow:
+        should_start_flow = (
+            flow_engine.should_start_lead_flow(
+                message=raw_value,
+                intent=intent,
+                intent_confidence=intent_confidence,
+                is_low_intent=is_low_intent,
+                skip_llm_trigger=skip_llm_trigger,
+                consent_granted=consent_granted,
+                llm_decision=llm_decision,
+            )
         )
-    )
 
     lead_trigger_source = (
         flow_engine.classify_trigger_source(
@@ -748,6 +782,7 @@ async def _handle_lead_fsm(
                 context_data
             )
         )
+        context_data["lead_data"] = {}
 
         lead_data = context_data["lead_data"]
         # ---------------------------------------------------------------------
@@ -876,11 +911,6 @@ async def _handle_lead_fsm(
         MAX_RETRIES_PER_FIELD = 3
 
         INVALID_FIELD_RESPONSES = {
-            "ok",
-            "okay",
-            "yes",
-            "no",
-            "sure",
             "hmm",
             "hmmm",
             "continue",
@@ -1155,11 +1185,6 @@ async def _handle_lead_fsm(
             "good evening",
 
             # conversational fillers
-            "okay",
-            "ok",
-            "sure",
-            "yes",
-            "no",
             "hmm",
             "hmmm",
             "continue",
@@ -1367,6 +1392,9 @@ async def _handle_lead_fsm(
             "no",
             "ok",
             "okay",
+            "sure",
+            "fine",
+            "alright",
         }
 
         is_phone_like = bool(

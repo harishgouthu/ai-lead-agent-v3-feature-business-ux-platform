@@ -172,6 +172,8 @@ class OrchestrationState:
         ✔ async-safe merge behavior
         ✔ allows dynamic FSM progression
         ✔ prevents frozen next_field loops
+        ✔ restores old conversational FSM behavior
+        ✔ prevents existing CRM lead auto-hydration
         """
 
         if context_data:
@@ -214,6 +216,42 @@ class OrchestrationState:
                     {},
                 )
             }
+
+            # -------------------------------------------------
+            # IMPORTANT:
+            # During active conversational capture,
+            # never hydrate old CRM identity fields.
+            #
+            # Restores old conversational behavior:
+            # always ask name + phone naturally.
+            # -------------------------------------------------
+
+            current_next_field = incoming.get(
+                "next_field"
+            )
+
+            active_capture_fields = {
+                "name",
+                "phone",
+            }
+
+            if current_next_field in active_capture_fields:
+                protected_existing = {
+                    k: v
+                    for k, v in existing_lead_data.items()
+                    if k not in {
+                        "name",
+                        "phone",
+                    }
+                }
+
+                existing_lead_data = (
+                    protected_existing
+                )
+
+            # -------------------------------------------------
+            # SAFE UPDATE
+            # -------------------------------------------------
 
             existing_lead_data.update(
                 safe_incoming_lead_data
@@ -338,7 +376,6 @@ class OrchestrationState:
         self.persist()
 
         return self.context_data
-
     def persist(self) -> None:
         """
         Production-safe orchestration persistence.

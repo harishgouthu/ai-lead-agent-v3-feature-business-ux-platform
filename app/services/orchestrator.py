@@ -37,7 +37,7 @@ from app.services.conversation_intelligence import (
     TrustEngine,
 )
 from app.services.intent.history import update_intent_history
-from app.services.lead_fsm.policies import NO_CONFIRMATIONS, YES_CONFIRMATIONS
+from app.services.lead_fsm.policies import NO_CONFIRMATIONS, YES_CONFIRMATIONS, EXPLICIT_LEAD_PHRASES
 from app.services.lead_fsm.responses import build_fsm_assistant_response
 from app.services.lead_fsm.runtime import _handle_lead_fsm
 from app.services.llm import complete, token_count
@@ -3146,6 +3146,7 @@ async def _run_fsm_stage(
             lead_just_captured=False,
             fsm_paused_for_retrieval=True,
             lead_capture_result=None,
+            returned_fsm_priority_response=False,
         )
 
     normalized_message = (
@@ -3219,6 +3220,7 @@ async def _run_fsm_stage(
         return FSMStageResult(
             lead_just_captured=False,
             fsm_paused_for_retrieval=True,
+            returned_fsm_priority_response=False,
             lead_capture_result=None,
         )
 
@@ -3425,12 +3427,19 @@ async def _run_fsm_stage(
         {
             k: v
             for k, v in incoming_lead_data.items()
-            if v not in (
-                None,
-                "",
-                [],
-                {},
-            )
+            if (
+                v is not None
+                and (
+                    v.strip()
+                    if isinstance(v, str)
+                    else v
+                )
+                not in {
+                    "",
+                    "none",
+                    "null",
+                }
+        )
         }
     )
 
@@ -3533,18 +3542,28 @@ async def _run_fsm_stage(
     # ---------------------------------------------------------
 
     if (
-        not state.context_data.get(
-            "lead_requirement"
+            not state.context_data.get(
+                "lead_requirement"
+            )
+            and not is_noise_guard
+            and looks_like_requirement_or_buying_signal(
+        clean_message
+    )
+            and not any(
+        re.search(
+            rf"\b{re.escape(phrase)}\b",
+            normalized_message,
+            flags=re.IGNORECASE,
         )
-        and not is_noise_guard
-        and looks_like_requirement_or_buying_signal(
-            clean_message
-        )
+        for phrase in EXPLICIT_LEAD_PHRASES
+    )
     ):
-
-        state.context_data[
-            "lead_requirement"
-        ] = clean_message
+        state.context_data["lead_requirement"] = (
+            _truncate_text(
+                clean_message,
+                500,
+            )
+        )
 
     await state.flush(db)
     # ---------------------------------------------------------
@@ -3573,7 +3592,7 @@ async def _run_fsm_stage(
             == LeadFSMState.collecting
             and state.context_data.get(
         "next_field"
-    )
+    ) in _ACTIVE_REQUIRED_CAPTURE_FIELDS
     ):
         logger.info(
             "fsm_priority_response_required",
@@ -3619,10 +3638,12 @@ async def _run_fsm_stage(
                 != LeadFSMState.captured
                 and state.session.lead_fsm_state
                 == LeadFSMState.captured
+
         ),
         fsm_paused_for_retrieval=(
             fsm_paused_for_retrieval
         ),
+        returned_fsm_priority_response=False,
         lead_capture_result=lead_capture_result,
     )
 async def _load_formatted_history(db: AsyncSession, *, session_id: str) -> list[str]:
@@ -5210,6 +5231,7 @@ async def process_chat_message(
                 fsm_result = FSMStageResult(
                     lead_just_captured=False,
                     fsm_paused_for_retrieval=False,
+                    returned_fsm_priority_response=False,
                     lead_capture_result=None,
                 )
 
@@ -5234,13 +5256,9 @@ async def process_chat_message(
                 fsm_paused_for_retrieval=fsm_result.fsm_paused_for_retrieval,
             )
 
-            current_next_field = state.context_data.get(
-                "next_field"
-            )
 
             if (
                     fsm_result.returned_fsm_priority_response
-                    and current_next_field
             ):
 
                 stage = "fsm_response_persistence"
@@ -5254,14 +5272,45 @@ async def process_chat_message(
                     "soft_cta_triggered_at",
                     None,
                 )
-                assistant_text = _sanitize_assistant_text(
-                    build_fsm_assistant_response(
-                        client_name,
-                        safe_fsm_state,
-                        state.context_data,
+                assistant_text = build_fsm_assistant_response(
+                    client_name,
+                    safe_fsm_state,
+                    state.context_data,
+                )
+
+                if not assistant_text:
+
+                    next_field = state.context_data.get(
+                        "next_field"
                     )
-                    or "Please share your name and phone number.",
-                    fallback="Please share your name and phone number.",
+
+                    if next_field == "name":
+
+                        assistant_text = (
+                            "May I know your name?"
+                        )
+
+                    elif next_field == "phone":
+
+                        assistant_text = (
+                            "Please share your phone number."
+                        )
+
+                    elif next_field == "requirement":
+
+                        assistant_text = (
+                            "Please share your requirement."
+                        )
+
+                    else:
+
+                        assistant_text = (
+                            "Please share your details."
+                        )
+
+                assistant_text = _sanitize_assistant_text(
+                    assistant_text,
+                    fallback="Please share your details.",
                     max_chars=max_response_chars,
                 )
                 assistant_inserted = await _add_assistant_message_once(
@@ -5379,11 +5428,7 @@ async def process_chat_message(
                     )
                 )
 
-                transport_message = (
-                    assistant_text
-                    if assistant_inserted
-                    else ""
-                )
+                transport_message = assistant_text
 
                 state.context_data = (
                     cleanup_transient_context(

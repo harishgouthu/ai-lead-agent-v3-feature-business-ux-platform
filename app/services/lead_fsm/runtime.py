@@ -100,7 +100,7 @@ def _reset_conversational_capture_state(
 
     context_data["lead_data"] = {}
 
-    context_data["next_field"] = "name"
+    context_data["next_field"] = None
 
     context_data["retry_count"] = 0
 

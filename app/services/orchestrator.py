@@ -3343,12 +3343,6 @@ async def _run_fsm_stage(
                 current_fsm_state
             )
 
-    else:
-
-        state.session.lead_fsm_state = (
-            current_fsm_state
-        )
-
     # ---------------------------------------------------------
     # DEFENSIVE FSM CONTEXT VALIDATION
     # ---------------------------------------------------------
@@ -3553,6 +3547,53 @@ async def _run_fsm_stage(
         ] = clean_message
 
     await state.flush(db)
+    # ---------------------------------------------------------
+    # FSM RESPONSE PRIORITY
+    # IMPORTANT:
+    # Active conversational FSM must override
+    # retrieval + informational responses.
+    # ---------------------------------------------------------
+
+    logger.info(
+        "fsm_runtime_result",
+        extra=_log_extra(
+            client_id=client_id,
+            session_id=session_id,
+            fsm_state=str(new_fsm_state),
+            next_field=(
+                state.context_data.get(
+                    "next_field"
+                )
+            ),
+        ),
+    )
+
+    if (
+            state.session.lead_fsm_state
+            == LeadFSMState.collecting
+            and state.context_data.get(
+        "next_field"
+    )
+    ):
+        logger.info(
+            "fsm_priority_response_required",
+            extra=_log_extra(
+                client_id=client_id,
+                session_id=session_id,
+                next_field=(
+                    state.context_data.get(
+                        "next_field"
+                    )
+                ),
+            ),
+        )
+
+        return FSMStageResult(
+            lead_just_captured=False,
+            fsm_paused_for_retrieval=False,
+            returned_fsm_priority_response=True,
+            lead_capture_result=lead_capture_result,
+        )
 
     logger.info(
         "fsm_stage_completed",
@@ -5197,8 +5238,13 @@ async def process_chat_message(
                 "next_field"
             )
 
-            if current_next_field:
+            if (
+                    fsm_result.returned_fsm_priority_response
+                    and current_next_field
+            ):
+
                 stage = "fsm_response_persistence"
+
                 state.context_data.pop(
                     "awaiting_soft_cta_consent",
                     None,
@@ -5251,8 +5297,11 @@ async def process_chat_message(
                 )
                 return ChatResponse(
                     session_id=session_id,
-                    message=transport_message,
-                    intent=final_intent,
+                    message=(
+                            transport_message
+                            or assistant_text
+                    ),
+                    intent="lead_capture",
                     lead_fsm_state=safe_fsm_state,
                     retrieved_chunk_ids=[],
                     retrieval_trace_id=None,
@@ -5556,7 +5605,7 @@ async def process_chat_message(
                 session_id=session_id,
                 message=assistant_text,
                 intent=final_intent,
-                lead_fsm_state=safe_fsm_state,
+                lead_fsm_state=state.session.lead_fsm_state,
                 retrieved_chunk_ids=retrieval_result.chunk_ids,
                 retrieval_trace_id=retrieval_result.trace_id,
                 suggestions=[],

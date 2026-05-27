@@ -610,13 +610,19 @@ async def _handle_lead_fsm(
 
     # ---------------------------------------------------------
     # IMPORTANT:
-    # Explicit lead phrases already triggered flow.
+    # Explicit lead phrases MUST ALWAYS
+    # deterministically start conversational FSM.
     #
-    # Do NOT allow later routing logic
-    # to override deterministic lead start.
+    # NEVER allow classifier/LLM routing
+    # to suppress old lead behavior.
     # ---------------------------------------------------------
 
-    if not should_start_flow:
+    if has_explicit_lead_phrase:
+
+        should_start_flow = True
+
+    else:
+
         should_start_flow = (
             flow_engine.should_start_lead_flow(
                 message=raw_value,
@@ -680,10 +686,11 @@ async def _handle_lead_fsm(
     }
 
     if (
-        intent in {
-            "general",
-            "documents",
-        }
+            not has_explicit_lead_phrase
+            and intent in {
+        "general",
+        "documents",
+    }
         and intent_confidence < 0.75
     ):
 

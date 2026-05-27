@@ -8,31 +8,180 @@ GREETING_MESSAGES = {
     "good evening",
     "/start",
 }
+QUESTION_INTENTS = {
+    "general",
+    "pricing",
+    "services",
+    "product_inquiry"
+}
 
-QUESTION_INTENTS = {"general", "pricing", "services", "contact", "product_inquiry"}
-LEAD_START_INTENTS = {"lead_capture", "contact", "pricing", "product_inquiry"}
-INFORMATIONAL_INTENTS = {"general", "documents"}
+LEAD_START_INTENTS = {
+    "lead_capture",
+    "contact",
+    "pricing",
+    "product_inquiry"
+}
+
+INFORMATIONAL_INTENTS = {
+    "general",
+    "documents"
+}
 
 EXPLICIT_LEAD_PHRASES = {
-    "call me", "contact me", "reach me", "callback", "call back",
-    "need demo", "want demo", "book demo", "schedule demo",
-    "need consultation", "consultation required",
-    "talk to sales", "speak with sales", "connect to sales",
-    "speak with advisor", "talk to advisor",
-    "book appointment", "schedule meeting",
-    "interested in buying", "i want to buy",
-    "demo kavali", "callback kavali", "call cheyyandi", "sales tho matladali",
-    "consultation kavali", "meeting arrange cheyyandi",
-    "mujhe call karo", "demo chahiye", "consultation chahiye", "sales se baat karni hai",
-    "demo venum", "call pannunga", "sales pesanum",
-    "demo beku", "call madi", "sales jothe mathadbeku",
-    "కాల్ చెయ్యండి", "మాకు కాల్ చేయండి", "డెమో కావాలి",
-    "मुझे कॉल करो", "कॉल कीजिए", "डेमो चाहिए",
-    "கால் பண்ணுங்கள்", "டெமோ வேண்டும்",
-    "ನನಗೆ ಕರೆ ಮಾಡಿ", "ಡೆಮೋ ಬೇಕು",
-    "വിളിക്കൂ", "ഡെമോ വേണം",
-    "मला कॉल करा", "डेमो पाहिजे",
+
+    # ---------------------------------------------------------
+    # ENGLISH
+    # ---------------------------------------------------------
+
+    "call me",
+    "contact me",
+    "reach me",
+    "callback",
+    "call back",
+    "call me back",
+    "please call me",
+    "can you call me",
+    "give me a call",
+    "phone me",
+    "connect me",
+    "need callback",
+    "request callback",
+    "arrange a call",
+    "schedule a call",
+    "sales call",
+
+    "need demo",
+    "want demo",
+    "book demo",
+    "schedule demo",
+    "demo please",
+    "need a demo",
+
+    "need consultation",
+    "consultation required",
+    "want consultation",
+
+    "talk to sales",
+    "talk with sales",
+    "speak with sales",
+    "connect to sales",
+    "sales support",
+
+    "speak with advisor",
+    "talk to advisor",
+
+    "book appointment",
+    "schedule meeting",
+
+    "interested in buying",
+    "i want to buy",
+    "interested to buy",
+    "need pricing call",
+
+    # ---------------------------------------------------------
+    # TELUGU (Romanized)
+    # ---------------------------------------------------------
+
+    "demo kavali",
+    "demo kavali andi",
+    "callback kavali",
+
+    "call cheyyandi",
+    "call cheyandi",
+    "call cheyyi",
+    "call cheyara",
+
+    "callback ivvandi",
+
+    "sales tho matladali",
+    "matladali",
+
+    "consultation kavali",
+    "meeting arrange cheyyandi",
+
+    "price details kavali",
+
+    # ---------------------------------------------------------
+    # HINDI (Romanized)
+    # ---------------------------------------------------------
+
+    "mujhe call karo",
+    "call karo",
+    "call kijiye",
+
+    "demo chahiye",
+    "consultation chahiye",
+
+    "sales se baat karni hai",
+    "sales se connect karo",
+
+    "baat karni hai",
+
+    "demo lena hai",
+
+    "pricing batao",
+
+    # ---------------------------------------------------------
+    # TAMIL (Romanized)
+    # ---------------------------------------------------------
+
+    "demo venum",
+    "call pannunga",
+    "sales pesanum",
+
+    # ---------------------------------------------------------
+    # KANNADA (Romanized)
+    # ---------------------------------------------------------
+
+    "demo beku",
+    "call madi",
+    "sales jothe mathadbeku",
+
+    # ---------------------------------------------------------
+    # TELUGU
+    # ---------------------------------------------------------
+
+    "కాల్ చెయ్యండి",
+    "మాకు కాల్ చేయండి",
+    "డెమో కావాలి",
+
+    # ---------------------------------------------------------
+    # HINDI
+    # ---------------------------------------------------------
+
+    "मुझे कॉल करो",
+    "कॉल कीजिए",
+    "डेमो चाहिए",
+
+    # ---------------------------------------------------------
+    # TAMIL
+    # ---------------------------------------------------------
+
+    "கால் பண்ணுங்கள்",
+    "டெமோ வேண்டும்",
+
+    # ---------------------------------------------------------
+    # KANNADA
+    # ---------------------------------------------------------
+
+    "ನನಗೆ ಕರೆ ಮಾಡಿ",
+    "ಡೆಮೋ ಬೇಕು",
+
+    # ---------------------------------------------------------
+    # MALAYALAM
+    # ---------------------------------------------------------
+
+    "വിളിക്കൂ",
+    "ഡെമോ വേണം",
+
+    # ---------------------------------------------------------
+    # MARATHI
+    # ---------------------------------------------------------
+
+    "मला कॉल करा",
+    "डेमो पाहिजे",
 }
+
 
 YES_CONFIRMATIONS = {
     "yes", "y", "confirm", "ok", "okay", "sure", "continue",
@@ -62,24 +211,42 @@ NO_CONFIRMATIONS = {
 RETRY_LIMIT = 3
 SHORT_MESSAGE_GUARD_WORDS = 2
 
-
 INVALID_BARE_NAME_VALUES = {
 
+    # ---------------------------------------------------------
     # lead trigger phrases
+    # ---------------------------------------------------------
+
     "call me",
     "contact me",
     "reach me",
     "callback",
     "call back",
+    "call me back",
+    "please call me",
+    "can you call me",
+    "give me a call",
+    "phone me",
+    "connect me",
+    "need callback",
+    "request callback",
+    "arrange a call",
+    "schedule a call",
 
+    # ---------------------------------------------------------
     # greetings
+    # ---------------------------------------------------------
+
     "hi",
     "hello",
     "hey",
     "good morning",
     "good evening",
 
+    # ---------------------------------------------------------
     # conversational fillers
+    # ---------------------------------------------------------
+
     "okay",
     "ok",
     "sure",
@@ -95,22 +262,88 @@ INVALID_BARE_NAME_VALUES = {
     "thanks",
     "thank you",
 
+    # ---------------------------------------------------------
     # generic invalid identity phrases
+    # ---------------------------------------------------------
+
     "myself",
     "its me",
     "it's me",
     "name",
     "unknown",
 
-    # business informational terms
+    # ---------------------------------------------------------
+    # business informational / lead terms
+    # ---------------------------------------------------------
+
     "pricing",
+    "pricing details",
     "services",
     "details",
     "information",
     "demo",
+    "need demo",
+    "want demo",
+    "book demo",
+    "schedule demo",
+    "demo please",
+    "consultation",
+    "need consultation",
+    "talk to sales",
+    "speak with sales",
+    "sales support",
+    "callback please",
 
+    # ---------------------------------------------------------
     # negative intent
+    # ---------------------------------------------------------
+
     "not interested",
     "cancel",
     "stop",
 }
+
+LOW_QUALITY_REQUIREMENTS = {
+    "ok",
+    "okay",
+    "yes",
+    "no",
+    "thanks",
+    "thank you",
+    "send details",
+    "details",
+    "call me",
+    "contact me",
+    "interested",
+    "need info",
+    "more info",
+    "information",
+    "looking",
+}
+
+INVALID_REQUIREMENTS = {
+    "yes",
+    "no",
+    "ok",
+    "okay",
+    "sure",
+    "fine",
+    "alright",
+}
+
+
+INVALID_FIELD_RESPONSES = {
+            "hmm",
+            "hmmm",
+            "ok",
+            "okay",
+            "sure",
+            "continue",
+            "tell me",
+            "go on",
+            "fine",
+            "alright",
+            "k",
+            "thanks",
+            "thank you",
+        }

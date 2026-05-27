@@ -35,6 +35,10 @@ from app.services.lead_fsm import (
 
 from app.services.lead_fsm.policies import (
     EXPLICIT_LEAD_PHRASES,
+    INVALID_BARE_NAME_VALUES,
+    LOW_QUALITY_REQUIREMENTS,
+    INVALID_REQUIREMENTS,
+    INVALID_FIELD_RESPONSES,
     NO_CONFIRMATIONS,
     YES_CONFIRMATIONS,
 )
@@ -320,6 +324,12 @@ async def _handle_lead_fsm(
         client
     )
 
+    if "requirement" not in required_fields:
+        required_fields = [
+            *required_fields,
+            "requirement",
+        ]
+
     # -------------------------------------------------------------------------
     # SAFETY: EMPTY CONFIG PROTECTION
     # -------------------------------------------------------------------------
@@ -387,7 +397,11 @@ async def _handle_lead_fsm(
     # ---------------------------------------------------------
 
     has_explicit_lead_phrase = any(
-        phrase in normalized_message
+        re.search(
+            rf"\b{re.escape(phrase)}\b",
+            normalized_message,
+            flags=re.IGNORECASE,
+        )
         for phrase in EXPLICIT_LEAD_PHRASES
     )
 
@@ -508,10 +522,7 @@ async def _handle_lead_fsm(
 
             if (
                     elapsed_seconds > 3600
-                    and not any(
-                phrase in normalized_message
-                for phrase in EXPLICIT_LEAD_PHRASES
-            )
+                    and not has_explicit_lead_phrase
                     and not lead_data
             ):
                 logger.warning(
@@ -594,6 +605,7 @@ async def _handle_lead_fsm(
 
     if not (
             has_explicit_lead_phrase
+            or fsm_state == LeadFSMState.collecting
             or is_low_intent
             or skip_llm_trigger
             or intent in LLM_BYPASS_INTENTS
@@ -661,10 +673,7 @@ async def _handle_lead_fsm(
     if (
         not should_start_flow
         and fsm_state == LeadFSMState.idle
-        and any(
-            phrase in normalized_message
-            for phrase in EXPLICIT_LEAD_PHRASES
-        )
+        and has_explicit_lead_phrase
     ):
 
         should_start_flow = True
@@ -703,10 +712,7 @@ async def _handle_lead_fsm(
 
         if (
             first_word in INFORMATIONAL_PREFIXES
-            and not any(
-                p in normalized_message
-                for p in EXPLICIT_LEAD_PHRASES
-            )
+            and not has_explicit_lead_phrase
         ):
 
             should_start_flow = False
@@ -752,6 +758,19 @@ async def _handle_lead_fsm(
     # START FLOW
     # -------------------------------------------------------------------------
 
+    logger.info(
+        "fsm_start_flow_decision",
+        extra={
+            "session_id": str(session.id),
+            "should_start_flow": should_start_flow,
+            "has_explicit_lead_phrase": (
+                has_explicit_lead_phrase
+            ),
+            "intent": intent,
+            "normalized_message": normalized_message,
+        },
+    )
+
     if (
             fsm_state == LeadFSMState.idle
             and should_start_flow
@@ -790,7 +809,6 @@ async def _handle_lead_fsm(
                 context_data
             )
         )
-        context_data["lead_data"] = {}
 
         lead_data = context_data["lead_data"]
         # ---------------------------------------------------------------------
@@ -918,20 +936,6 @@ async def _handle_lead_fsm(
 
         MAX_RETRIES_PER_FIELD = 3
 
-        INVALID_FIELD_RESPONSES = {
-            "hmm",
-            "hmmm",
-            "continue",
-            "tell me",
-            "go on",
-            "fine",
-            "alright",
-            "k",
-            "thanks",
-            "thank you",
-        }
-
-
         normalized_response = (
             normalized_message.casefold()
         )
@@ -945,7 +949,10 @@ async def _handle_lead_fsm(
         )
 
         if (
-                context_data.get("next_field") == "phone"
+                context_data.get("next_field") in {
+                    "name",
+                    "phone",
+                }
                 and normalized_response
                 in INVALID_FIELD_RESPONSES
                 and not has_meaningful_capture
@@ -1172,71 +1179,14 @@ async def _handle_lead_fsm(
                 lead_capture_result,
             )
 
-# ---------------------------------------------------------------------
-# INVALID NAME FILTERS
-# ---------------------------------------------------------------------
-
-        INVALID_BARE_NAME_VALUES = {
-
-            # lead trigger phrases
-            "call me",
-            "contact me",
-            "reach me",
-            "callback",
-            "call back",
-
-            # greetings
-            "hi",
-            "hello",
-            "hey",
-            "good morning",
-            "good evening",
-
-            # conversational fillers
-            "hmm",
-            "hmmm",
-            "continue",
-            "tell me",
-            "go on",
-            "fine",
-            "alright",
-            "thanks",
-            "thank you",
-
-            # generic invalid identity phrases
-            "myself",
-            "its me",
-            "it's me",
-            "name",
-            "unknown",
-
-            # business informational terms
-            "pricing",
-            "services",
-            "details",
-            "information",
-            "demo",
-
-            # negative intent
-            "not interested",
-            "cancel",
-            "stop",
-        }
 
         # ---------------------------------------------------------------------
         # NAME EXTRACTION
         # ---------------------------------------------------------------------
 
-        extracted_name = (
-            str(extracted.name or "").strip()
-        )
+        extracted_name = ""
 
-        # -------------------------------------------------------------
-        # TRIGGER FALLBACK
-        # -------------------------------------------------------------
-
-        if not extracted_name:
-
+        if has_explicit_lead_phrase:
             trigger_name = _extract_trigger_name(
                 raw_value
             )
@@ -1253,6 +1203,10 @@ async def _handle_lead_fsm(
                 extracted_name = (
                     str(trigger_name).strip()
                 )
+        else:
+            extracted_name = (
+                str(extracted.name or "").strip()
+            )
 
         # -------------------------------------------------------------
         # BARE NAME FALLBACK
@@ -1267,6 +1221,7 @@ async def _handle_lead_fsm(
         if (
                 not extracted_name
                 and context_data.get("next_field") == "name"
+                and not has_explicit_lead_phrase
                 and len(raw_value.split()) <= 4
                 and re.fullmatch(r"[A-Za-z][A-Za-z\s\.]{1,40}", raw_value.strip(),)
                 and len(raw_value.strip()) >= 2
@@ -1361,7 +1316,7 @@ async def _handle_lead_fsm(
         ).strip()
 
         if (
-                context_data.get("next_field") == "name"
+                context_data.get("next_field") == "requirement"
                 and stored_prestart_requirement
                 and not lead_data.get("requirement")
         ):
@@ -1391,19 +1346,46 @@ async def _handle_lead_fsm(
             ).strip()
         )
 
+
+
+        if (
+                not requirement_candidate
+                and context_data.get("next_field") == "requirement"
+        ):
+            fallback_requirement = raw_value.strip()
+
+            normalized_fallback_requirement = (
+                fallback_requirement.casefold()
+            )
+
+            fallback_phone_like = bool(
+                re.fullmatch(
+                    r"[\d\s\-\+\(\)]+",
+                    fallback_requirement,
+                )
+            )
+
+            fallback_looks_informational = bool(
+                "?" in fallback_requirement
+                or re.match(
+                    r"^\s*(?:what|who|how|when|where|why|explain|difference|compare)\b",
+                    fallback_requirement,
+                    flags=re.IGNORECASE,
+                )
+            )
+
+            if (
+                    len(fallback_requirement.split()) >= 3
+                    and normalized_fallback_requirement
+                    not in INVALID_REQUIREMENTS
+                    and not fallback_phone_like
+                    and not fallback_looks_informational
+            ):
+                requirement_candidate = fallback_requirement
+
         normalized_requirement = (
             requirement_candidate.casefold()
         )
-
-        INVALID_REQUIREMENTS = {
-            "yes",
-            "no",
-            "ok",
-            "okay",
-            "sure",
-            "fine",
-            "alright",
-        }
 
         is_phone_like = bool(
             re.fullmatch(
@@ -1424,6 +1406,7 @@ async def _handle_lead_fsm(
 
         if (
                 requirement_candidate
+                and context_data.get("next_field") == "requirement"
                 and normalized_requirement
                 not in INVALID_REQUIREMENTS
                 and not is_phone_like
@@ -1449,24 +1432,6 @@ async def _handle_lead_fsm(
             new_word_count = len(
                 requirement_candidate.split()
             )
-
-            LOW_QUALITY_REQUIREMENTS = {
-                "ok",
-                "okay",
-                "yes",
-                "no",
-                "thanks",
-                "thank you",
-                "send details",
-                "details",
-                "call me",
-                "contact me",
-                "interested",
-                "need info",
-                "more info",
-                "information",
-                "looking",
-            }
 
 
             normalized_candidate = (

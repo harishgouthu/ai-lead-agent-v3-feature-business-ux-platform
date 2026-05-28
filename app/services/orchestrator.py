@@ -35,6 +35,7 @@ from app.services.chat_helpers import (
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.lead_fsm.policies import EXPLICIT_LEAD_PHRASES
 from app.services.llm import complete, token_count
+from app.services.orchestration.helpers.fsm_translations import _fsm_text
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
 from langdetect import detect, DetectorFactory
 DetectorFactory.seed = 0
@@ -230,54 +231,323 @@ def _empty_result_response(intent: str, client_name: str) -> str:
         f"You can ask about services, pricing, documents, or contact details."
     )
 
+#
+# def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, context_data: dict[str, Any]) -> str | None:
+#     retry_count = int(context_data.get("retry_count", 0) or 0)
+#     validation_error = str(context_data.get("validation_error") or "")
+#     if fsm_state == LeadFSMState.collecting:
+#         lead_data = dict(context_data.get("lead_data") or {})
+#         has_name = bool(str(lead_data.get("name", "")).strip())
+#         has_phone = bool(str(lead_data.get("phone", "")).strip())
+#
+#         if has_name and not has_phone:
+#             return f"Thanks {lead_data['name']}, please share your phone number so {client_name} can contact you."
+#         if has_phone and not has_name:
+#             return "Thanks! Could you share your name so I can complete your request?"
+#
+#         next_field = str(context_data.get("next_field") or "name").lower()
+#         if next_field == "phone":
+#             if validation_error == "invalid_phone" and retry_count >= 2:
+#                 return "Please send a valid phone number with country code if applicable (digits only)."
+#             return "Could you share your phone number?"
+#         if next_field == "name":
+#             if validation_error == "invalid_name" and retry_count >= 2:
+#                 return "Please share only your name (letters only)."
+#             return "Could you share your name and phone number?"
+#
+#     if fsm_state == LeadFSMState.confirming:
+#         if context_data.get("next_field") == "reuse_confirmation":
+#             lead_data = context_data.get("lead_data", {})
+#
+#             return (
+#                 "We already have your details:\n\n"
+#                 f"Name: {lead_data.get('name') or '-'}\n"
+#                 f"Phone: {lead_data.get('phone') or '-'}\n\n"
+#                 "Reply YES to continue with same details\n"
+#                 "or reply NEW to enter new details."
+#             )
+#         lead_data = dict(context_data.get("lead_data") or {})
+#         summary_bits = []
+#         if lead_data.get("name"):
+#             summary_bits.append(f"Name: {lead_data['name']}")
+#         if lead_data.get("phone"):
+#             summary_bits.append(f"Phone: {lead_data['phone']}")
+#         details = "\n".join(f"- {bit}" for bit in summary_bits) or "- Name and phone captured"
+#         suffix = "\nReply YES to confirm or NO to update."
+#         if validation_error == "confirm_unclear" and retry_count >= 2:
+#             suffix = "\nPlease reply only YES or NO."
+#         return f"Please confirm these details:\n{details}{suffix}"
+#
+#     return None
 
-def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, context_data: dict[str, Any]) -> str | None:
-    retry_count = int(context_data.get("retry_count", 0) or 0)
-    validation_error = str(context_data.get("validation_error") or "")
-    if fsm_state == LeadFSMState.collecting:
-        lead_data = dict(context_data.get("lead_data") or {})
-        has_name = bool(str(lead_data.get("name", "")).strip())
-        has_phone = bool(str(lead_data.get("phone", "")).strip())
+
+
+# =========================================================
+# FSM RESPONSE BUILDER
+# Production-grade multilingual FSM response generator
+# =========================================================
+
+def _build_fsm_assistant_response(
+    client_name: str,
+    fsm_state,
+    context_data: dict[str, Any],
+) -> str | None:
+
+    # -----------------------------------------------------
+    # Runtime safety
+    # -----------------------------------------------------
+
+    context_data = dict(context_data or {})
+
+    # -----------------------------------------------------
+    # Normalize language
+    # -----------------------------------------------------
+
+    language = str(
+        context_data.get("conversation_language")
+        or context_data.get("user_language")
+        or DEFAULT_LANGUAGE
+    ).strip().lower()
+
+    # -----------------------------------------------------
+    # Retry / validation state
+    # -----------------------------------------------------
+
+    retry_count = int(
+        context_data.get("retry_count", 0) or 0
+    )
+
+    validation_error = str(
+        context_data.get("validation_error") or ""
+    ).strip().lower()
+
+    # -----------------------------------------------------
+    # Lead data safety
+    # -----------------------------------------------------
+
+    lead_data = dict(
+        context_data.get("lead_data") or {}
+    )
+
+    name = str(
+        lead_data.get("name") or ""
+    ).strip()
+
+    phone = str(
+        lead_data.get("phone") or ""
+    ).strip()
+
+    has_name = bool(name)
+    has_phone = bool(phone)
+
+    # -----------------------------------------------------
+    # FSM state normalization
+    # -----------------------------------------------------
+
+    normalized_state = str(
+        fsm_state or ""
+    ).strip().lower()
+
+    # =====================================================
+    # COLLECTING STATE
+    # =====================================================
+
+    if normalized_state.endswith("collecting"):
+
+        # -------------------------------------------------
+        # Name exists → ask phone
+        # -------------------------------------------------
 
         if has_name and not has_phone:
-            return f"Thanks {lead_data['name']}, please share your phone number so {client_name} can contact you."
+
+            return _safe_format(
+                _fsm_text(
+                    "phone_after_name",
+                    language,
+                ),
+                name=name,
+                client_name=client_name,
+            )
+
+        # -------------------------------------------------
+        # Phone exists → ask name
+        # -------------------------------------------------
+
         if has_phone and not has_name:
-            return "Thanks! Could you share your name so I can complete your request?"
 
-        next_field = str(context_data.get("next_field") or "name").lower()
+            return _fsm_text(
+                "name_after_phone",
+                language,
+            )
+
+        # -------------------------------------------------
+        # Determine next field
+        # -------------------------------------------------
+
+        next_field = str(
+            context_data.get("next_field")
+            or "name"
+        ).strip().lower()
+
+        # -------------------------------------------------
+        # Ask phone
+        # -------------------------------------------------
+
         if next_field == "phone":
-            if validation_error == "invalid_phone" and retry_count >= 2:
-                return "Please send a valid phone number with country code if applicable (digits only)."
-            return "Could you share your phone number?"
-        if next_field == "name":
-            if validation_error == "invalid_name" and retry_count >= 2:
-                return "Please share only your name (letters only)."
-            return "Could you share your name and phone number?"
 
-    if fsm_state == LeadFSMState.confirming:
-        if context_data.get("next_field") == "reuse_confirmation":
-            lead_data = context_data.get("lead_data", {})
+            if (
+                validation_error == "invalid_phone"
+                and retry_count >= 2
+            ):
+
+                return _fsm_text(
+                    "invalid_phone",
+                    language,
+                )
+
+            return _fsm_text(
+                "ask_phone",
+                language,
+            )
+
+        # -------------------------------------------------
+        # Ask name
+        # -------------------------------------------------
+
+        if next_field == "name":
+
+            if (
+                validation_error == "invalid_name"
+                and retry_count >= 2
+            ):
+
+                return _fsm_text(
+                    "invalid_name",
+                    language,
+                )
+
+            return _fsm_text(
+                "ask_name",
+                language,
+            )
+
+    # =====================================================
+    # CONFIRMING STATE
+    # =====================================================
+
+    if normalized_state.endswith("confirming"):
+
+        # -------------------------------------------------
+        # Reuse confirmation flow
+        # -------------------------------------------------
+
+        if (
+            str(
+                context_data.get("next_field")
+                or ""
+            ).strip().lower()
+            == "reuse_confirmation"
+        ):
 
             return (
-                "We already have your details:\n\n"
-                f"Name: {lead_data.get('name') or '-'}\n"
-                f"Phone: {lead_data.get('phone') or '-'}\n\n"
-                "Reply YES to continue with same details\n"
-                "or reply NEW to enter new details."
+                _fsm_text(
+                    "reuse_details_header",
+                    language,
+                )
+                + "\n\n"
+                + f"{_fsm_text('field_name', language)}: "
+                + f"{name or '-'}\n"
+                + f"{_fsm_text('field_phone', language)}: "
+                + f"{phone or '-'}\n\n"
+                + _fsm_text(
+                    "reuse_confirmation",
+                    language,
+                )
             )
-        lead_data = dict(context_data.get("lead_data") or {})
-        summary_bits = []
-        if lead_data.get("name"):
-            summary_bits.append(f"Name: {lead_data['name']}")
-        if lead_data.get("phone"):
-            summary_bits.append(f"Phone: {lead_data['phone']}")
-        details = "\n".join(f"- {bit}" for bit in summary_bits) or "- Name and phone captured"
-        suffix = "\nReply YES to confirm or NO to update."
-        if validation_error == "confirm_unclear" and retry_count >= 2:
-            suffix = "\nPlease reply only YES or NO."
-        return f"Please confirm these details:\n{details}{suffix}"
 
-    return None
+        # -------------------------------------------------
+        # Build confirmation summary
+        # -------------------------------------------------
+
+        summary_bits: list[str] = []
+
+        if has_name:
+
+            summary_bits.append(
+                f"{_fsm_text('field_name', language)}: {name}"
+            )
+
+        if has_phone:
+
+            summary_bits.append(
+                f"{_fsm_text('field_phone', language)}: {phone}"
+            )
+
+        details = (
+            "\n".join(
+                f"- {bit}"
+                for bit in summary_bits
+            )
+            or _fsm_text(
+                "details_captured",
+                language,
+            )
+        )
+
+        # -------------------------------------------------
+        # Confirmation retry logic
+        # -------------------------------------------------
+
+        if (
+            validation_error == "confirm_unclear"
+            and retry_count >= 2
+        ):
+
+            suffix = _fsm_text(
+                "confirm_retry",
+                language,
+            )
+
+        else:
+
+            suffix = _fsm_text(
+                "confirm_suffix",
+                language,
+            )
+
+        # -------------------------------------------------
+        # Final confirmation message
+        # -------------------------------------------------
+
+        return (
+            _fsm_text(
+                "confirm_details",
+                language,
+            )
+            + "\n"
+            + details
+            + "\n"
+            + suffix
+        )
+
+    # =====================================================
+    # UNKNOWN STATE SAFETY
+    # =====================================================
+
+    logger.warning(
+        "Unhandled FSM state encountered: %s",
+        normalized_state,
+    )
+
+    # =====================================================
+    # FINAL FALLBACK
+    # =====================================================
+
+    return _fsm_text(
+        "fallback",
+        language,
+    )
+
 
 
 def _should_use_retrieval_first_answer(

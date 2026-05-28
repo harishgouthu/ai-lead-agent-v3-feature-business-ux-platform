@@ -552,3 +552,19 @@ def _normalize_common_typos(text: str) -> str:
         normalized = normalized.replace(src, target)
 
     return normalized
+
+
+
+
+
+def _normalize_repeated_characters(text: str) -> str:
+
+    # Reduce repeated characters:
+    # helloooo -> helloo
+    # pleassssse -> pleasse
+
+    return re.sub(
+        r"(.)\1{2,}",
+        r"\1\1",
+        text,
+    )

@@ -14,7 +14,7 @@ from functools import partial
 
 from app.services.intent.intent_classification_keywords.intent_examples import INTENT_EXAMPLES
 from app.services.intent.intent_classification_keywords.normalize_transliteration import _normalize_transliteration, \
-    _normalize_native_variations, _normalize_common_typos
+    _normalize_native_variations, _normalize_common_typos, _normalize_repeated_characters
 from app.services.local_intent_model import (
     embed_query,
     embed_passage, embed_passages,
@@ -84,6 +84,9 @@ def _clean_text(text: str) -> str:
     cleaned = _normalize_transliteration(cleaned)
 
     cleaned = _normalize_native_variations(cleaned)
+
+    cleaned = _normalize_repeated_characters(cleaned)
+
     cleaned = _normalize_common_typos(cleaned)
 
     return cleaned[:MAX_TEXT_LENGTH]

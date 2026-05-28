@@ -8,12 +8,12 @@ from typing import Any
 from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
-# from app.agents.intent import IntentResult, classify_intent
-from app.services.intent.classifier import (
-    semantic_classify_intent,
-    IntentResult,
-    initialize_intent_embeddings,
-)
+from app.agents.intent import IntentResult, classify_intent
+# from app.services.intent.classifier import (
+#     semantic_classify_intent,
+#     IntentResult,
+#     initialize_intent_embeddings,
+# )
 from app.core.redis_pool import get_redis_pool
 from app.db.models import (
     Analytics,
@@ -2101,11 +2101,11 @@ async def process_chat_message(
             )
 
             # ---------------- INTENT ----------------
-            # raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
-            intent_result = await semantic_classify_intent(
-                clean_message
-            )
-            raw_intent = intent_result.intent
+            raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
+            # intent_result = await semantic_classify_intent(
+            #     clean_message
+            # )
+            # raw_intent = intent_result.intent
             normalized_intent = _normalize_intent(raw_intent)
             final_intent = _apply_intent_correction(normalized_intent, clean_message)
             if final_intent != normalized_intent:

@@ -11,6 +11,10 @@ import time
 
 import numpy as np
 from functools import partial
+
+from app.services.intent.intent_classification_keywords.intent_examples import INTENT_EXAMPLES
+from app.services.intent.intent_classification_keywords.normalize_transliteration import _normalize_transliteration, \
+    _normalize_native_variations, _normalize_common_typos
 from app.services.local_intent_model import (
     embed_query,
     embed_passage, embed_passages,
@@ -33,400 +37,6 @@ HIGH_CONFIDENCE = 0.78
 MAX_TEXT_LENGTH = 500
 
 
-# -------------------------------------------------------------------
-# INTENT EXAMPLES
-# -------------------------------------------------------------------
-
-INTENT_EXAMPLES: dict[str, list[str]] = {
-    "pricing": [
-        # English
-        "What is the price?",
-        "price details",
-        "pricing information",
-        "how much does it cost",
-        "budget details",
-        "fees structure",
-        "pricing plans",
-        "cost of apartment",
-        "monthly charges",
-        "subscription cost",
-        "quotation required",
-        "share pricing",
-        "price for 2 bhk",
-        "tell me the cost",
-        "what are the charges",
-
-        # Roman Telugu
-        "cost enti",
-        "rate enti",
-        "naku pricing kavali",
-        "price cheppandi",
-        "pricing kavali",
-        "entha cost untundi",
-        "budget enti",
-        "dhara vivaralu cheppu",
-        "rate cheppandi",
-        "emi charges untayi",
-
-        # Roman Hindi
-        "mujhe price chahiye",
-        "kitna cost hai",
-        "price batao",
-        "fees kitni hai",
-        "mujhe pricing details chahiye",
-
-        # Tamil
-        "price venum",
-        "rate sollunga",
-        "cost details venum",
-
-        # Kannada
-        "price beku",
-        "rate heli",
-        "cost details beku",
-
-        # Native Indic scripts
-        "ధర ఎంత",
-        "రేటు చెప్పండి",
-        "कीमत बताओ",
-        "कितना खर्च है",
-        "விலை எவ்வளவு",
-        "செலவு விவரம் வேண்டும்",
-        "ಬೆಲೆ ಎಷ್ಟು",
-        "ದರ ಹೇಳಿ",
-        "വില എത്ര",
-        "ചെലവ് വിവരങ്ങൾ വേണം",
-        "দাম কত",
-        "মূল্য বলুন",
-        "किंमत किती",
-        "दर सांगा",
-        "ભાવ કેટલો",
-        "કિંમત જણાવો",
-        "ਕੀਮਤ ਕਿੰਨੀ",
-        "ਦਾਮ ਦੱਸੋ",
-    ],
-
-    "product_inquiry": [
-        # English
-        "I need apartment",
-        "looking for flat",
-        "show available flats",
-        "need property details",
-        "looking for villa",
-        "show me apartments",
-        "available houses",
-        "need 2 bhk",
-        "need 3 bhk",
-        "property available?",
-        "looking for office space",
-        "commercial property details",
-        "show available properties",
-
-        # Roman Telugu
-        "2 bhk kavali",
-        "naku flat kavali",
-        "house kavali",
-        "property details kavali",
-        "villa available aa",
-        "apartment details",
-        "illu kavali",
-        "site available aa",
-        "commercial space kavali",
-        "rent house kavali",
-
-        # Roman Hindi
-        "mujhe flat chahiye",
-        "ghar chahiye",
-        "property details batao",
-        "villa chahiye",
-        "office space chahiye",
-
-        # Tamil
-        "flat venum",
-        "veedu venum",
-        "apartment details venum",
-
-        # Kannada
-        "flat beku",
-        "mane beku",
-        "property details kodi",
-    ],
-
-    "services": [
-        # English
-        "what services do you offer",
-        "what can you do",
-        "company services",
-        "tell me about your services",
-        "what solutions provide",
-        "available services",
-        "business services",
-        "service information",
-        "what products do you provide",
-        "tell me about company",
-        "what are your offerings",
-        "how can you help",
-
-        # Roman Telugu
-        "emi services unnayi",
-        "available services enti",
-        "meeru emi chestaru",
-        "company gurinchi cheppu",
-        "services details cheppandi",
-        "solutions enti",
-
-        # Roman Hindi
-        "aap kya services dete ho",
-        "company kya karti hai",
-        "services batao",
-        "kya solutions provide karte ho",
-
-        # Tamil
-        "ungal services enna",
-        "enna solutions provide panreenga",
-
-        # Kannada
-        "nimma services yenu",
-        "yen solutions ide",
-
-        # Native Indic scripts
-        "మీ సేవలు ఏమిటి",
-        "మీరు ఏమి చేస్తారు",
-        "आप कौन सी सेवाएं देते हैं",
-        "कंपनी क्या करती है",
-        "உங்கள் சேவைகள் என்ன",
-        "நீங்கள் என்ன செய்கிறீர்கள்",
-        "ನಿಮ್ಮ ಸೇವೆಗಳು ಯಾವುವು",
-        "ನೀವು ಏನು ಮಾಡುತ್ತೀರಿ",
-        "നിങ്ങളുടെ സേവനങ്ങൾ എന്തൊക്കെ",
-        "আপনারা কী পরিষেবা দেন",
-        "तुमच्या सेवा काय आहेत",
-        "તમારી સેવાઓ શું છે",
-        "ਤੁਹਾਡੀਆਂ ਸੇਵਾਵਾਂ ਕੀ ਹਨ",
-    ],
-
-    "contact": [
-        # English
-        "contact details",
-        "phone number",
-        "office address",
-        "how can I reach you",
-        "share contact information",
-        "customer support number",
-        "email address",
-        "location details",
-        "office location",
-        "contact support",
-        "branch address",
-        "support contact",
-
-        # Roman Telugu
-        "call cheyyandi",
-        "contact kavali",
-        "sales number ivvandi",
-        "address cheppandi",
-        "office ekkada undi",
-        "phone number pampandi",
-
-        # Roman Hindi
-        "mujhe contact chahiye",
-        "phone number do",
-        "address batao",
-        "office kaha hai",
-        "contact details bhejo",
-
-        # Tamil
-        "contact number venum",
-        "office address venum",
-
-        # Kannada
-        "contact details kodi",
-        "office address heli",
-
-        # Native Indic scripts
-        "సంప్రదింపు వివరాలు",
-        "ఫోన్ నంబర్ ఇవ్వండి",
-        "संपर्क विवरण भेजें",
-        "फोन नंबर दो",
-        "தொடர்பு எண் வேண்டும்",
-        "அலுவலக முகவரி வேண்டும்",
-        "ಸಂಪರ್ಕ ವಿವರಗಳು ಕೊಡಿ",
-        "ಫೋನ್ ನಂಬರ್ ಕೊಡಿ",
-        "ബന്ധപ്പെടാനുള്ള നമ്പർ വേണം",
-        "যোগাযোগের নম্বর দিন",
-        "संपर्क क्रमांक द्या",
-        "સંપર્ક નંબર આપો",
-        "ਸੰਪਰਕ ਨੰਬਰ ਦਿਓ",
-    ],
-
-    "lead_capture": [
-        # English
-        "call me",
-        "book demo",
-        "schedule meeting",
-        "talk to sales",
-        "need consultation",
-        "please contact me",
-        "arrange callback",
-        "can someone call me",
-        "schedule a call",
-        "connect me with sales",
-        "book appointment",
-        "need expert advice",
-        "request callback",
-        "want demo",
-        "interested in buying",
-
-        # Roman Telugu
-        "demo kavali",
-        "callback kavali",
-        "naaku call cheyyandi",
-        "consultation kavali",
-        "meeting arrange cheyyandi",
-        "sales tho matladali",
-        "demo arrange cheyyandi",
-
-        # Roman Hindi
-        "mujhe call karo",
-        "demo chahiye",
-        "consultation chahiye",
-        "sales se baat karni hai",
-        "callback karo",
-
-        # Tamil
-        "demo venum",
-        "call pannunga",
-
-        # Kannada
-        "demo beku",
-        "call madi",
-
-        # Native Indic scripts
-        "నాకు కాల్ చేయండి",
-        "డెమో కావాలి",
-        "मुझे कॉल करें",
-        "डेमो चाहिए",
-        "என்னை அழைக்கவும்",
-        "டெமோ வேண்டும்",
-        "ನನಗೆ ಕರೆ ಮಾಡಿ",
-        "ಡೆಮೊ ಬೇಕು",
-        "എന്നെ വിളിക്കുക",
-        "ഡെമോ വേണം",
-        "আমাকে কল করুন",
-        "ডেমো চাই",
-        "मला कॉल करा",
-        "डेमो पाहिजे",
-        "મને કૉલ કરો",
-        "ડેમો જોઈએ",
-        "ਮੈਨੂੰ ਕਾਲ ਕਰੋ",
-        "ਡੈਮੋ ਚਾਹੀਦਾ",
-    ],
-
-    "affirmative": [
-        "yes",
-        "ok",
-        "sure",
-        "అవును",
-        "avunu",
-        "हाँ",
-        "haan",
-        "ஆம்",
-        "aam",
-        "ಹೌದು",
-        "haudu",
-        "അതെ",
-        "athe",
-        "হ্যাঁ",
-        "haan",
-        "होय",
-        "hoy",
-        "હા",
-        "ha",
-        "ਹਾਂ",
-        "haan",
-    ],
-
-    "negative": [
-        "no",
-        "not now",
-        "లేదు",
-        "ledu",
-        "नहीं",
-        "nahi",
-        "இல்லை",
-        "illai",
-        "ಇಲ್ಲ",
-        "illa",
-        "ഇല്ല",
-        "illa",
-        "না",
-        "na",
-        "नाही",
-        "nahi",
-        "ના",
-        "na",
-        "ਨਹੀਂ",
-        "nahi",
-    ],
-
-    "restart": [
-        "restart",
-        "start over",
-        "మళ్లీ మొదలు",
-        "malli modalu",
-        "दोबारा शुरू",
-        "dobara",
-        "மீண்டும் தொடங்கு",
-        "meendum thodangu",
-        "ಮತ್ತೆ ಆರಂಭಿಸಿ",
-        "matte shuru",
-        "വീണ്ടും തുടങ്ങുക",
-        "veendum thudangu",
-        "আবার শুরু",
-        "abar shuru",
-        "पुन्हा सुरू",
-        "punha suru",
-        "ફરી શરૂ",
-        "fari sharu",
-        "ਮੁੜ ਸ਼ੁਰੂ",
-        "mur shuru",
-    ],
-
-    "general": [
-        "hello",
-        "hi",
-        "good morning",
-        "good evening",
-        "thanks",
-        "thank you",
-        "ok",
-        "fine",
-        "bye",
-        "who are you",
-        "help me",
-        "can you help",
-        "namaste",
-        "hello there",
-        "hey",
-
-        # Roman Telugu
-        "hi anna",
-        "ela unnaru",
-        "thanks andi",
-        "sare",
-        "help kavali",
-
-        # Roman Hindi
-        "kaise ho",
-        "theek hai",
-
-        # Tamil
-        "vanakkam",
-
-        # Kannada
-        "namaskara",
-    ],
-}
 
 
 # -------------------------------------------------------------------
@@ -466,7 +76,19 @@ def _normalize_vector(vec: np.ndarray) -> np.ndarray:
 
 @lru_cache(maxsize=256)
 def _clean_text(text: str) -> str:
-    return " ".join(str(text or "").strip().lower().split())[:MAX_TEXT_LENGTH]
+
+    cleaned = " ".join(
+        str(text or "").strip().lower().split()
+    )
+
+    cleaned = _normalize_transliteration(cleaned)
+
+    cleaned = _normalize_native_variations(cleaned)
+    cleaned = _normalize_common_typos(cleaned)
+
+    return cleaned[:MAX_TEXT_LENGTH]
+
+
 
 
 
@@ -1578,10 +1200,150 @@ CALLBACK_KEYWORDS = (
     "callback chahida",
 )
 
+# clarification_keywords.py
+
+# =========================================================
+# CLARIFICATION KEYWORDS
+# =========================================================
+
+CLARIFICATION_KEYWORDS_EN = (
+    "didn't understand",
+    "did not understand",
+    "not clear",
+    "confused",
+    "can you explain",
+    "explain again",
+    "please explain",
+    "say again",
+    "what do you mean",
+    "i dont understand",
+    "i don't understand",
+    "unclear",
+    "explain clearly",
+    "repeat please",
+)
+
+CLARIFICATION_KEYWORDS_TE = (
+    "అర్థం కాలేదు",
+    "అర్ధం కాలేదు",
+    "క్లియర్ గా చెప్పండి",
+    "మళ్ళీ చెప్పండి",
+    "మళ్ళీ వివరించండి",
+    "నాకు అర్థం కాలేదు",
+    "ఏమి అర్థం కాలేదు",
+
+    "ardam kaaledhu",
+    "artham kaaledhu",
+    "nak ardam kaaledhu",
+    "naku ardam kaaledhu",
+    "clear ga cheppu",
+    "malli cheppu",
+    "malli explain cheyyandi",
+    "emi ardam kaaledhu",
+)
+
+CLARIFICATION_KEYWORDS_HI = (
+    "समझ नहीं आया",
+    "समझ में नहीं आया",
+    "फिर से समझाइए",
+    "क्लियर नहीं है",
+    "मुझे समझ नहीं आया",
+
+    "samajh nahi aaya",
+    "samaj me nahi aaya",
+    "dobara samjhao",
+    "clear nahi hai",
+    "mujhe samajh nahi aaya",
+)
+
+CLARIFICATION_KEYWORDS_TA = (
+    "புரியவில்லை",
+    "மீண்டும் சொல்லுங்கள்",
+    "தெளிவாக சொல்லுங்கள்",
+
+    "puriyala",
+    "puriyavillai",
+    "meendum sollunga",
+    "clear ah sollunga",
+)
+
+CLARIFICATION_KEYWORDS_KN = (
+    "ಅರ್ಥವಾಗಲಿಲ್ಲ",
+    "ಮತ್ತೆ ಹೇಳಿ",
+    "ಸ್ಪಷ್ಟವಾಗಿ ಹೇಳಿ",
+
+    "artha aglilla",
+    "matte heli",
+    "clear aagi heli",
+)
+
+CLARIFICATION_KEYWORDS_ML = (
+    "മനസ്സിലായില്ല",
+    "വീണ്ടും പറയൂ",
+    "വ്യക്തമായി പറയൂ",
+
+    "manasilayilla",
+    "veendum parayu",
+    "clear ayi parayu",
+)
+
+CLARIFICATION_KEYWORDS_BN = (
+    "বুঝতে পারিনি",
+    "আবার বলুন",
+    "স্পষ্ট করে বলুন",
+
+    "bujhte parini",
+    "abar bolun",
+    "clear kore bolun",
+)
+
+CLARIFICATION_KEYWORDS_MR = (
+    "समजले नाही",
+    "पुन्हा सांगा",
+    "स्पष्ट सांगा",
+
+    "samajla nahi",
+    "punha sanga",
+    "clear sanga",
+)
+
+CLARIFICATION_KEYWORDS_GU = (
+    "સમજાયું નથી",
+    "ફરી કહો",
+    "સ્પષ્ટ કહો",
+
+    "samjayu nathi",
+    "fari kaho",
+    "clear kaho",
+)
+
+CLARIFICATION_KEYWORDS_PA = (
+    "ਸਮਝ ਨਹੀਂ ਆਇਆ",
+    "ਦੁਬਾਰਾ ਦੱਸੋ",
+    "ਸਪਸ਼ਟ ਦੱਸੋ",
+
+    "samajh nahi aya",
+    "dubara dasso",
+    "clear dasso",
+)
+
+CLARIFICATION_KEYWORDS = (
+    CLARIFICATION_KEYWORDS_EN
+    + CLARIFICATION_KEYWORDS_TE
+    + CLARIFICATION_KEYWORDS_HI
+    + CLARIFICATION_KEYWORDS_TA
+    + CLARIFICATION_KEYWORDS_KN
+    + CLARIFICATION_KEYWORDS_ML
+    + CLARIFICATION_KEYWORDS_BN
+    + CLARIFICATION_KEYWORDS_MR
+    + CLARIFICATION_KEYWORDS_GU
+    + CLARIFICATION_KEYWORDS_PA
+)
 _KEYWORD_GROUPS: dict[str, tuple[str, ...]] = {
     "pricing": PRICE_KEYWORDS,
     "contact": CONTACT_KEYWORDS,
     "lead_capture": LEAD_CAPTURE_KEYWORDS,
+    "clarification": CLARIFICATION_KEYWORDS,
     "affirmative": AFFIRMATIVE_KEYWORDS,
     "negative": NEGATIVE_KEYWORDS,
     "restart": RESTART_KEYWORDS,
@@ -1594,12 +1356,14 @@ INTENT_PRIORITY = {
     "lead_capture": 100,
     "contact": 90,
     "pricing": 80,
+    "clarification": 75,
     "product_inquiry": 70,
     "services": 60,
     "restart": 50,
     "affirmative": 20,
     "negative": 20,
     "general": 10,
+
 }
 
 def _validate_keyword_groups() -> None:
@@ -1730,6 +1494,16 @@ async def semantic_classify_intent(
             ("contact", 0.95)
         )
 
+    # ---------------------------------------------------
+    # CLARIFICATION
+    # ---------------------------------------------------
+    if any(
+            _keyword_match(clean_message, keyword)
+            for keyword in CLARIFICATION_KEYWORDS
+    ):
+        matched_intents.append(
+            ("clarification", 0.93)
+        )
     # ---------------------------------------------------
     # PRICING
     # ---------------------------------------------------

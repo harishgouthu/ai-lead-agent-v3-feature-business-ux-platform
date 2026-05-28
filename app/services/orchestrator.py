@@ -1272,6 +1272,7 @@ async def _handle_lead_fsm(
             "services",
             "contact",
             "product_inquiry",
+            "clarification",
         }
 
         if intent in QUESTION_INTENTS and not lead_data and not should_start_flow:

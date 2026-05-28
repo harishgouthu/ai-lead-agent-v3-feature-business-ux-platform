@@ -33,6 +33,7 @@ from app.services.chat_helpers import (
     sanitize_text,
 )
 from app.services.fsm import FSMTransitionRequest, transition_fsm
+from app.services.lead_fsm.policies import EXPLICIT_LEAD_PHRASES
 from app.services.llm import complete, token_count
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
 from langdetect import detect, DetectorFactory
@@ -254,6 +255,16 @@ def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, con
             return "Could you share your name and phone number?"
 
     if fsm_state == LeadFSMState.confirming:
+        if context_data.get("next_field") == "reuse_confirmation":
+            lead_data = context_data.get("lead_data", {})
+
+            return (
+                "We already have your details:\n\n"
+                f"Name: {lead_data.get('name')}\n"
+                f"Phone: {lead_data.get('phone')}\n\n"
+                "Reply YES to continue with same details\n"
+                "or reply NEW to enter new details."
+            )
         lead_data = dict(context_data.get("lead_data") or {})
         summary_bits = []
         if lead_data.get("name"):
@@ -1057,10 +1068,60 @@ async def _handle_lead_fsm(
     if client.lead_capture_mode == LeadCaptureMode.disabled:
         return fsm_state, context_data
 
+    raw_value = str(message or "").strip()
+
     if fsm_state == LeadFSMState.captured:
+
+        if any(
+                phrase in raw_value.lower()
+                for phrase in EXPLICIT_LEAD_PHRASES
+        ):
+
+            existing_lead = dict(
+                context_data.get("lead_data", {})
+            )
+
+            # if existing details available
+            if (
+                    existing_lead.get("name")
+                    and existing_lead.get("phone")
+            ):
+                context_data["callback_requested"] = True
+
+                context_data["reconfirm_existing_lead"] = True
+
+                context_data["next_field"] = "reuse_confirmation"
+
+                fsm_state, _ = await transition_fsm(
+                    db,
+                    FSMTransitionRequest(
+                        session=session,
+                        from_state=LeadFSMState.captured,
+                        to_state=LeadFSMState.confirming,
+                        event_type="lead_reconfirmation_started",
+                    ),
+                )
+
+                return fsm_state, context_data
+
+            # fallback if old details missing
+            context_data["lead_data"] = {}
+            context_data["next_field"] = "name"
+
+            fsm_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=session,
+                    from_state=LeadFSMState.captured,
+                    to_state=LeadFSMState.collecting,
+                    event_type="lead_reopened",
+                ),
+            )
+
+            return fsm_state, context_data
         return fsm_state, context_data
 
-    raw_value = str(message or "").strip()
+
 
     # ─────────────────────────────
     # 🔥 INIT
@@ -1091,8 +1152,16 @@ async def _handle_lead_fsm(
             lead_trigger_source = "short_message_guard"
             llm_skipped_reason = "intent"
         elif intent == "product_inquiry":
-            should_start_flow = False
-            lead_trigger_source = "product_first_flow"
+
+            if any(
+                    phrase in raw_value.lower()
+                    for phrase in EXPLICIT_LEAD_PHRASES
+            ):
+                should_start_flow = True
+                lead_trigger_source = "explicit_callback"
+            else:
+                should_start_flow = False
+                lead_trigger_source = "product_first_flow"
         elif skip_llm_trigger:
             should_start_flow = False
             lead_trigger_source = "noise_guard"
@@ -1103,25 +1172,6 @@ async def _handle_lead_fsm(
     else:
         llm_skipped_reason = "intent"
 
-    EXPLICIT_LEAD_PHRASES = {
-        "call me",
-        "contact me",
-        "reach me",
-        "callback",
-        "call back",
-
-        "demo",
-        "need demo",
-        "want demo",
-        "book demo",
-
-        "consultation",
-        "talk to sales",
-        "speak with sales",
-
-        "speak with advisor",
-        "talk to advisor",
-    }
 
     if (
             not should_start_flow
@@ -1447,6 +1497,63 @@ async def _handle_lead_fsm(
     if fsm_state == LeadFSMState.confirming:
 
         confirm = raw_value.lower()
+        if context_data.get("next_field") == "reuse_confirmation":
+
+            # user wants existing details
+            if confirm in {
+                "yes",
+                "y",
+                "continue",
+                "same",
+                "ok",
+            }:
+
+                context_data["lead_recaptured"] = True
+                # 🔥 IMPORTANT
+                context_data["update_existing_lead"] = True
+
+                context_data["new_lead_source"] = "existing_reconfirmation"
+
+                fsm_state, _ = await transition_fsm(
+                    db,
+                    FSMTransitionRequest(
+                        session=session,
+                        from_state=LeadFSMState.confirming,
+                        to_state=LeadFSMState.captured,
+                        event_type="existing_lead_reconfirmed",
+                    ),
+                )
+
+                return fsm_state, context_data
+
+            # user wants new details
+            elif confirm in {
+                "new",
+                "change",
+                "update",
+                "edit",
+                "no",
+                "n",
+            }:
+                context_data["force_new_lead"] = True
+
+                context_data["lead_data"] = {}
+
+                context_data["next_field"] = "name"
+
+                context_data["retry_count"] = 0
+
+                fsm_state, _ = await transition_fsm(
+                    db,
+                    FSMTransitionRequest(
+                        session=session,
+                        from_state=LeadFSMState.confirming,
+                        to_state=LeadFSMState.collecting,
+                        event_type="collect_new_lead_details",
+                    ),
+                )
+
+                return fsm_state, context_data
 
         if confirm in {"yes", "y", "confirm", "ok", "sure"}:
             fsm_state, _ = await transition_fsm(
@@ -2518,13 +2625,19 @@ async def process_chat_message(
             )
 
             existing_lead = None
+
             if (
-                lead_just_captured
-                and captured_lead_data.get("phone")
-                and captured_lead_data.get("name")
-                and phone
+                    lead_just_captured
+                    and captured_lead_data.get("phone")
+                    and captured_lead_data.get("name")
+                    and phone
             ):
-                logger.info("lead_captured", extra={"phone": phone})
+
+                logger.info(
+                    "lead_captured",
+                    extra={"phone": phone}
+                )
+
                 existing_lead = (
                     await db.execute(
                         select(Lead).where(
@@ -2534,46 +2647,116 @@ async def process_chat_message(
                     )
                 ).scalars().first()
 
-                stmt = insert(Lead).values(
-                    client_id=client_id,
-                    session_id=session_id,
-                    name=name,
-                    phone=phone,
-                    requirement=requirement,
-                    source=channel,
-                    is_repeat=bool(existing_lead),
-                    # ✅ UPDATED
-                    last_message=requirement,
-                    lead_type=context_data.get("lead_type"),
-                    lead_score=context_data.get("lead_score"),
-                )
+                # ------------------------------------------------
+                # UPDATE EXISTING LEAD
+                # ------------------------------------------------
+                if context_data.get("update_existing_lead"):
 
-                stmt = stmt.on_conflict_do_update(
-                    index_elements=["client_id", "phone"],
-                    set_={
-                        "name": name,
-                        "requirement": requirement if requirement else Lead.requirement,
-                        # ✅ UPDATED
-                        "last_message": requirement,
-                        "is_repeat": True,
-                        "updated_at": func.now(),
-                        "lead_type": context_data.get("lead_type"),
-                        "lead_score": context_data.get("lead_score"),
-                    },
-                )
-                await db.execute(stmt)
-                logger.info("lead_upsert_done", extra={"phone": phone})
+                    if existing_lead:
 
+                        existing_lead.name = name
+
+                        if requirement:
+                            existing_lead.requirement = requirement
+
+                        existing_lead.last_message = requirement
+                        existing_lead.updated_at = func.now()
+
+                        existing_lead.lead_type = context_data.get("lead_type")
+                        existing_lead.lead_score = context_data.get("lead_score")
+
+                        logger.info(
+                            "existing_lead_updated",
+                            extra={"phone": phone}
+                        )
+
+                # ------------------------------------------------
+                # INSERT NEW LEAD
+                # ------------------------------------------------
+                elif context_data.get("force_new_lead"):
+
+                    new_lead = Lead(
+                        client_id=client_id,
+                        session_id=session_id,
+                        name=name,
+                        phone=phone,
+                        requirement=requirement,
+                        source=channel,
+                        is_repeat=True,
+                        last_message=requirement,
+                        lead_type=context_data.get("lead_type"),
+                        lead_score=context_data.get("lead_score"),
+                    )
+
+                    db.add(new_lead)
+
+                    logger.info(
+                        "new_lead_inserted",
+                        extra={"phone": phone}
+                    )
+
+                # ------------------------------------------------
+                # FIRST TIME NORMAL LEAD
+                # ------------------------------------------------
+                else:
+
+                    stmt = insert(Lead).values(
+                        client_id=client_id,
+                        session_id=session_id,
+                        name=name,
+                        phone=phone,
+                        requirement=requirement,
+                        source=channel,
+                        is_repeat=bool(existing_lead),
+                        last_message=requirement,
+                        lead_type=context_data.get("lead_type"),
+                        lead_score=context_data.get("lead_score"),
+                    )
+
+                    stmt = stmt.on_conflict_do_update(
+                        index_elements=["client_id", "phone"],
+                        set_={
+                            "name": name,
+                            "requirement": requirement if requirement else Lead.requirement,
+                            "last_message": requirement,
+                            "is_repeat": True,
+                            "updated_at": func.now(),
+                            "lead_type": context_data.get("lead_type"),
+                            "lead_score": context_data.get("lead_score"),
+                        },
+                    )
+
+                    await db.execute(stmt)
+
+                    logger.info(
+                        "lead_upsert_done",
+                        extra={"phone": phone}
+                    )
+
+                # ------------------------------------------------
+                # SAVE CONTEXT
+                # ------------------------------------------------
                 context_data["last_known_phone"] = phone
                 context_data["last_known_name"] = name
                 context_data["last_captured_lead"] = captured_lead_data
+
+                # 🔥 IMPORTANT
+                context_data.pop("force_new_lead", None)
+                context_data.pop("update_existing_lead", None)
+                context_data.pop("callback_requested", None)
+                context_data.pop("reconfirm_existing_lead", None)
+
                 session.context_data = context_data
 
                 session.lead_fsm_state = LeadFSMState.idle
+
                 context_data["lead_data"] = {}
+
                 context_data.pop("next_field", None)
                 context_data.pop("validation_error", None)
+
                 session.context_data = context_data
+
             else:
                 session.context_data = context_data
 

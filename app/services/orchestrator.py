@@ -35,7 +35,7 @@ from app.services.chat_helpers import (
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.lead_fsm.policies import EXPLICIT_LEAD_PHRASES
 from app.services.llm import complete, token_count
-from app.services.orchestration.helpers.fsm_translations import _fsm_text
+from app.services.orchestration.helpers.fsm_translations import _fsm_text, _safe_format
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
 from langdetect import detect, DetectorFactory
 DetectorFactory.seed = 0
@@ -296,7 +296,7 @@ def _build_fsm_assistant_response(
     # -----------------------------------------------------
     # Runtime safety
     # -----------------------------------------------------
-
+    DEFAULT_LANGUAGE = "en"
     context_data = dict(context_data or {})
 
     # -----------------------------------------------------
@@ -1608,10 +1608,11 @@ async def _handle_lead_fsm(
 
                 return True
 
+
             name_match = re.search(
-                r"\b(?:my name is|i am|this is)\s+([A-Za-z][A-Za-z\-' ]{0,48})\b",
+                r"(?:my name is|i am|this is|నా పేరు|என் பெயர்|मेरा नाम|naa peru|en peyar)\s+([\w\-' ]{2,50})",
                 raw_value,
-                flags=re.IGNORECASE,
+                flags=re.IGNORECASE | re.UNICODE,
             )
 
             if name_match:

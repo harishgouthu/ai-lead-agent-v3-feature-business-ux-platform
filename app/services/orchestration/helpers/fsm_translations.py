@@ -708,3 +708,30 @@ def _fsm_text(
     # -----------------------------------------------------
 
     return str(translated_text or "").strip()
+
+
+
+
+# =========================================================
+# SAFE FORMATTER
+# Prevents translation placeholder runtime crashes
+# =========================================================
+
+def _safe_format(
+    template: str,
+    **kwargs,
+) -> str:
+
+    try:
+
+        return str(
+            template.format(**kwargs)
+        )
+
+    except Exception:
+
+        logger.exception(
+            "FSM translation formatting failed"
+        )
+
+        return str(template or "")

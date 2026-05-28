@@ -19,7 +19,7 @@ Key design decisions:
     marked failed and can be retried without leaving orphan DB rows.
   - Embedding is batched (_EMBED_BATCH_SIZE) to prevent OOM on large documents.
   - Content type classification uses keyword heuristics — drives metadata-filtered
-    retrieval in retriever.py. Without this, all chunks fall back to 'general'
+    retrieval in retriever.py(new). Without this, all chunks fall back to 'general'
     and the intent-filter system is useless.
   - job.attempt incremented at job START not just on failure, so max_attempts
     correctly tracks how many times the job has actually run.

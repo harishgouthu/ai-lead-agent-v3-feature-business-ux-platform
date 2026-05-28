@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 """
-retriever.py — Metadata-Filtered RAG Retrieval Service
+retriever.py(new) — Metadata-Filtered RAG Retrieval Service
 
 Implements a two-phase retrieval pipeline:
   Phase 1 — Metadata filter: fetch candidate chunks from DB filtered by

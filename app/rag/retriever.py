@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 """
-rag/retriever.py — RAG Context Retrieval
+rag/retriever.py(new) — RAG Context Retrieval
 
 Embeds a query and retrieves the most relevant document chunks
 from the tenant-scoped vector store.

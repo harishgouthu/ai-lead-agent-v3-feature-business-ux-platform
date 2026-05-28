@@ -8,12 +8,12 @@ from typing import Any
 from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.agents.intent import IntentResult, classify_intent
-# from app.services.intent.classifier import (
-#     semantic_classify_intent,
-#     IntentResult,
-#     initialize_intent_embeddings,
-# )
+# from app.agents.intent import IntentResult, classify_intent
+from app.services.intent.classifier import (
+    semantic_classify_intent,
+    IntentResult,
+    initialize_intent_embeddings,
+)
 from app.core.redis_pool import get_redis_pool
 from app.db.models import (
     Analytics,
@@ -1115,8 +1115,11 @@ async def _handle_lead_fsm(
                 for phrase in EXPLICIT_LEAD_PHRASES
         ):
 
+            # existing_lead = dict(
+            #     context_data.get("lead_data", {})
+            # )
             existing_lead = dict(
-                context_data.get("lead_data", {})
+                context_data.get("last_captured_lead", {})
             )
 
             # if existing details available
@@ -1535,16 +1538,11 @@ async def _handle_lead_fsm(
     if fsm_state == LeadFSMState.confirming:
 
         confirm = raw_value.lower()
+        intent_result = await semantic_classify_intent(raw_value)
+        confirm_intent = intent_result.intent
         if context_data.get("next_field") == "reuse_confirmation":
 
-            # user wants existing details
-            if confirm in {
-                "yes",
-                "y",
-                "continue",
-                "same",
-                "ok",
-            }:
+            if confirm_intent == "affirmative":
 
                 context_data["lead_recaptured"] = True
                 # 🔥 IMPORTANT
@@ -1565,14 +1563,15 @@ async def _handle_lead_fsm(
                 return fsm_state, context_data
 
             # user wants new details
-            elif confirm in {
-                "new",
-                "change",
-                "update",
-                "edit",
-                "no",
-                "n",
-            }:
+            elif (
+                    confirm_intent == "negative"
+                    or confirm in {
+                        "new",
+                        "change",
+                        "update",
+                        "edit",
+                    }
+            ):
                 context_data["force_new_lead"] = True
 
                 context_data["lead_data"] = {}
@@ -1593,7 +1592,7 @@ async def _handle_lead_fsm(
 
                 return fsm_state, context_data
 
-        if confirm in {"yes", "y", "confirm", "ok", "sure"}:
+        if confirm_intent == "affirmative":
             fsm_state, _ = await transition_fsm(
                 db,
                 FSMTransitionRequest(
@@ -1610,7 +1609,14 @@ async def _handle_lead_fsm(
             )
             return fsm_state, context_data
 
-        elif confirm in {"no", "n", "edit", "change"}:
+
+        elif (
+
+                confirm_intent == "negative"
+
+                or confirm in {"edit", "change"}
+
+        ):
             context_data["lead_data"] = {}
             context_data["next_field"] = required_fields[0]
 
@@ -2246,11 +2252,11 @@ async def process_chat_message(
             )
 
             # ---------------- INTENT ----------------
-            raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
-            # intent_result = await semantic_classify_intent(
-            #     clean_message
-            # )
-            # raw_intent = intent_result.intent
+            # raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
+            intent_result = await semantic_classify_intent(
+                clean_message
+            )
+            raw_intent = intent_result.intent
             normalized_intent = _normalize_intent(raw_intent)
             final_intent = _apply_intent_correction(normalized_intent, clean_message)
             if final_intent != normalized_intent:

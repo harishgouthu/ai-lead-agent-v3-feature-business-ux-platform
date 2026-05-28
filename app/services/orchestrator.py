@@ -260,8 +260,8 @@ def _build_fsm_assistant_response(client_name: str, fsm_state: LeadFSMState, con
 
             return (
                 "We already have your details:\n\n"
-                f"Name: {lead_data.get('name')}\n"
-                f"Phone: {lead_data.get('phone')}\n\n"
+                f"Name: {lead_data.get('name') or '-'}\n"
+                f"Phone: {lead_data.get('phone') or '-'}\n\n"
                 "Reply YES to continue with same details\n"
                 "or reply NEW to enter new details."
             )
@@ -726,15 +726,51 @@ STRICT RULES:
 - Keep response very short
 """
 
-    elif fsm_state == "confirming":
-        flow_control = """
-You are in CONFIRMATION mode.
 
-STRICT RULES:
-- Show collected details
-- Ask YES/NO
-- Do NOT add extra explanation
-"""
+    elif fsm_state == "confirming":
+
+        if (
+
+                context_data
+
+                and context_data.get("next_field") == "reuse_confirmation"
+
+        ):
+
+            flow_control = """
+
+    You are in EXISTING LEAD RECONFIRMATION mode.
+
+
+    STRICT RULES:
+
+    - Show existing details
+
+    - Ask only YES or NEW
+
+    - Do NOT ask extra questions
+
+    - Keep response very short
+
+    """
+
+
+        else:
+
+            flow_control = """
+
+    You are in CONFIRMATION mode.
+
+
+    STRICT RULES:
+
+    - Show collected details
+
+    - Ask YES/NO
+
+    - Do NOT add extra explanation
+
+    """
 
     elif intent == "lead_capture":
         flow_control = """
@@ -810,12 +846,14 @@ Help user explore options naturally.
     # ⚠️ RULES
     # ─────────────────────────────
     rules = """
-- Use only provided context
-- Do NOT hallucinate
-- If info missing → say "I don't have that information"
-- Keep response clear and structured
-- Prefer bullet points when useful
-"""
+    - Use only provided context
+    - Do NOT hallucinate
+    - If info missing → say "I don't have that information"
+    - Keep response clear and structured
+    - Prefer bullet points when useful
+    - During FSM flow, NEVER ask unrelated questions
+    - NEVER restart collection unless explicitly requested
+    """
 
     # ─────────────────────────────
     # 🔥 FINAL PROMPT

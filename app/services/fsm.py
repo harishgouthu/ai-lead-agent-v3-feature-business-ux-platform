@@ -64,6 +64,7 @@ VALID_STATE_TRANSITIONS: dict[LeadFSMState, set[LeadFSMState]] = {
 
     LeadFSMState.captured: {
         LeadFSMState.collecting,
+        LeadFSMState.confirming,
         LeadFSMState.captured,
     },
 }

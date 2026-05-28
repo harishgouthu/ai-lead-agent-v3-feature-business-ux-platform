@@ -19,7 +19,7 @@ Design notes:
   - Priority ordered: LEAD > INFO > SUPPORT > CHITCHAT
     (capturing lead intent is highest business value)
   - Returns (intent, confidence, runner_up, runner_up_score) tuple
-    matching the interface orchestrator.py(new) expects
+    matching the interface orchestrator.py new(new) expects
   - Multi-pattern scoring — multiple keyword hits raise confidence
   - Context guard phrases prevent false positives
     ("call me crazy" should not match LEAD)

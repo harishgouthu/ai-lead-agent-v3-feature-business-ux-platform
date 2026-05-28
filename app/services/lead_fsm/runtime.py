@@ -104,7 +104,7 @@ def _reset_conversational_capture_state(
 
     context_data["lead_data"] = {}
 
-    context_data["next_field"] = None
+    context_data["next_field"] = "name"
 
     context_data["retry_count"] = 0
 
@@ -442,8 +442,6 @@ async def _handle_lead_fsm(
 
             fsm_state = LeadFSMState.idle
 
-            context_data["next_field"] = None
-
         session.context_data = context_data
         session.lead_fsm_state = fsm_state
 
@@ -538,8 +536,7 @@ async def _handle_lead_fsm(
                         context_data
                     )
                 )
-
-                context_data["next_field"] = None
+                lead_data = context_data["lead_data"]
 
                 context_data.pop(
                     "fsm_started_at",
@@ -728,6 +725,52 @@ async def _handle_lead_fsm(
         },
     )
     if (
+            has_explicit_lead_phrase
+            and fsm_state != LeadFSMState.idle
+    ):
+        previous_fsm_state = fsm_state
+
+        if fsm_state != LeadFSMState.collecting:
+            fsm_state, _ = await transition_fsm(
+                db,
+                FSMTransitionRequest(
+                    session=session,
+                    from_state=fsm_state,
+                    to_state=LeadFSMState.collecting,
+                    event_type="lead_flow_restarted_explicit",
+                    payload={
+                        "intent": intent,
+                        "trigger_source": lead_trigger_source,
+                    },
+                ),
+            )
+        else:
+            fsm_state = LeadFSMState.collecting
+
+        context_data = (
+            _reset_conversational_capture_state(
+                context_data
+            )
+        )
+        lead_data = context_data["lead_data"]
+
+        context_data.pop(
+            "captured_at",
+            None,
+        )
+
+        logger.info(
+            "fsm_explicit_lead_restart",
+            extra={
+                "session_id": str(session.id),
+                "from_state": previous_fsm_state.value,
+                "to_state": LeadFSMState.collecting.value,
+            },
+        )
+
+        session.context_data = context_data
+        session.lead_fsm_state = fsm_state
+    elif (
             fsm_state == LeadFSMState.captured
             and should_start_flow
     ):
@@ -738,6 +781,7 @@ async def _handle_lead_fsm(
                 context_data
             )
         )
+        lead_data = context_data["lead_data"]
 
         context_data.pop(
             "captured_at",
@@ -1279,6 +1323,22 @@ async def _handle_lead_fsm(
                     extracted_name
                 )
 
+                context_data["retry_count"] = 0
+
+                context_data.pop(
+                    "validation_error",
+                    None,
+                )
+
+                context_data.pop(
+                    "last_invalid_value",
+                    None,
+                )
+
+                context_data.pop(
+                    "last_requested_field",
+                    None,
+                )
 
                 logger.info(
                     "fsm_name_captured",
@@ -1544,6 +1604,27 @@ async def _handle_lead_fsm(
                     Lead.phone == captured_phone,
                 )
             )
+        # ---------------------------------------------------------
+        # FORCE FULL CONVERSATIONAL RE-CAPTURE
+        # FOR EXPLICIT LEAD RESTARTS
+        # ---------------------------------------------------------
+
+        if has_explicit_lead_phrase:
+
+            conversational_missing = []
+
+            if not context_data.get("name_collected"):
+                conversational_missing.append("name")
+
+            if not context_data.get("phone_collected"):
+                conversational_missing.append("phone")
+
+            if not context_data.get("requirement_collected"):
+                conversational_missing.append("requirement")
+
+            is_conversation_complete = (
+                    len(conversational_missing) == 0
+            )
 
         if is_conversation_complete:
 
@@ -1568,7 +1649,10 @@ async def _handle_lead_fsm(
 
                 if new_requirement:
                     existing_lead.requirement = (
-                        new_requirement
+                        _merge_requirement(
+                            existing_lead.requirement,
+                            new_requirement,
+                        )
                     )
 
                 existing_lead.session_id = session.id

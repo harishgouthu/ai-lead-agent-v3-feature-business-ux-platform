@@ -930,8 +930,14 @@ def _build_prompt(
     # ─────────────────────────────
     # 🌐 LANGUAGE + SCRIPT CONTROL (🔥 FINAL FIX)
     # ─────────────────────────────
-    language = (context_data or {}).get("user_language", "auto")
-    script_type = (context_data or {}).get("script_type", "auto")
+    language = (
+            (context_data or {}).get("conversation_language")
+            or (context_data or {}).get("user_language")
+            or "auto")
+
+    script_type = (
+            (context_data or {}).get("script_type")
+            or "auto")
 
     language_instruction = f"""
 CRITICAL LANGUAGE + SCRIPT INSTRUCTION:
@@ -944,7 +950,9 @@ Then STRICTLY follow:
 
 SCRIPT RULE (MANDATORY):
 
-- If user writes in native script (Telugu, Tamil, Hindi, Kannada)
+- If user writes in any native script
+  (Telugu, Hindi, Tamil, Kannada, Malayalam,
+   Bengali, Gujarati, Punjabi, Marathi, etc.)
   → Reply in the SAME native script
 
 - If user writes using English letters (Roman script)
@@ -966,7 +974,23 @@ LANGUAGE RULE:
 
 User language hint: {language}
 User script type: {script_type}
-(These are hints. Message content has highest priority.)
+
+CONVERSATION CONTINUITY RULE:
+
+Continue replying using the stored conversation language
+and script type.
+
+Do not switch language because of:
+- ok
+- yes
+- no
+- thanks
+- hello
+- short replies
+- phone numbers
+
+Only switch language if the user clearly requests
+another language or consistently changes language.
 """
 
     # ─────────────────────────────

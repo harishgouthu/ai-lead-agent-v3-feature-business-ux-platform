@@ -303,10 +303,23 @@ def _build_fsm_assistant_response(
     # Normalize language
     # -----------------------------------------------------
 
+    # -----------------------------------------------------
+    # Normalize language
+    # -----------------------------------------------------
+
     language = str(
         context_data.get("conversation_language")
         or context_data.get("user_language")
         or DEFAULT_LANGUAGE
+    ).strip().lower()
+
+    # -----------------------------------------------------
+    # Normalize script type
+    # -----------------------------------------------------
+
+    script_type = str(
+        context_data.get("script_type")
+        or "native"
     ).strip().lower()
 
     # -----------------------------------------------------
@@ -1371,6 +1384,15 @@ async def _handle_lead_fsm(
     fsm_state = session.lead_fsm_state
     context_data_raw = session.context_data if isinstance(session.context_data, dict) else {}
     context_data: dict[str, Any] = dict(context_data_raw)
+    context_data.setdefault(
+        "conversation_language",
+        "en"
+    )
+
+    context_data.setdefault(
+        "script_type",
+        "native"
+    )
     required_fields = _get_required_fields(client)
 
     if client.lead_capture_mode == LeadCaptureMode.disabled:
@@ -2445,7 +2467,9 @@ async def process_chat_message(
             # 🔥 SINGLE SOURCE OF TRUTH
             context_data = dict(session.context_data or {})
 
-            existing_lang = context_data.get("user_language")
+            existing_lang = context_data.get(
+                "conversation_language"
+            )
 
             # ─────────────────────────────
             # 🌐 LANGUAGE (LLM-FIRST)
@@ -2467,34 +2491,48 @@ async def process_chat_message(
             if not detected_lang:
                 detected_lang = "auto"
 
-            # 🔥 STORE / UPDATE LOGIC
-            # If first time → set
             if "user_language" not in context_data:
                 context_data["user_language"] = detected_lang
 
-            # 🔥 OPTIONAL: update if user clearly changed language (safe heuristic)
-            elif len(clean_message.split()) > 3:
+            if "conversation_language" not in context_data:
+                context_data["conversation_language"] = detected_lang
+
+            # Optional language switching
+            if len(clean_message.split()) > 3:
                 try:
                     new_lang = detect(clean_message)
-                    if new_lang and new_lang != context_data.get("user_language"):
+
+                    if (
+                            new_lang
+                            and new_lang != context_data.get("user_language")
+                    ):
                         context_data["user_language"] = new_lang
+                        context_data["conversation_language"] = new_lang
+
                 except Exception:
                     pass
 
             # ─────────────────────────────
             # 🔥 SCRIPT DETECTION (NEW)
             # ─────────────────────────────
-            import re
 
             def detect_script_type(text: str) -> str:
-                if re.search(r'[\u0C00-\u0C7F]', text):  # Telugu
-                    return "native"
-                if re.search(r'[\u0B80-\u0BFF]', text):  # Tamil
-                    return "native"
-                if re.search(r'[\u0900-\u097F]', text):  # Hindi
-                    return "native"
-                if re.search(r'[\u0C80-\u0CFF]', text):  # Kannada
-                    return "native"
+
+                native_patterns = [
+                    r'[\u0C00-\u0C7F]',  # Telugu
+                    r'[\u0B80-\u0BFF]',  # Tamil
+                    r'[\u0900-\u097F]',  # Hindi / Marathi
+                    r'[\u0C80-\u0CFF]',  # Kannada
+                    r'[\u0D00-\u0D7F]',  # Malayalam
+                    r'[\u0980-\u09FF]',  # Bengali
+                    r'[\u0A80-\u0AFF]',  # Gujarati
+                    r'[\u0A00-\u0A7F]',  # Punjabi (Gurmukhi)
+                ]
+
+                for pattern in native_patterns:
+                    if re.search(pattern, text):
+                        return "native"
+
                 return "roman"
 
             context_data["script_type"] = detect_script_type(clean_message)
@@ -2644,6 +2682,15 @@ async def process_chat_message(
             )
 
             context_data = dict(context_data or {})
+            context_data.setdefault(
+                "conversation_language",
+                detected_lang,
+            )
+
+            context_data.setdefault(
+                "script_type",
+                "native",
+            )
             context_data.setdefault("lead_data", {})
             # 🔥 FIX: prevent noise fallback
             if not context_data.get("lead_requirement"):

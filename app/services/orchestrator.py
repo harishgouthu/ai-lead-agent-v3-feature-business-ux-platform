@@ -2539,6 +2539,7 @@ async def process_chat_message(
                 except Exception:
                     pass
 
+
             # ─────────────────────────────
             # 🔥 SCRIPT DETECTION (NEW)
             # ─────────────────────────────

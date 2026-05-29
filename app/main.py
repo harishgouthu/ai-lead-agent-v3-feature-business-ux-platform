@@ -36,9 +36,9 @@ from app.routers import (
 from app.rag.vector_store import vector_store
 
 from app.services.intent import initialize_intent_embeddings
-from app.services.language_intelligence import (
-    LanguageIntelligenceEngine,
-)
+
+
+
 
 logger = structlog.get_logger(__name__)
 
@@ -153,6 +153,10 @@ async def lifespan(app: FastAPI):
     # FastText preload (FAST + lightweight)
     # ---------------------------------------------------
 
+    # ---------------------------------------------------
+    # FastText preload
+    # ---------------------------------------------------
+
     try:
 
         fasttext_start = time.perf_counter()
@@ -161,27 +165,34 @@ async def lifespan(app: FastAPI):
             "fasttext_language_model_init_begin"
         )
 
-        from app.services.language_intelligence import (
-            LanguageIntelligenceEngine,
+        from app.services.orchestration.helpers.language_detector import (
+            get_language_detector,
         )
 
-        LanguageIntelligenceEngine()
+        detector = get_language_detector()
 
-        app.state.fasttext_ready = True
+        if detector is not None:
 
-        logger.info(
-            "fasttext_language_model_init_complete",
-            duration_ms=int(
-                (time.perf_counter() - fasttext_start) * 1000
-            ),
-        )
+            app.state.fasttext_ready = True
+
+            logger.info(
+                "fasttext_language_model_init_complete",
+                duration_ms=int(
+                    (time.perf_counter() - fasttext_start) * 1000
+                ),
+            )
+
+        else:
+
+            logger.warning(
+                "fasttext_language_model_not_loaded"
+            )
 
     except Exception:
 
         logger.exception(
             "fasttext_language_model_init_failed"
         )
-
     # ---------------------------------------------------
     # Background vector preload
     # ---------------------------------------------------

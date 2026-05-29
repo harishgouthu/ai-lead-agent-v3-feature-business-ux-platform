@@ -36,9 +36,9 @@ from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.lead_fsm.policies import EXPLICIT_LEAD_PHRASES
 from app.services.llm import complete, token_count
 from app.services.orchestration.helpers.fsm_translations import _fsm_text, _safe_format
+from app.services.orchestration.helpers.language_detector import detect_language
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
-from langdetect import detect, DetectorFactory
-DetectorFactory.seed = 0
+
 
 logger = logging.getLogger(__name__)
 
@@ -2506,8 +2506,9 @@ async def process_chat_message(
             else:
                 # 🔥 DO NOT TRUST langdetect strongly
                 try:
-                    _lang = detect(clean_message)
-                    detected_lang = _lang if _lang else "auto"
+
+
+                    detected_lang = detect_language(clean_message)
                 except Exception:
                     detected_lang = "auto"
 
@@ -2524,10 +2525,11 @@ async def process_chat_message(
             # Optional language switching
             if len(clean_message.split()) > 5:
                 try:
-                    new_lang = detect(clean_message)
+                    new_lang = detect_language(clean_message)
 
                     if (
                             new_lang
+                            and new_lang != "auto"
                             and new_lang != context_data.get("user_language")
                             and len(re.findall(r"[A-Za-z]", clean_message)) > 15
                     ):

@@ -313,6 +313,16 @@ def _build_fsm_assistant_response(
         or DEFAULT_LANGUAGE
     ).strip().lower()
 
+    logger.info(
+        "FSM_RESPONSE_LANGUAGE",
+        extra={
+            "language": language,
+            "conversation_language": context_data.get("conversation_language"),
+            "user_language": context_data.get("user_language"),
+            "script_type": context_data.get("script_type"),
+        },
+    )
+
     # -----------------------------------------------------
     # Normalize script type
     # -----------------------------------------------------
@@ -1410,12 +1420,12 @@ async def _handle_lead_fsm(
     context_data: dict[str, Any] = dict(context_data_raw)
     context_data.setdefault(
         "conversation_language",
-        "en"
+        context_data.get("user_language", "auto")
     )
 
     context_data.setdefault(
         "script_type",
-        "native"
+        "roman"
     )
     required_fields = _get_required_fields(client)
 
@@ -2729,6 +2739,15 @@ async def process_chat_message(
             await db.flush()
             # ---------------- FSM PRIORITY GUARD ----------------
             if session.lead_fsm_state in {LeadFSMState.collecting, LeadFSMState.confirming}:
+                logger.info(
+                    "FSM_LANGUAGE_DEBUG",
+                    extra={
+                        "conversation_language": context_data.get("conversation_language"),
+                        "user_language": context_data.get("user_language"),
+                        "script_type": context_data.get("script_type"),
+                        "fsm_state": str(session.lead_fsm_state),
+                    },
+                )
                 assistant_text = _build_fsm_assistant_response(
                     client_name,
                     session.lead_fsm_state,
@@ -2774,9 +2793,20 @@ async def process_chat_message(
             ):
                 captured_lead_data = context_data.get("lead_data", {}).copy()
                 name = captured_lead_data.get("name") or "there"
-                assistant_text = (
-                    f"Thanks {name}! Our team will contact you shortly.\n\n"
-                    f"You can also ask about pricing, services, or availability."
+                language = str(
+                    context_data.get(
+                        "conversation_language",
+                        "en",
+                    )
+                ).lower()
+
+                assistant_text = _safe_format(
+                    _fsm_text(
+                        "lead_captured",
+                        language,
+                    ),
+                    name=name,
+                    client_name=client_name,
                 )
             # ---------------- RETRIEVAL CONTROL ----------------
             # 🔥 FIX: unified skip_retrieval block

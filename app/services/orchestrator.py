@@ -2522,13 +2522,14 @@ async def process_chat_message(
                 context_data["conversation_language"] = detected_lang
 
             # Optional language switching
-            if len(clean_message.split()) > 3:
+            if len(clean_message.split()) > 5:
                 try:
                     new_lang = detect(clean_message)
 
                     if (
                             new_lang
                             and new_lang != context_data.get("user_language")
+                            and len(re.findall(r"[A-Za-z]", clean_message)) > 15
                     ):
                         context_data["user_language"] = new_lang
                         context_data["conversation_language"] = new_lang

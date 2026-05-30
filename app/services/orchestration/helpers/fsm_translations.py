@@ -846,21 +846,18 @@ def _safe_format(
 
 
 def should_detect_language(text: str) -> bool:
+
     text = str(text or "").strip()
 
     if not text:
         return False
 
-    # phone number
+    # Phone numbers
     if re.fullmatch(r"[\d+\-\s()]+", text):
         return False
 
-    # OTP
+    # OTPs
     if re.fullmatch(r"\d{4,8}", text):
-        return False
-
-    # yes/no/ok
-    if len(text.split()) <= 1:
         return False
 
     return True

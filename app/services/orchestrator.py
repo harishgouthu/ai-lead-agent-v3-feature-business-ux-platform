@@ -1727,16 +1727,12 @@ async def _handle_lead_fsm(
 
         context_data["lead_data"] = lead_data
         logger.info(
-            "FSM_COLLECTING_STATE",
-            extra={
-                "raw_value": raw_value,
-                "intent": intent,
-                "lead_data": lead_data,
-                "next_field": context_data.get("next_field"),
-                "restart_after_rejection": context_data.get(
-                    "restart_after_rejection"
-                ),
-            },
+            "FSM_COLLECTING_STATE | "
+            f"raw_value={raw_value!r} | "
+            f"intent={intent!r} | "
+            f"lead_data={lead_data!r} | "
+            f"next_field={context_data.get('next_field')!r} | "
+            f"restart_after_rejection={context_data.get('restart_after_rejection')!r}"
         )
 
         has_name = bool(str(lead_data.get("name", "")).strip())

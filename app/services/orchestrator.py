@@ -1701,20 +1701,53 @@ async def _handle_lead_fsm(
                 if extracted_name and is_valid_name(extracted_name):
                     lead_data["name"] = extracted_name.title()
 
+
             else:
+
                 words = raw_value.split()
 
                 # Handle: "hareesh 9912897433"
+
                 if len(words) >= 1:
+
                     possible_name = words[0]
 
+                    logger.info(
+
+                        "NAME_DEBUG | "
+
+                        f"raw_value={raw_value!r} | "
+
+                        f"possible_name={possible_name!r} | "
+
+                        f"has_digit={any(ch.isdigit() for ch in possible_name)} | "
+
+                        f"is_valid_name={is_valid_name(possible_name)} | "
+
+                        f"is_phone={bool(_normalize_phone(possible_name))}"
+
+                    )
+
                     if (
+
                             len(possible_name) > 2
-                            and possible_name.isalpha()
+
+                            and not any(ch.isdigit() for ch in possible_name)
+
                             and is_valid_name(possible_name)
+
                             and not _normalize_phone(possible_name)
+
                     ):
                         lead_data["name"] = possible_name.title()
+
+                        logger.info(
+
+                            "NAME_CAPTURED | "
+
+                            f"name={lead_data['name']!r}"
+
+                        )
         # requirement
         if (
             len(raw_value.strip()) > 5

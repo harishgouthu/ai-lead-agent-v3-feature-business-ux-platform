@@ -2549,11 +2549,20 @@ async def process_chat_message(
                 },
             )
 
-            if "user_language" not in context_data:
-                context_data["user_language"] = detected_lang
+            # if "user_language" not in context_data:
+            #     context_data["user_language"] = detected_lang
+            #
+            # if "conversation_language" not in context_data:
+            #     context_data["conversation_language"] = detected_lang
+            context_data.setdefault(
+                "user_language",
+                detected_lang,
+            )
 
-            if "conversation_language" not in context_data:
-                context_data["conversation_language"] = detected_lang
+            context_data.setdefault(
+                "conversation_language",
+                detected_lang,
+            )
 
             # Optional language switching
             try:

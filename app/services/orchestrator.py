@@ -378,6 +378,18 @@ def _build_fsm_assistant_response(
     if normalized_state.endswith("collecting"):
 
         # -------------------------------------------------
+        # Restart after rejection
+        # -------------------------------------------------
+
+        if context_data.get(
+                "restart_after_rejection"
+        ):
+            return _fsm_text(
+                "restart_after_rejection",
+                language,
+            )
+
+        # -------------------------------------------------
         # Name exists → ask phone
         # -------------------------------------------------
 
@@ -1947,6 +1959,7 @@ async def _handle_lead_fsm(
         ):
             context_data["lead_data"] = {}
             context_data["next_field"] = required_fields[0]
+            context_data["restart_after_rejection"] = True
 
             fsm_state, _ = await transition_fsm(
                 db,

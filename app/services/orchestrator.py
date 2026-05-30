@@ -35,7 +35,7 @@ from app.services.chat_helpers import (
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.lead_fsm.policies import EXPLICIT_LEAD_PHRASES
 from app.services.llm import complete, token_count
-from app.services.orchestration.helpers.fsm_translations import _fsm_text, _safe_format
+from app.services.orchestration.helpers.fsm_translations import _fsm_text, _safe_format, should_detect_language
 from app.services.orchestration.helpers.language_detector import detect_language
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
 
@@ -2515,7 +2515,12 @@ async def process_chat_message(
             # If we already have a language, keep it (stable conversations)
             # Always detect current message language
             try:
-                current_lang = detect_language(clean_message)
+
+                if should_detect_language(clean_message):
+                    current_lang = detect_language(clean_message)
+                else:
+                    current_lang = existing_lang or "auto"
+
             except Exception:
                 current_lang = "auto"
 
@@ -2552,7 +2557,11 @@ async def process_chat_message(
 
             # Optional language switching
             try:
-                new_lang = detect_language(clean_message)
+
+                if should_detect_language(clean_message):
+                    new_lang = detect_language(clean_message)
+                else:
+                    new_lang = None
 
                 if (
                         new_lang

@@ -14,7 +14,7 @@
 # - Gujarati (gu)
 # - Punjabi (pa)
 # =========================================================
-
+import re
 
 # =========================================================
 # FSM TRANSLATIONS
@@ -842,3 +842,25 @@ def _safe_format(
         )
 
         return str(template or "")
+
+
+
+def should_detect_language(text: str) -> bool:
+    text = str(text or "").strip()
+
+    if not text:
+        return False
+
+    # phone number
+    if re.fullmatch(r"[\d+\-\s()]+", text):
+        return False
+
+    # OTP
+    if re.fullmatch(r"\d{4,8}", text):
+        return False
+
+    # yes/no/ok
+    if len(text.split()) <= 1:
+        return False
+
+    return True

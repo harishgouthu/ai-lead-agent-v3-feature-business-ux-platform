@@ -2513,16 +2513,17 @@ async def process_chat_message(
             detected_lang = None
 
             # If we already have a language, keep it (stable conversations)
-            if existing_lang:
-                detected_lang = existing_lang
+            # Always detect current message language
+            try:
+                current_lang = detect_language(clean_message)
+            except Exception:
+                current_lang = "auto"
+
+            # Prefer current message language when detected
+            if current_lang and current_lang != "auto":
+                detected_lang = current_lang
             else:
-                # 🔥 DO NOT TRUST langdetect strongly
-                try:
-
-
-                    detected_lang = detect_language(clean_message)
-                except Exception:
-                    detected_lang = "auto"
+                detected_lang = existing_lang or "auto"
 
 
             # 🔥 ALWAYS FALLBACK TO AUTO (never force English)
@@ -2550,22 +2551,30 @@ async def process_chat_message(
                 context_data["conversation_language"] = detected_lang
 
             # Optional language switching
-            if len(clean_message.split()) > 5:
-                try:
-                    new_lang = detect_language(clean_message)
+            try:
+                new_lang = detect_language(clean_message)
 
-                    if (
-                            new_lang
-                            and new_lang != "auto"
-                            and new_lang != context_data.get("user_language")
-                            and len(re.findall(r"[A-Za-z]", clean_message)) > 15
-                    ):
-                        context_data["user_language"] = new_lang
-                        context_data["conversation_language"] = new_lang
+                if (
+                        new_lang
+                        and new_lang != "auto"
+                        and new_lang != context_data.get("user_language")
+                ):
+                    old_lang = context_data.get("user_language")
 
-                except Exception:
-                    pass
+                    context_data["user_language"] = new_lang
+                    context_data["conversation_language"] = new_lang
 
+                    logger.info(
+                        "LANGUAGE_SWITCH",
+                        extra={
+                            "old_language": old_lang,
+                            "new_language": new_lang,
+                            "user_message": clean_message,
+                        },
+                    )
+
+            except Exception:
+                pass
 
             # ─────────────────────────────
             # 🔥 SCRIPT DETECTION (NEW)
@@ -2591,6 +2600,25 @@ async def process_chat_message(
                 return "roman"
 
             context_data["script_type"] = detect_script_type(clean_message)
+            # Native script messages should override old conversation language
+            if context_data["script_type"] == "native":
+
+                try:
+                    native_lang = detect_language(clean_message)
+
+                    if native_lang and native_lang != "auto":
+                        context_data["user_language"] = native_lang
+                        context_data["conversation_language"] = native_lang
+
+                        logger.info(
+                            "LANGUAGE_OVERRIDE_NATIVE_SCRIPT",
+                            extra={
+                                "native_lang": native_lang,
+                            },
+                        )
+
+                except Exception:
+                    pass
 
             # ─────────────────────────────
             # 🔥 SAVE CONTEXT

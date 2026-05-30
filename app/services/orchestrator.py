@@ -384,6 +384,10 @@ def _build_fsm_assistant_response(
         if context_data.get(
                 "restart_after_rejection"
         ):
+            logger.info(
+                "RESTART_FLAG_TRIGGERED"
+            )
+
             return _fsm_text(
                 "restart_after_rejection",
                 language,
@@ -1602,6 +1606,14 @@ async def _handle_lead_fsm(
     # 🟡 COLLECTING
     # ─────────────────────────────
     if fsm_state == LeadFSMState.collecting:
+
+        if context_data.get("restart_after_rejection"):
+
+            if raw_value.strip():
+                context_data.pop(
+                    "restart_after_rejection",
+                    None,
+                )
 
         # 🔥 ONLY reset if no data collected AND bot is not actively waiting for a field
         QUESTION_INTENTS = {

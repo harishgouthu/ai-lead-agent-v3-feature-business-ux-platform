@@ -1425,7 +1425,7 @@ async def _handle_lead_fsm(
 
     context_data.setdefault(
         "script_type",
-        "roman"
+        "native"
     )
     required_fields = _get_required_fields(client)
 
@@ -2522,9 +2522,24 @@ async def process_chat_message(
                 except Exception:
                     detected_lang = "auto"
 
+
             # 🔥 ALWAYS FALLBACK TO AUTO (never force English)
             if not detected_lang:
                 detected_lang = "auto"
+            logger.info(
+                "LANGUAGE_STATE",
+                extra={
+                    "message": clean_message,
+                    "existing_lang": existing_lang,
+                    "detected_lang": detected_lang,
+                    "conversation_language": context_data.get(
+                        "conversation_language"
+                    ),
+                    "user_language": context_data.get(
+                        "user_language"
+                    ),
+                },
+            )
 
             if "user_language" not in context_data:
                 context_data["user_language"] = detected_lang

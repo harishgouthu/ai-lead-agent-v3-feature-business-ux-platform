@@ -674,6 +674,15 @@ def _fsm_text(
         .lower()
     )
 
+    logger.info(
+        "FSM_TRANSLATION_START",
+        extra={
+            "key": key,
+            "incoming_language": language,
+            "normalized_language": normalized_language,
+        },
+    )
+
     # -----------------------------------------------------
     # Resolve aliases
     # -----------------------------------------------------
@@ -681,6 +690,14 @@ def _fsm_text(
     normalized_language = LANGUAGE_ALIASES.get(
         normalized_language,
         normalized_language,
+    )
+
+    logger.info(
+        "FSM_TRANSLATION_ALIAS",
+        extra={
+            "key": key,
+            "resolved_language": normalized_language,
+        },
     )
 
     # -----------------------------------------------------
@@ -720,7 +737,7 @@ def _fsm_text(
             {},
         )
 
-        return str(
+        result = str(
             fallback_bucket.get(
                 normalized_language,
                 fallback_bucket.get(
@@ -729,6 +746,26 @@ def _fsm_text(
                 ),
             )
         )
+
+        logger.info(
+            "FSM_TRANSLATION_FALLBACK_KEY",
+            extra={
+                "key": key,
+                "language": normalized_language,
+                "result": result[:100],
+            },
+        )
+
+        return result
+
+    logger.info(
+        "FSM_TRANSLATION_BUCKET",
+        extra={
+            "key": key,
+            "language": normalized_language,
+            "available_languages": list(translations.keys()),
+        },
+    )
 
     # -----------------------------------------------------
     # Get translated value safely
@@ -765,12 +802,20 @@ def _fsm_text(
             ),
         )
 
+    logger.info(
+        "FSM_TRANSLATION_RESULT",
+        extra={
+            "key": key,
+            "language": normalized_language,
+            "result": str(translated_text)[:150],
+        },
+    )
+
     # -----------------------------------------------------
     # Final runtime safety
     # -----------------------------------------------------
 
     return str(translated_text or "").strip()
-
 
 
 

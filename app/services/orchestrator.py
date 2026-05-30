@@ -2454,7 +2454,9 @@ async def process_chat_message(
     session_external_id: str,
     channel: ChannelEnum,
 ) -> ChatResponse:
-
+    logger.warning(
+        "DEBUG_DEPLOY_VERSION_V1"
+    )
     client_name = str(getattr(client, "name", "") or "Our team")
 
     try:

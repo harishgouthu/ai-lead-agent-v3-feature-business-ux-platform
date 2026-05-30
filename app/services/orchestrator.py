@@ -2529,7 +2529,7 @@ async def process_chat_message(
             logger.info(
                 "LANGUAGE_STATE",
                 extra={
-                    "message": clean_message,
+                    "user_message": clean_message,
                     "existing_lang": existing_lang,
                     "detected_lang": detected_lang,
                     "conversation_language": context_data.get(

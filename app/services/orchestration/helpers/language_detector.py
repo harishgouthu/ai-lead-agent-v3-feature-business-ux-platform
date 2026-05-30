@@ -38,7 +38,6 @@ LANG_MAP = {
 # =========================================================
 # MODEL LOADER
 # =========================================================
-
 @lru_cache(maxsize=1)
 def get_language_detector():
 
@@ -50,7 +49,9 @@ def get_language_detector():
 
         logger.info(
             "fasttext_language_model_loaded",
-            model_path=str(MODEL_PATH),
+            extra={
+                "model_path": str(MODEL_PATH),
+            },
         )
 
         return detector
@@ -59,7 +60,9 @@ def get_language_detector():
 
         logger.exception(
             "fasttext_language_model_load_failed",
-            model_path=str(MODEL_PATH),
+            extra={
+                "model_path": str(MODEL_PATH),
+            },
         )
 
         return None

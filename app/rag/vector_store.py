@@ -232,8 +232,8 @@ class VectorStoreManager:
                         extra={"client_id": client_id, "path": legacy_remote_index},
                     )
                 except Exception as e2:
-                    logger.error(
-                        "faiss_index_download_failed",
+                    logger.warning(
+                        "faiss_index_not_found_creating_new",
                         extra={
                             "client_id": client_id,
                             "tried_primary": remote_index,
@@ -241,8 +241,14 @@ class VectorStoreManager:
                             "error": str(e2),
                         }
                     )
-                    raise
 
+                    # First-time client -> create empty index
+                    index = self._create_index()
+
+                    self._cache[client_id] = index
+                    self._metadata_cache[client_id] = {}
+
+                    return index, paths
         # Download metadata if missing
         if not paths["meta"].exists():
             try:

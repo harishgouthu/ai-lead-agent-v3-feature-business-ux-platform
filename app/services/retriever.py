@@ -1071,9 +1071,11 @@ async def retrieve_with_trace(
             top_k=request.top_k,
             retrieval_ms=retrieval_ms,
         )
-        db.add(trace)
-        await db.flush()
-        return int(trace.id)
+        try:
+            db.add(trace)
+            await db.flush()
+        except Exception:
+            logger.exception("Failed to persist retrieval trace")
 
     # ─────────────────────────────────────
     # 🔴 SHORT QUERY FALLBACK

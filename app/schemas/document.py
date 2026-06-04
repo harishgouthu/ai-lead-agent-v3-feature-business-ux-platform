@@ -32,6 +32,7 @@ class DocumentResponse(BaseModel):
     filename: str
     file_type: str
     status: DocumentStatus
+    version: int
     chunk_count: int
     error_message: str | None
     uploaded_at: datetime

@@ -1,28 +1,32 @@
 """
-models.py — Production-grade SQLAlchemy models
-Multi-tenant RAG + Lead Capture + Conversion SaaS Platform
+models.py — Production-grade SQLAlchemy Models
+Multi-tenant RAG + Lead Capture + Guided Flow + CRM SaaS Platform
 
-Table inventory:
-  Core:          User, Client, RefreshToken
-  Knowledge:     Document, DocumentChunk, IngestionJob
-  Conversation:  ChatSession, ChatMessage
-  Lead pipeline: Lead, LeadFlowEvent
-  Observability: RetrievalTrace, IntentDecisionLog
-  Notifications: NotificationDelivery
-  Reporting:     Analytics
+Table Inventory
+
+Core                : User, Client, RefreshToken
+Knowledge           : Document, DocumentChunk, IngestionJob
+Conversation        : ChatSession, ChatMessage
+Guided Flow         : ChatFlowTemplate, ChatFlowSession
+Business Templates  : BusinessTemplate
+Lead Pipeline       : Lead, LeadFlowEvent
+Observability       : RetrievalTrace, IntentDecisionLog
+Integrations        : WhatsAppIntegration, TelegramIntegration
+Notifications       : NotificationDelivery
+Reporting           : Analytics
+Operations          : FailedJob, RateLimitLog
 """
-
 from __future__ import annotations
-from sqlalchemy import Index, CheckConstraint
+
 import enum
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any
 
-
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Enum,
@@ -34,11 +38,15 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    CheckConstraint,
+    text,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    mapped_column,
+    relationship,
+)
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 def utcnow() -> datetime:
@@ -108,6 +116,15 @@ class ChannelEnum(str, enum.Enum):
     whatsapp = "whatsapp"
     telegram = "telegram"
 
+class BusinessCategory(str, enum.Enum):
+    education = "education"
+    hospital = "hospital"
+    real_estate = "real_estate"
+    automobile = "automobile"
+    electronics = "electronics"
+    jewellery = "jewellery"
+    supermarket = "supermarket"
+    custom = "custom"
 
 class MessageRole(str, enum.Enum):
     user      = "user"
@@ -127,11 +144,19 @@ class LeadFSMState(str, enum.Enum):
 
 
 class LeadStatus(str, enum.Enum):
-    new       = "new"
+    new = "new"
     contacted = "contacted"
+    qualified = "qualified"
+    demo_scheduled = "demo_scheduled"
+    proposal_sent = "proposal_sent"
     converted = "converted"
-    rejected  = "rejected"
+    lost = "lost"
+    rejected = "rejected"  # keep for backward compatibility
 
+class LeadType(str, enum.Enum):
+    hot = "hot"
+    warm = "warm"
+    cold = "cold"
 
 class NotificationChannel(str, enum.Enum):
     email    = "email"
@@ -174,85 +199,515 @@ class User(Base):
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
 
+
+
     __table_args__ = (
-        # Unique per (email, client_id) when client_id is NOT NULL.
-        UniqueConstraint("email", "client_id", name="uq_user_email_client"),
-        # Partial index for admin rows (client_id IS NULL) — prevents duplicate
-        # super-admin emails since NULL != NULL in standard UNIQUE constraints.
+        UniqueConstraint(
+            "email",
+            "client_id",
+            name="uq_user_email_client"
+        ),
+
         Index(
-            "uq_user_email_no_client", "email",
+            "uq_user_email_no_client",
+            "email",
             unique=True,
-            postgresql_where="client_id IS NULL",
-            sqlite_where="client_id IS NULL",
+            postgresql_where=text("client_id IS NULL"),
         ),
     )
-
-
 class Client(Base):
     """
     A tenant. Every piece of data in the system is scoped to a client.
     """
     __tablename__ = "clients"
 
-    id:   Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    slug: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=new_uuid
+    )
 
-    # ── security ──────────────────────────────────────────────────────────────
-    api_key_hash:    Mapped[str]       = mapped_column(String(255), nullable=False, default="", index=True)
-    allowed_origins: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    name: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False
+    )
 
-    # ── bot configuration ─────────────────────────────────────────────────────
-    system_prompt:    Mapped[str] = mapped_column(Text, default="", nullable=False)
-    bot_tone:         Mapped[str] = mapped_column(String(50), default="professional", nullable=False)
-    language:         Mapped[str] = mapped_column(String(16), default="en", nullable=False)
+    slug: Mapped[str] = mapped_column(
+        String(255),
+        unique=True,
+        index=True,
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # SECURITY
+    # ─────────────────────────────────────────────────────────────
+
+    api_key_hash: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        default="",
+        index=True
+    )
+
+    allowed_origins: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # BUSINESS PROFILE (NEW)
+    # ─────────────────────────────────────────────────────────────
+
+    business_category: Mapped[BusinessCategory] = mapped_column(
+        Enum(BusinessCategory),
+        default=BusinessCategory.custom,
+        nullable=False,
+        index=True,
+    )
+
+    business_phone: Mapped[str | None] = mapped_column(
+        String(30),
+        nullable=True
+    )
+
+    business_email: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True
+    )
+
+    website_url: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    logo_url: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    theme_color: Mapped[str | None] = mapped_column(
+        String(20),
+        nullable=True
+    )
+    # ─────────────────────────────────────────────────────────────
+    # BUSINESS TEMPLATE
+    # ─────────────────────────────────────────────────────────────
+
+    # ─────────────────────────────────────────────────────────────
+    # LANGUAGE CONFIGURATION (NEW)
+    # ─────────────────────────────────────────────────────────────
+
+    language: Mapped[str] = mapped_column(
+        String(16),
+        default="en",
+        nullable=False
+    )
+
+    supported_languages: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+
+    # Example:
+    # ["en", "te", "hi"]
+
+    # ─────────────────────────────────────────────────────────────
+    # BOT CONFIGURATION
+    # ─────────────────────────────────────────────────────────────
+
+    system_prompt: Mapped[str] = mapped_column(
+        Text,
+        default="",
+        nullable=False
+    )
+
+    bot_tone: Mapped[str] = mapped_column(
+        String(50),
+        default="professional",
+        nullable=False
+    )
+
     fallback_message: Mapped[str] = mapped_column(
-        Text, default="Our team will contact you soon.", nullable=False
+        Text,
+        default="Our team will contact you soon.",
+        nullable=False
     )
 
-    # ── lead capture configuration ────────────────────────────────────────────
-    lead_capture_mode:    Mapped[LeadCaptureMode]  = mapped_column(
-        Enum(LeadCaptureMode), default=LeadCaptureMode.intent, nullable=False
-    )
-    required_lead_fields: Mapped[list[str]]         = mapped_column(JSON, default=list, nullable=False)
-    working_hours:        Mapped[dict[str, Any]]    = mapped_column(JSON, default=dict, nullable=False)
-    notification_config:  Mapped[dict[str, Any]]    = mapped_column(JSON, default=dict, nullable=False)
+    # ─────────────────────────────────────────────────────────────
+    # QUICK ACTIONS (NEW)
+    # ─────────────────────────────────────────────────────────────
 
-    # ── lifecycle ─────────────────────────────────────────────────────────────
-    is_active:  Mapped[bool]     = mapped_column(Boolean, default=True, nullable=False, index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    quick_actions: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+
+    # Example:
+    # ["Courses", "Admissions", "Fees", "Talk to Counselor"]
+
+    # ─────────────────────────────────────────────────────────────
+    # LEAD CAPTURE
+    # ─────────────────────────────────────────────────────────────
+
+    lead_capture_mode: Mapped[LeadCaptureMode] = mapped_column(
+        Enum(LeadCaptureMode),
+        default=LeadCaptureMode.intent,
+        nullable=False
+    )
+
+    required_lead_fields: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+
+    # Example:
+    # ["name", "phone", "course"]
+
+    working_hours: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False
+    )
+
+    notification_config: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # LIFECYCLE
+    # ─────────────────────────────────────────────────────────────
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False,
+        index=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False
+    )
+
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+        nullable=False
     )
 
-    # ── relationships ─────────────────────────────────────────────────────────
+    # ─────────────────────────────────────────────────────────────
+    # RELATIONSHIPS
+    # ─────────────────────────────────────────────────────────────
+
     users: Mapped[list["User"]] = relationship(
-        back_populates="client", cascade="all, delete-orphan", passive_deletes=True
+        back_populates="client",
+        cascade="all, delete-orphan",
+        passive_deletes=True
     )
+
     documents: Mapped[list["Document"]] = relationship(
-        back_populates="client", cascade="all, delete-orphan", passive_deletes=True
+        back_populates="client",
+        cascade="all, delete-orphan",
+        passive_deletes=True
     )
+
     chat_sessions: Mapped[list["ChatSession"]] = relationship(
-        back_populates="client", cascade="all, delete-orphan", passive_deletes=True
+        back_populates="client",
+        cascade="all, delete-orphan",
+        passive_deletes=True
+    )
+    chat_flow_templates: Mapped[list["ChatFlowTemplate"]] = relationship(
+        back_populates="client",
+        cascade="all, delete-orphan",
+        passive_deletes=True
     )
     leads: Mapped[list["Lead"]] = relationship(
-        back_populates="client", cascade="all, delete-orphan", passive_deletes=True
+        back_populates="client",
+        cascade="all, delete-orphan",
+        passive_deletes=True
     )
+
     notification_deliveries: Mapped[list["NotificationDelivery"]] = relationship(
-        back_populates="client", cascade="all, delete-orphan", passive_deletes=True
+        back_populates="client",
+        cascade="all, delete-orphan",
+        passive_deletes=True
     )
+
     whatsapp_integrations: Mapped[list["WhatsAppIntegration"]] = relationship(
         back_populates="client",
         cascade="all, delete-orphan",
         passive_deletes=True
     )
+
     telegram_integrations: Mapped[list["TelegramIntegration"]] = relationship(
         back_populates="client",
         cascade="all, delete-orphan",
         passive_deletes=True
     )
+    analytics: Mapped[list["Analytics"]] = relationship(
+        back_populates="client",
+        cascade="all, delete-orphan",
+        passive_deletes=True
+    )
+    __table_args__ = (
+        Index("ix_client_business_category", "business_category"),
+    )
 
 
+class BusinessTemplate(Base):
+    """
+    Reusable industry template.
+    Used during client onboarding and chatbot configuration.
+
+    Fields added:
+    - conversation_mode     → guided / open / hybrid
+    - greeting_message      → business specific welcome message
+    - lead_trigger_message  → message when transitioning to lead capture
+    - post_lead_message     → message after lead captured
+    - fallback_message      → when bot doesn't know answer
+    - qualification_questions → what to ask per business type
+    - intent_keywords       → what triggers lead flow per business
+    """
+
+    __tablename__ = "business_templates"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True
+    )
+
+    category: Mapped[BusinessCategory] = mapped_column(
+        Enum(BusinessCategory),
+        nullable=False,
+        index=True
+    )
+
+    display_name: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False
+    )
+
+    description: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # CONVERSATION MODE
+    # ─────────────────────────────────────────────────────────────
+
+    conversation_mode: Mapped[str] = mapped_column(
+        String(20),
+        default="hybrid",  # guided / open / hybrid
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # GUIDED MENU
+    # ─────────────────────────────────────────────────────────────
+
+    quick_actions: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # Example real_estate:
+    # ["Buy Property", "Sell Property", "Rental", "Get Callback"]
+    # Example hospital:
+    # ["Book Appointment", "Find Doctor", "Emergency", "Get Callback"]
+    # Example education:
+    # ["Courses", "Admissions", "Fees", "Get Callback"]
+
+    # ─────────────────────────────────────────────────────────────
+    # MESSAGES (NEW)
+    # ─────────────────────────────────────────────────────────────
+
+    greeting_message: Mapped[str] = mapped_column(
+        Text,
+        default="Hello! How can I help you today?",
+        nullable=False
+    )
+    # Example real_estate:
+    # "నమస్కారం! 🏠 Welcome to {business_name}. How can I help you?"
+    # Example hospital:
+    # "నమస్కారం! 🏥 Welcome to {business_name}. How can I assist you?"
+
+    lead_trigger_message: Mapped[str] = mapped_column(
+        Text,
+        default="Let me connect you with our team!",
+        nullable=False
+    )
+    # Example real_estate:
+    # "Great! Let me connect you with our property expert 🏠"
+    # Example hospital:
+    # "Let me help you book an appointment 🏥"
+
+    post_lead_message: Mapped[str] = mapped_column(
+        Text,
+        default="Thank you! Our team will contact you shortly.",
+        nullable=False
+    )
+    # Example real_estate:
+    # "ధన్యవాదాలు! Our team will contact you within 24 hours 🙏"
+    # Example hospital:
+    # "ధన్యవాదాలు! Our team will confirm your appointment shortly"
+
+    fallback_message: Mapped[str] = mapped_column(
+        Text,
+        default="I don't have that information. Let me connect you with our team.",
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # QUALIFICATION FLOW (NEW)
+    # ─────────────────────────────────────────────────────────────
+
+    qualification_questions: Mapped[list[dict]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # Example real_estate:
+    # [
+    #   {"step": 1, "field": "intent",         "question": "Buy or Sell?",
+    #    "options": ["Buy", "Sell", "Rent"]},
+    #   {"step": 2, "field": "property_type",  "question": "Property type?",
+    #    "options": ["2BHK", "3BHK", "Villa", "Plot"]},
+    #   {"step": 3, "field": "budget",         "question": "Budget range?",
+    #    "options": ["< 30L", "30-50L", "50L-1Cr", "> 1Cr"]},
+    #   {"step": 4, "field": "location",       "question": "Preferred location?",
+    #    "options": ["Kakinada", "Vijayawada", "Hyderabad", "Other"]}
+    # ]
+    #
+    # Example hospital:
+    # [
+    #   {"step": 1, "field": "dept",           "question": "Which department?",
+    #    "options": ["General", "Cardiology", "Ortho", "Gynecology"]},
+    #   {"step": 2, "field": "appointment_date","question": "Preferred date?",
+    #    "options": [], "input_type": "date"}
+    # ]
+    #
+    # Example education:
+    # [
+    #   {"step": 1, "field": "course",         "question": "Which course?",
+    #    "options": ["B.Tech", "MBA", "MCA", "Other"]},
+    #   {"step": 2, "field": "intake",         "question": "Intake year?",
+    #    "options": ["2025", "2026"]}
+    # ]
+
+    # ─────────────────────────────────────────────────────────────
+    # INTENT KEYWORDS (NEW)
+    # ─────────────────────────────────────────────────────────────
+
+    intent_keywords: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # Example real_estate:
+    # ["buy", "sell", "rent", "2bhk", "3bhk", "villa",
+    #  "plot", "site visit", "price", "callback"]
+    #
+    # Example hospital:
+    # ["appointment", "doctor", "consult", "emergency",
+    #  "op", "checkup", "blood test"]
+    #
+    # Example education:
+    # ["admission", "course", "fees", "scholarship",
+    #  "hostel", "placement", "apply"]
+
+    # ─────────────────────────────────────────────────────────────
+    # LEAD FIELDS
+    # ─────────────────────────────────────────────────────────────
+
+    required_lead_fields: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # Example real_estate : ["name", "phone"]
+    # Example hospital    : ["name", "phone", "department"]
+    # Example education   : ["name", "phone", "course"]
+
+    # ─────────────────────────────────────────────────────────────
+    # LANGUAGE
+    # ─────────────────────────────────────────────────────────────
+
+    supported_languages: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # ["en", "te", "hi", "ta", "kn"]
+
+    # ─────────────────────────────────────────────────────────────
+    # BOT BEHAVIOR
+    # ─────────────────────────────────────────────────────────────
+
+    default_system_prompt: Mapped[str] = mapped_column(
+        Text,
+        default="",
+        nullable=False
+    )
+
+    bot_tone: Mapped[str] = mapped_column(
+        String(50),
+        default="professional",  # professional / friendly / formal
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # LIFECYCLE
+    # ─────────────────────────────────────────────────────────────
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False,
+        index=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # CONSTRAINTS
+    # ─────────────────────────────────────────────────────────────
+
+    __table_args__ = (
+        CheckConstraint(
+            "conversation_mode IN ('guided', 'open', 'hybrid')",
+            name="ck_business_template_conversation_mode"
+        ),
+        CheckConstraint(
+            "bot_tone IN ('professional', 'friendly', 'formal')",
+            name="ck_business_template_bot_tone"
+        ),
+        Index(
+            "ix_business_template_category_active",
+            "category",
+            "is_active"
+        ),
+    )
 class RefreshToken(Base):
     __tablename__ = "refresh_tokens"
 
@@ -311,7 +766,6 @@ class Document(Base):
         index=True
     )
 
-    # ✅ Versioning for re-ingestion
     version: Mapped[int] = mapped_column(
         Integer,
         default=1,
@@ -376,7 +830,7 @@ class Document(Base):
             "client_id",
             "file_hash",
             unique=True,
-            postgresql_where=(deleted_at.is_(None))
+            postgresql_where=text("deleted_at IS NULL")
         ),
 
         Index("ix_documents_client_active", "client_id", "deleted_at"),
@@ -518,7 +972,7 @@ class DocumentChunk(Base):
             "document_id",
             "chunk_hash",
             unique=True,
-            postgresql_where=(deleted_at.is_(None)),
+            postgresql_where=text("deleted_at IS NULL")
         ),
 
         # ✅ Retrieval optimization
@@ -526,7 +980,7 @@ class DocumentChunk(Base):
             "ix_chunks_retrieval",
             "client_id",
             "embedding_id",
-            postgresql_where=(deleted_at.is_(None)),
+            postgresql_where=text("deleted_at IS NULL")
         ),
 
         Index("ix_chunks_content_type", "client_id", "content_type"),
@@ -676,27 +1130,23 @@ class IngestionJob(Base):
             name="ck_processed_le_total"
         ),
 
-        # 🔴 NEW: prevent duplicate idempotent jobs
         Index(
-            "uq_ingestion_idempotency",
-            "idempotency_key",
-            unique=True,
-            postgresql_where="idempotency_key IS NOT NULL"
-        ),
+        "uq_ingestion_idempotency",
+        "idempotency_key",
+        unique=True,
+        postgresql_where=text(
+        "idempotency_key IS NOT NULL"
+    ),
+    ),
 
-        Index(
-            "uq_active_ingestion_job",
-            "document_id",
-            unique=True,
-            postgresql_where="status IN ('queued','chunking','embedding','indexing')"
-        ),
-        # ⚠️ OPTIONAL (use ONLY if not using partial index below)
-        # Prevent multiple active jobs per document
-        # UniqueConstraint(
-        #     "document_id",
-        #     "status",
-        #     name="uq_active_ingestion_job"
-        # ),
+    Index(
+        "uq_active_ingestion_job",
+        "document_id",
+        unique=True,
+        postgresql_where=text(
+            "status IN ('queued','chunking','embedding','indexing')"
+        )
+    ),
 
         # ✅ Fast worker queries
         Index("ix_ingestion_status_client", "status", "client_id"),
@@ -711,61 +1161,937 @@ class IngestionJob(Base):
 # ═════════════════════════════════════════════════════════════════════════════
 # CONVERSATION — ChatSession, ChatMessage
 # ═════════════════════════════════════════════════════════════════════════════
-
 class ChatSession(Base):
     """
     One continuous conversation with a visitor.
     lead_fsm_state is a denormalised cache — LeadFlowEvent is the source of truth.
+
+    Changes from previous version:
+    - REMOVED current_flow (ConversationFlow enum) → not scalable
+    - ADDED   active_flow_template_id (FK)         → dynamic flow reference
+    - ADDED   current_flow_name (String snapshot)  → survives template deletion
+    - ConversationFlow enum deleted entirely
     """
+
     __tablename__ = "chat_sessions"
 
-    id:        Mapped[str]         = mapped_column(String(36), primary_key=True, default=new_uuid)
-    client_id: Mapped[str]         = mapped_column(
-        String(36), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=new_uuid
     )
-    channel:     Mapped[ChannelEnum]  = mapped_column(Enum(ChannelEnum), default=ChannelEnum.web, nullable=False)
-    external_id: Mapped[str] = mapped_column(
-        String(255),
-        index=True,
+
+    client_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+
+    channel: Mapped[ChannelEnum] = mapped_column(
+        Enum(ChannelEnum),
+        default=ChannelEnum.web,
         nullable=False
     )
 
-    lead_fsm_state: Mapped[LeadFSMState]   = mapped_column(
-        Enum(LeadFSMState), default=LeadFSMState.idle, nullable=False
+    external_id: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        index=True
     )
-    context_data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 
-    created_at:     Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    # ─────────────────────────────────────────────────────────────
+    # FSM
+    # ─────────────────────────────────────────────────────────────
+
+    lead_fsm_state: Mapped[LeadFSMState] = mapped_column(
+        Enum(LeadFSMState),
+        default=LeadFSMState.idle,
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # MULTILINGUAL SUPPORT
+    # ─────────────────────────────────────────────────────────────
+
+    conversation_language: Mapped[str | None] = mapped_column(
+        String(16),
+        nullable=True,
+        index=True
+    )
+    # Detected by FastText on first message
+    # "te", "hi", "ta", "en" etc.
+
+    # ─────────────────────────────────────────────────────────────
+    # CONVERSATION FLOW TRACKING
+    # ─────────────────────────────────────────────────────────────
+    # ❌ REMOVED: current_flow (ConversationFlow enum)
+    #    Reason: enum is hardcoded, not scalable for SaaS
+    #    Every new business flow required code change + migration
+    # ─────────────────────────────────────────────────────────────
+
+    active_flow_template_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("chat_flow_templates.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
+    # FK → ChatFlowTemplate
+    # Points to exact flow template being executed
+    # NULL = no active flow, user in open QA mode
+    # Gives full access to flow steps via join
+
+    current_flow_name: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        index=True
+    )
+    # Denormalized snapshot of flow_name at activation time
+    # Survives even if template is later deleted/renamed
+    # "property_search_flow" / "appointment_booking_flow"
+    # "admission_enquiry_flow" / "visa_assistance_flow"
+    # Set together with active_flow_template_id always
+
+    conversation_mode: Mapped[str] = mapped_column(
+        String(20),
+        default="open",
+        nullable=False
+    )
+    # Current mode of conversation:
+    # "guided"       → user going through step by step flow
+    # "open"         → user asking free questions (RAG mode)
+    # "hybrid"       → started guided, now in open QA
+    # "lead_capture" → currently collecting lead details
+
+    # ─────────────────────────────────────────────────────────────
+    # GUIDED FLOW PROGRESS
+    # ─────────────────────────────────────────────────────────────
+
+    current_step: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+    # Which step user is currently on in guided flow
+    # 0 = not started
+    # 1 = first question shown
+    # 2 = second question shown etc.
+
+    flow_collected_data: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False
+    )
+    # Answers collected so far in guided flow
+    #
+    # Real estate example:
+    # {
+    #   "intent": "buy",
+    #   "property_type": "2BHK",
+    #   "budget": "30-50L",
+    #   "location": "Kakinada"
+    # }
+    # Hospital example:
+    # {
+    #   "department": "Cardiology",
+    #   "appointment_date": "2026-06-05"
+    # }
+    # Education example:
+    # {
+    #   "course": "B.Tech",
+    #   "intake": "2026"
+    # }
+
+    is_flow_complete: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False
+    )
+    # True when all guided flow steps are done
+    # Triggers lead capture after this
+
+    # ─────────────────────────────────────────────────────────────
+    # QUICK ACTION ANALYTICS
+    # ─────────────────────────────────────────────────────────────
+
+    selected_quick_action: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True
+    )
+    # Which menu button user clicked first
+    # "Buy Property" / "Book Appointment" / "Get Callback"
+
+    # ─────────────────────────────────────────────────────────────
+    # BOT CONTEXT
+    # ─────────────────────────────────────────────────────────────
+
+    last_bot_action: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True
+    )
+    # What bot did in last turn — helps FSM know context
+    # "showed_menu" / "asked_step_1" / "asked_phone" /
+    # "asked_confirmation" / "saved_lead"
+
+    # ─────────────────────────────────────────────────────────────
+    # SESSION CONTEXT
+    # ─────────────────────────────────────────────────────────────
+
+    context_data: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False
+    )
+    # General purpose session context
+    # Anything extra that doesn't fit above fields
+
+    # ─────────────────────────────────────────────────────────────
+    # TIMESTAMPS
+    # ─────────────────────────────────────────────────────────────
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False
+    )
+
     last_active_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+        nullable=False
     )
 
-    # ── relationships ─────────────────────────────────────────────────────────
-    client:   Mapped["Client"]            = relationship(back_populates="chat_sessions", passive_deletes=True)
+    # ─────────────────────────────────────────────────────────────
+    # RELATIONSHIPS
+    # ─────────────────────────────────────────────────────────────
+
+    client: Mapped["Client"] = relationship(
+        back_populates="chat_sessions",
+        passive_deletes=True
+    )
+
     messages: Mapped[list["ChatMessage"]] = relationship(
-        back_populates="session", cascade="all, delete-orphan", passive_deletes=True
+        back_populates="session",
+        cascade="all, delete-orphan",
+        passive_deletes=True
     )
-    retrieval_traces:     Mapped[list["RetrievalTrace"]]     = relationship(
-        back_populates="session", cascade="all, delete-orphan", passive_deletes=True
+
+    retrieval_traces: Mapped[list["RetrievalTrace"]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+        passive_deletes=True
     )
-    intent_decision_logs: Mapped[list["IntentDecisionLog"]]  = relationship(
-        back_populates="session", cascade="all, delete-orphan", passive_deletes=True
+
+    intent_decision_logs: Mapped[list["IntentDecisionLog"]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+        passive_deletes=True
     )
+
     lead_flow_events: Mapped[list["LeadFlowEvent"]] = relationship(
-        back_populates="session", cascade="all, delete-orphan", passive_deletes=True
+        back_populates="session",
+        cascade="all, delete-orphan",
+        passive_deletes=True
     )
+
+    flow_sessions: Mapped[list["ChatFlowSession"]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+        passive_deletes=True
+    )
+
+    active_flow_template: Mapped["ChatFlowTemplate | None"] = relationship(
+        foreign_keys=[active_flow_template_id]
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # CONSTRAINTS & INDEXES
+    # ─────────────────────────────────────────────────────────────
 
     __table_args__ = (
+
         UniqueConstraint(
             "client_id",
             "channel",
             "external_id",
             name="uq_chat_sessions_client_channel_external",
         ),
+
+        CheckConstraint(
+            "conversation_mode IN ('guided', 'open', 'hybrid', 'lead_capture')",
+            name="ck_chat_session_conversation_mode"
+        ),
+
+        CheckConstraint(
+            "current_step >= 0",
+            name="ck_chat_session_current_step_non_negative"
+        ),
+
+        # Language filtering
+        Index(
+            "ix_chat_sessions_conversation_language",
+            "conversation_language"
+        ),
+
+        # ❌ REMOVED: ix_chat_sessions_current_flow
+        #    (was indexing ConversationFlow enum — now deleted)
+
+        # Active flow template lookup
+        Index(
+            "ix_chat_sessions_active_flow_template",
+            "active_flow_template_id"
+        ),
+
+        # Flow name lookup (for analytics + debugging)
+        Index(
+            "ix_chat_sessions_current_flow_name",
+            "client_id",
+            "current_flow_name"
+        ),
+
+        # Filter active guided sessions fast
+        Index(
+            "ix_chat_sessions_mode_flow",
+            "client_id",
+            "conversation_mode",
+            "active_flow_template_id"
+        ),
+
+        # Find incomplete flows
+        Index(
+            "ix_chat_sessions_flow_complete",
+            "client_id",
+            "is_flow_complete"
+        ),
+    )
+
+# ═════════════════════════════════════════════════════════════════════════════
+# GUIDED FLOW — ChatFlowSession
+# ═════════════════════════════════════════════════════════════════════════════
+
+class ChatFlowSession(Base):
+    """
+    Tracks user's real-time progress inside a guided flow.
+
+    One ChatSession can have multiple ChatFlowSessions
+    (user can go through different flows in same conversation)
+
+    How it works:
+    1. User triggers a flow (clicks menu or intent detected)
+    2. ChatFlowSession created with flow_template_id
+    3. Each answer saved in collected_data step by step
+    4. When all steps done → status = completed
+    5. Lead capture auto triggered
+    6. qualification_data copied to Lead table
+    """
+
+    __tablename__ = "chat_flow_sessions"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # OWNERSHIP
+    # ─────────────────────────────────────────────────────────────
+
+    session_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+    # Which chat session this flow belongs to
+
+    client_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+    # Which tenant
+
+    flow_template_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("chat_flow_templates.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+    # Which flow template is being executed
+    flow_template_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False
+    )
+    lead_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("leads.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
+    # Lead created after this flow completed
+    # NULL until flow completes and lead is captured
+
+    # ─────────────────────────────────────────────────────────────
+    # FLOW PROGRESS
+    # ─────────────────────────────────────────────────────────────
+
+    current_step: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+    # Which step user is currently on
+    # 0 = not started
+    # 1 = first question shown
+    # 2 = second question shown etc.
+
+    total_steps: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+    # Copied from ChatFlowTemplate.total_steps
+    # Denormalized for fast progress calculation
+
+    collected_data: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False
+    )
+    # Answers collected step by step
+    #
+    # Real estate — after step 2:
+    # {
+    #   "intent": "buy",
+    #   "property_type": "2BHK"
+    #   # budget and location not yet collected
+    # }
+    #
+    # Real estate — after all steps:
+    # {
+    #   "intent": "buy",
+    #   "property_type": "2BHK",
+    #   "budget": "30-50L",
+    #   "location": "Kakinada"
+    # }
+    #
+    # Hospital — after all steps:
+    # {
+    #   "department": "Cardiology",
+    #   "appointment_date": "2026-06-05"
+    # }
+    #
+    # Education — after all steps:
+    # {
+    #   "course": "B.Tech",
+    #   "intake_year": "2026"
+    # }
+
+    skipped_steps: Mapped[list[int]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # Steps user skipped (optional steps)
+    # [3, 4] means step 3 and 4 were skipped
+
+    # ─────────────────────────────────────────────────────────────
+    # FLOW STATUS
+    # ─────────────────────────────────────────────────────────────
+
+    status: Mapped[str] = mapped_column(
+        String(20),
+        default="active",
+        nullable=False,
+        index=True
+    )
+    # "active"    → user is currently in this flow
+    # "completed" → all steps done, lead capture triggered
+    # "abandoned" → user left flow midway
+    # "paused"    → user switched to open QA temporarily
+
+    trigger_source: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="quick_action"
+    )
+    # How this flow was triggered
+    # "quick_action" → user clicked menu button
+    # "intent"       → LLM detected intent
+    # "keyword"      → keyword match triggered
+    # "manual"       → admin forced flow
+
+    # ─────────────────────────────────────────────────────────────
+    # STEP HISTORY (NEW)
+    # Full audit of every step interaction
+    # ─────────────────────────────────────────────────────────────
+
+    step_history: Mapped[list[dict]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # Full log of every step interaction
+    # [
+    #   {
+    #     "step": 1,
+    #     "field": "intent",
+    #     "question": "మీరు ఏం కావాలి?",
+    #     "answer": "Buy",
+    #     "answered_at": "2026-06-02T10:01:00Z",
+    #     "retries": 0        ← how many times user gave wrong input
+    #   },
+    #   {
+    #     "step": 2,
+    #     "field": "property_type",
+    #     "question": "Property type?",
+    #     "answer": "2BHK",
+    #     "answered_at": "2026-06-02T10:01:30Z",
+    #     "retries": 1        ← user gave wrong input once
+    #   }
+    # ]
+
+    # ─────────────────────────────────────────────────────────────
+    # LANGUAGE
+    # ─────────────────────────────────────────────────────────────
+
+    detected_language: Mapped[str | None] = mapped_column(
+        String(16),
+        nullable=True
+    )
+    # Language detected by FastText for this flow session
+    # "te" / "hi" / "ta" / "en"
+    # Used by multilingual helper to translate steps
+
+    # ─────────────────────────────────────────────────────────────
+    # TIMESTAMPS
+    # ─────────────────────────────────────────────────────────────
+
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
+        index=True
+    )
+
+    last_step_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+    # When user last answered a step
+    # Used to detect abandoned flows (timeout)
+
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True
+    )
+    # When all steps completed
+    # NULL until status = completed
+
+    abandoned_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+    # When flow was abandoned
+    # NULL unless status = abandoned
+
+    # ─────────────────────────────────────────────────────────────
+    # RELATIONSHIPS
+    # ─────────────────────────────────────────────────────────────
+
+    session: Mapped["ChatSession"] = relationship(
+        back_populates="flow_sessions",
+        passive_deletes=True
+    )
+
+    flow_template: Mapped["ChatFlowTemplate"] = relationship(
+        back_populates="flow_sessions",
+        passive_deletes=True
+    )
+
+    client: Mapped["Client"] = relationship(
+        foreign_keys=[client_id]
+    )
+
+    lead: Mapped["Lead | None"] = relationship(
+        foreign_keys=[lead_id]
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # CONSTRAINTS & INDEXES
+    # ─────────────────────────────────────────────────────────────
+
+    __table_args__ = (
+
+        CheckConstraint(
+            "status IN ('active', 'completed', 'abandoned', 'paused')",
+            name="ck_flow_session_status"
+        ),
+
+        CheckConstraint(
+            "current_step >= 0",
+            name="ck_flow_session_current_step"
+        ),
+
+        CheckConstraint(
+            "total_steps >= 0",
+            name="ck_flow_session_total_steps"
+        ),
+
+        CheckConstraint(
+            "current_step <= total_steps",
+            name="ck_flow_session_step_progress"
+        ),
+
+        CheckConstraint(
+            "trigger_source IN ('quick_action', 'intent', 'keyword', 'manual')",
+            name="ck_flow_session_trigger_source"
+        ),
+
+        # Only ONE active flow per chat session at a time
+        Index(
+            "uq_one_active_flow_per_session",
+            "session_id",
+            unique=True,
+            postgresql_where=text("status = 'active'")
+        ),
+
+        # Fast lookup — active flows per client
+        Index(
+            "ix_flow_session_client_status",
+            "client_id",
+            "status",
+            "started_at"
+        ),
+
+        # Fast lookup — flows per session
+        Index(
+            "ix_flow_session_session_status",
+            "session_id",
+            "status"
+        ),
+
+        # Abandoned flow detection
+        Index(
+            "ix_flow_session_last_step",
+            "status",
+            "last_step_at"
+        ),
+
+        # Analytics — completed flows
+        Index(
+            "ix_flow_session_completed",
+            "client_id",
+            "completed_at"
+        ),
+    )
+
+# ═════════════════════════════════════════════════════════════════════════════
+# GUIDED FLOW — ChatFlowTemplate
+# ═════════════════════════════════════════════════════════════════════════════
+
+class ChatFlowTemplate(Base):
+    """
+    Step by step guided flow template per business per tenant.
+
+    Two levels:
+    - System level  → created by admin, applies to all tenants
+                      of same business_category
+    - Tenant level  → created by tenant, overrides system template
+
+    How it works:
+    1. Tenant onboards as real_estate
+    2. System template for real_estate auto-loaded
+    3. Tenant can customize their own flow on top
+    4. When user chats → correct flow loaded by business_category
+    5. Bot follows steps one by one
+    6. Collected data saved in ChatFlowSession
+    """
+
+    __tablename__ = "chat_flow_templates"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # OWNERSHIP
+    # Two levels: system (client_id=NULL) or tenant specific
+    # ─────────────────────────────────────────────────────────────
+
+    client_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=True,  # NULL = system level template
+        index=True
+    )
+    # NULL  → applies to ALL tenants of same business_category
+    # value → tenant specific override
+
+    # ─────────────────────────────────────────────────────────────
+    # IDENTITY
+    # ─────────────────────────────────────────────────────────────
+
+    business_category: Mapped[BusinessCategory] = mapped_column(
+        Enum(BusinessCategory),
+        nullable=False,
+        index=True
+    )
+    # real_estate / hospital / education / automobile etc.
+
+    flow_name: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False
+    )
+    # "property_search_flow"
+    # "appointment_booking_flow"
+    # "admission_enquiry_flow"
+    # "test_drive_flow"
+
+    flow_type: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="guided"
+    )
+    version: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        nullable=False
+    )
+
+    display_name: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False
+    )
+
+    description: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # TRIGGER CONFIG
+    # What activates this flow
+    # ─────────────────────────────────────────────────────────────
+
+    trigger_quick_actions: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # Which menu button triggers this flow
+    # Real estate: ["Buy Property", "Sell Property", "Rental"]
+    # Hospital:    ["Book Appointment", "Find Doctor"]
+    # Education:   ["Admissions", "Courses"]
+
+    trigger_intent_types: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # Which LLM detected intents trigger this flow
+    # Real estate: ["property_search", "site_visit", "buying"]
+    # Hospital:    ["appointment", "doctor_search", "consult"]
+    # Education:   ["admission", "course_enquiry", "fees"]
+
+    trigger_keywords: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # Fallback keyword triggers
+    # Real estate: ["2bhk", "3bhk", "villa", "plot", "rent"]
+    # Hospital:    ["doctor", "appointment", "op", "emergency"]
+    # Education:   ["admission", "btech", "mba", "fees"]
+
+    # ─────────────────────────────────────────────────────────────
+    # FLOW STEPS
+    # Core of this table — step by step questions
+    # ─────────────────────────────────────────────────────────────
+
+    steps: Mapped[list[dict]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
     )
 
 
+    total_steps: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+    # Denormalized count of steps
+    # = len(steps) — updated on save
 
+    # ─────────────────────────────────────────────────────────────
+    # MESSAGES
+    # ─────────────────────────────────────────────────────────────
+
+    greeting_message: Mapped[str] = mapped_column(
+        Text,
+        default="Hello! Let me help you.",
+        nullable=False
+    )
+    # Shown when flow starts
+    # "మీకు property వెతకడంలో సహాయం చేస్తాను 🏠"
+    # "మీకు appointment book చేయడంలో సహాయం చేస్తాను 🏥"
+
+    completion_message: Mapped[str] = mapped_column(
+        Text,
+        default="Thank you! Let me connect you with our team.",
+        nullable=False
+    )
+    # Shown when all steps completed
+    # Triggers lead capture next
+
+    fallback_message: Mapped[str] = mapped_column(
+        Text,
+        default="I didn't understand. Please select from the options.",
+        nullable=False
+    )
+    # Shown when user gives invalid input at a step
+
+    # ─────────────────────────────────────────────────────────────
+    # LEAD CAPTURE CONFIG
+    # ─────────────────────────────────────────────────────────────
+
+    auto_trigger_lead_capture: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False
+    )
+    # True  → automatically start lead capture after flow completes
+    # False → just collect data, don't ask for contact details
+
+    required_lead_fields: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # Which fields to collect after flow completes
+    # Real estate : ["name", "phone"]
+    # Hospital    : ["name", "phone"]
+    # Education   : ["name", "phone", "email"]
+
+    # ─────────────────────────────────────────────────────────────
+    # LANGUAGE
+    # ─────────────────────────────────────────────────────────────
+
+    supported_languages: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False
+    )
+    # ["en", "te", "hi", "ta", "kn"]
+    # Steps translated by multilingual helper at runtime
+
+    # ─────────────────────────────────────────────────────────────
+    # PRIORITY & LIFECYCLE
+    # ─────────────────────────────────────────────────────────────
+
+    priority: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        nullable=False
+    )
+    # If multiple flows match same trigger
+    # higher priority wins
+    # 1 = highest, 10 = lowest
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False,
+        index=True
+    )
+
+    is_system_template: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+        index=True
+    )
+    # True  → created by admin, shared across tenants
+    # False → created by specific tenant
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # RELATIONSHIPS
+    # ─────────────────────────────────────────────────────────────
+
+    client: Mapped["Client | None"] = relationship(
+        foreign_keys=[client_id]
+    )
+
+    flow_sessions: Mapped[list["ChatFlowSession"]] = relationship(
+        back_populates="flow_template",
+        cascade="all, delete-orphan",
+        passive_deletes=True
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # CONSTRAINTS & INDEXES
+    # ─────────────────────────────────────────────────────────────
+
+    __table_args__ = (
+
+        CheckConstraint(
+            "flow_type IN ('guided', 'hybrid', 'open')",
+            name="ck_chat_flow_template_flow_type"
+        ),
+
+        CheckConstraint(
+            "total_steps >= 0",
+            name="ck_chat_flow_template_total_steps"
+        ),
+
+        CheckConstraint(
+            "priority >= 1 AND priority <= 10",
+            name="ck_chat_flow_template_priority"
+        ),
+
+        # One system template per business_category
+        Index(
+            "uq_system_template_per_category",
+            "business_category",
+            "is_system_template",
+            unique=True,
+            postgresql_where=text("is_system_template = TRUE AND client_id IS NULL")
+        ),
+
+        # Fast lookup by tenant + category
+        Index(
+            "ix_flow_template_client_category",
+            "client_id",
+            "business_category",
+            "is_active"
+        ),
+
+        # Fast trigger matching
+        Index(
+            "ix_flow_template_category_active",
+            "business_category",
+            "is_active",
+            "priority"
+        ),
+    )
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
 
@@ -856,11 +2182,10 @@ class ChatMessage(Base):
             "role"
         ),
 
-        # 🔴 NEW: prevent duplicate messages (idempotency safe)
-        Index(
-            "uq_chat_messages_idempotency",
+        UniqueConstraint(
+            "session_id",
             "idempotency_key",
-            unique=True
+            name="uq_session_message_idempotency"
         ),
 
         # ✅ Safety
@@ -869,7 +2194,6 @@ class ChatMessage(Base):
             name="ck_tokens_non_negative"
         ),
     )
-
 # ═════════════════════════════════════════════════════════════════════════════
 # LEAD PIPELINE — Lead, LeadFlowEvent
 # ═════════════════════════════════════════════════════════════════════════════
@@ -877,6 +2201,13 @@ class Lead(Base):
     """
     A captured business lead (CRM-grade).
     Unique per (client_id, phone).
+
+    Fields added:
+    - flow_type          → which guided flow triggered this lead
+    - qualification_data → structured answers from guided flow
+    - business_category  → which business type captured this lead
+    - intent_type        → what user wanted (callback/pricing/demo)
+    - conversation_mode  → how lead was captured (guided/open/hybrid)
     """
 
     __tablename__ = "leads"
@@ -897,7 +2228,10 @@ class Lead(Base):
         index=True
     )
 
-    # 🔥 CORE DATA
+    # ─────────────────────────────────────────────────────────────
+    # CORE DATA
+    # ─────────────────────────────────────────────────────────────
+
     name: Mapped[str | None] = mapped_column(
         String(255),
         nullable=True
@@ -909,21 +2243,112 @@ class Lead(Base):
         index=True
     )
 
-    email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    email: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True
+    )
 
     requirement: Mapped[str | None] = mapped_column(
         Text,
         nullable=True
     )
 
-    # 🔥 SOURCE TRACKING
+    custom_fields: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False
+    )
+    # Flexible per business type
+    # anything that doesn't fit above fields goes here
+
+    # ─────────────────────────────────────────────────────────────
+    # GUIDED FLOW DATA (NEW)
+    # ─────────────────────────────────────────────────────────────
+
+    flow_type: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        index=True
+    )
+    # Which guided flow triggered this lead
+    # "property_search" / "appointment" / "admissions"
+    # "site_visit" / "doctor_search" / "fees" / "general"
+
+    qualification_data: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False
+    )
+    # Structured answers collected from guided flow steps
+    #
+    # Real estate example:
+    # {
+    #   "intent": "buy",
+    #   "property_type": "2BHK",
+    #   "budget": "30-50L",
+    #   "location": "Kakinada"
+    # }
+    #
+    # Hospital example:
+    # {
+    #   "department": "Cardiology",
+    #   "appointment_date": "2026-06-05",
+    #   "doctor_preference": "Dr. Ramesh"
+    # }
+    #
+    # Education example:
+    # {
+    #   "course": "B.Tech",
+    #   "intake": "2026",
+    #   "qualification": "Inter"
+    # }
+
+    # ─────────────────────────────────────────────────────────────
+    # BUSINESS CONTEXT (NEW)
+    # ─────────────────────────────────────────────────────────────
+
+    business_category: Mapped[BusinessCategory | None] = mapped_column(
+        Enum(BusinessCategory),
+        nullable=True,
+        index=True
+    )
+    # Which business type captured this lead
+    # real_estate / hospital / education / automobile etc.
+    # Denormalized from Client for fast CRM filtering
+
+    intent_type: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+        index=True
+    )
+    # What user wanted when lead was captured
+    # "callback" / "pricing" / "demo" /
+    # "appointment" / "site_visit" / "admission"
+
+    conversation_mode: Mapped[str | None] = mapped_column(
+        String(20),
+        nullable=True
+    )
+    # How lead was captured
+    # "guided"  → completed step by step flow
+    # "open"    → asked freely, intent detected
+    # "hybrid"  → mix of both
+
+    # ─────────────────────────────────────────────────────────────
+    # SOURCE TRACKING
+    # ─────────────────────────────────────────────────────────────
+
     source: Mapped[ChannelEnum] = mapped_column(
         Enum(ChannelEnum),
         default=ChannelEnum.web,
         nullable=False
     )
+    # web / whatsapp / telegram
 
-    # 🔥 CRM STATUS
+    # ─────────────────────────────────────────────────────────────
+    # CRM STATUS
+    # ─────────────────────────────────────────────────────────────
+
     status: Mapped[LeadStatus] = mapped_column(
         Enum(LeadStatus),
         default=LeadStatus.new,
@@ -931,32 +2356,66 @@ class Lead(Base):
         index=True
     )
 
-    # 🔥 NEW: repeat lead flag (optional but useful)
     is_repeat: Mapped[bool] = mapped_column(
         Boolean,
         default=False,
         nullable=False
     )
+    # True if same phone captured lead before
 
-    # 🔥 NEW: last interaction message
     last_message: Mapped[str | None] = mapped_column(
         Text,
         nullable=True
     )
-    # 🔥 AI LEAD INTELLIGENCE (NEW)
-    lead_type: Mapped[str | None] = mapped_column(
-        String(20),
+    # Last message user sent before lead was captured
+
+    # ─────────────────────────────────────────────────────────────
+    # AI LEAD INTELLIGENCE
+    # ─────────────────────────────────────────────────────────────
+
+    lead_type: Mapped[LeadType | None] = mapped_column(
+        Enum(LeadType),
         nullable=True,
         index=True
     )
+    # hot / warm / cold
+    # classified by LLM intent classifier
 
     lead_score: Mapped[int | None] = mapped_column(
         Integer,
         nullable=True,
         index=True
     )
+    # 0 to 100
+    # higher = more likely to convert
 
-    # 🔥 TIMESTAMPS
+    # ─────────────────────────────────────────────────────────────
+    # CRM ASSIGNMENT
+    # ─────────────────────────────────────────────────────────────
+
+    assigned_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # LANGUAGE
+    # ─────────────────────────────────────────────────────────────
+
+    preferred_language: Mapped[str | None] = mapped_column(
+        String(16),
+        nullable=True,
+        index=True
+    )
+    # Language user spoke in — detected by FastText
+    # "te" / "hi" / "ta" / "en" etc.
+
+    # ─────────────────────────────────────────────────────────────
+    # TIMESTAMPS
+    # ─────────────────────────────────────────────────────────────
+
     captured_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utcnow,
@@ -972,10 +2431,19 @@ class Lead(Base):
         index=True
     )
 
-    # 🔥 OPTIONAL NOTES
-    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # ─────────────────────────────────────────────────────────────
+    # NOTES
+    # ─────────────────────────────────────────────────────────────
 
-    # ── relationships ─────────────────────────────────────────────────────────
+    notes: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # RELATIONSHIPS
+    # ─────────────────────────────────────────────────────────────
+
     client: Mapped["Client"] = relationship(
         back_populates="leads",
         passive_deletes=True
@@ -989,23 +2457,63 @@ class Lead(Base):
         back_populates="lead"
     )
 
+    session: Mapped["ChatSession | None"] = relationship(
+        foreign_keys=[session_id]
+    )
+
+    assigned_user: Mapped["User | None"] = relationship(
+        foreign_keys=[assigned_user_id]
+    )
+
+    # ─────────────────────────────────────────────────────────────
+    # CONSTRAINTS & INDEXES
+    # ─────────────────────────────────────────────────────────────
+
     __table_args__ = (
-        # 🔥 UNIQUE (KEEP SAME)
+
         UniqueConstraint(
             "client_id",
             "phone",
             name="uq_leads_client_phone"
         ),
 
-        # 🔥 EXISTING INDEXES
+        CheckConstraint(
+            "lead_score IS NULL OR (lead_score >= 0 AND lead_score <= 100)",
+            name="ck_lead_score_range"
+        ),
+
+        CheckConstraint(
+            "conversation_mode IS NULL OR conversation_mode IN ('guided', 'open', 'hybrid')",
+            name="ck_lead_conversation_mode"
+        ),
+
+        # EXISTING INDEXES
         Index("ix_leads_phone", "phone"),
         Index("ix_leads_status", "status"),
-
-        # 🔥 NEW INDEXES (ADD THESE)
         Index("ix_leads_lead_type", "lead_type"),
         Index("ix_leads_lead_score", "lead_score"),
-    )
 
+        # NEW INDEXES
+        Index("ix_leads_flow_type", "flow_type"),
+        Index("ix_leads_intent_type", "intent_type"),
+        Index("ix_leads_business_category", "business_category"),
+
+        # 🔥 CRM dashboard fast filter
+        Index(
+            "ix_leads_client_category_status",
+            "client_id",
+            "business_category",
+            "status"
+        ),
+
+        # 🔥 Hot leads fast lookup
+        Index(
+            "ix_leads_client_type_score",
+            "client_id",
+            "lead_type",
+            "lead_score"
+        ),
+    )
 class LeadFlowEvent(Base):
     __tablename__ = "lead_flow_events"
 
@@ -1192,7 +2700,10 @@ class NotificationDelivery(Base):
         Integer, ForeignKey("leads.id", ondelete="SET NULL"), nullable=True, index=True
     )
     session_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("chat_sessions.id", ondelete="SET NULL"), nullable=True
+        String(36),
+        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
     )
 
     channel:     Mapped[NotificationChannel] = mapped_column(Enum(NotificationChannel), nullable=False)
@@ -1218,6 +2729,9 @@ class NotificationDelivery(Base):
     # ── relationships ─────────────────────────────────────────────────────────
     client: Mapped["Client"]      = relationship(back_populates="notification_deliveries", passive_deletes=True)
     lead:   Mapped["Lead | None"] = relationship(back_populates="notification_deliveries")
+    session: Mapped["ChatSession | None"] = relationship(
+        foreign_keys=[session_id]
+    )
 
     __table_args__ = (
         Index("ix_notif_status_sched", "status", "scheduled_at"),
@@ -1228,40 +2742,210 @@ class NotificationDelivery(Base):
 # ═════════════════════════════════════════════════════════════════════════════
 # REPORTING — Analytics
 # ═════════════════════════════════════════════════════════════════════════════
-
 class Analytics(Base):
     """
     Daily rolled-up metrics per client.
-    Safe for upsert: INSERT ... ON CONFLICT (client_id, date) DO UPDATE SET ...
-    Always set updated_at explicitly in raw SQL upserts (onupdate won't fire).
+
+    Safe for UPSERT:
+    INSERT ... ON CONFLICT (client_id, date)
+    DO UPDATE SET ...
+
+    NOTE:
+    When using raw SQL upserts,
+    updated_at must be set manually because
+    SQLAlchemy onupdate won't fire.
     """
+
     __tablename__ = "analytics"
 
-    id:        Mapped[int]  = mapped_column(Integer, primary_key=True)
-    client_id: Mapped[str]  = mapped_column(
-        String(36), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
+    # ─────────────────────────────────────────────
+    # IDENTITY
+    # ─────────────────────────────────────────────
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True
     )
-    date: Mapped[date] = mapped_column(Date, nullable=False)
 
-    total_chats:    Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    leads_captured: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    total_tokens:   Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    client_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
 
-    # Extended metrics.
-    avg_retrieval_ms:  Mapped[int]            = mapped_column(Integer, default=0, nullable=False)
-    intent_breakdowns: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    date: Mapped[date] = mapped_column(
+        Date,
+        nullable=False
+    )
 
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    # ─────────────────────────────────────────────
+    # CHAT METRICS
+    # ─────────────────────────────────────────────
+
+    total_chats: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    total_tokens: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    avg_retrieval_ms: Mapped[float] = mapped_column(
+        Float,
+        default=0.0,
+        nullable=False
+    )
+
+    # Example:
+    # {
+    #   "pricing": 25,
+    #   "admission": 12,
+    #   "appointment": 8
+    # }
+
+    intent_breakdowns: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────
+    # LEAD METRICS
+    # ─────────────────────────────────────────────
+
+    leads_captured: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────
+    # GUIDED FLOW METRICS
+    # ─────────────────────────────────────────────
+
+    flows_started: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    flows_completed: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    flows_abandoned: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    # %
+    # (completed leads / completed flows) * 100
+
+    flow_conversion_rate: Mapped[float] = mapped_column(
+        Float,
+        default=0.0,
+        nullable=False
+    )
+
+    # Average time taken to complete flow
+
+    avg_flow_completion_seconds: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    # ─────────────────────────────────────────────
+    # TIMESTAMPS
+    # ─────────────────────────────────────────────
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False
+    )
+
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+        nullable=False
     )
+    client: Mapped["Client"] = relationship(
+        back_populates="analytics",
+        passive_deletes=True
+    )
+    # ─────────────────────────────────────────────
+    # CONSTRAINTS
+    # ─────────────────────────────────────────────
 
     __table_args__ = (
-        UniqueConstraint("client_id", "date", name="uq_analytics_client_date"),
+
+        UniqueConstraint(
+            "client_id",
+            "date",
+            name="uq_analytics_client_date"
+        ),
+
+        CheckConstraint(
+            "total_chats >= 0",
+            name="ck_analytics_total_chats_non_negative"
+        ),
+
+        CheckConstraint(
+            "leads_captured >= 0",
+            name="ck_analytics_leads_non_negative"
+        ),
+
+        CheckConstraint(
+            "total_tokens >= 0",
+            name="ck_analytics_tokens_non_negative"
+        ),
+
+        CheckConstraint(
+            "avg_retrieval_ms >= 0",
+            name="ck_analytics_retrieval_non_negative"
+        ),
+
+        CheckConstraint(
+            "flows_started >= 0",
+            name="ck_analytics_flows_started_non_negative"
+        ),
+
+        CheckConstraint(
+            "flows_completed >= 0",
+            name="ck_analytics_flows_completed_non_negative"
+        ),
+
+        CheckConstraint(
+            "flows_abandoned >= 0",
+            name="ck_analytics_flows_abandoned_non_negative"
+        ),
+
+        CheckConstraint(
+            "flow_conversion_rate >= 0",
+            name="ck_analytics_flow_conversion_non_negative"
+        ),
+
+        CheckConstraint(
+            "avg_flow_completion_seconds >= 0",
+            name="ck_analytics_avg_flow_completion_non_negative"
+        ),
+
+        CheckConstraint(
+            "flow_conversion_rate <= 100",
+            name="ck_analytics_flow_conversion_max"
+        ),
     )
 
-
-from sqlalchemy import Index, ForeignKey
 
 class FailedJob(Base):
     __tablename__ = "failed_jobs"
@@ -1365,97 +3049,129 @@ class RateLimitLog(Base):
     )
 
     __table_args__ = (
-        Index("ix_rate_limit_lookup", "client_id", "ip_address", "window_start"),
-    )
+        Index(
+            "ix_rate_limit_lookup",
+            "client_id",
+            "ip_address",
+            "window_start"
+        ),
 
+        CheckConstraint(
+            "request_count >= 0",
+            name="ck_rate_limit_non_negative"
+        ),
+    )
 
 
 class WhatsAppIntegration(Base):
     __tablename__ = "whatsapp_integrations"
 
-    id = mapped_column(Integer, primary_key=True)
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True
+    )
 
-    client_id = mapped_column(
+    client_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("clients.id", ondelete="CASCADE"),
         nullable=False,
         index=True
     )
 
-    phone_number_id = mapped_column(
+    phone_number_id: Mapped[str] = mapped_column(
         String(255),
         nullable=False,
         unique=True
     )
 
-    whatsapp_business_account_id = mapped_column(
+    whatsapp_business_account_id: Mapped[str] = mapped_column(
         String(255),
         nullable=False
     )
 
-    business_phone_number = mapped_column(
+    business_phone_number: Mapped[str] = mapped_column(
         String(30),
         nullable=False
     )
 
-    encrypted_access_token = mapped_column(
+    encrypted_access_token: Mapped[str] = mapped_column(
         Text,
         nullable=False
     )
 
-    token_expires_at = mapped_column(
+    token_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True
     )
 
-    webhook_verify_token = mapped_column(
+    # 🔥 NEW
+    last_token_refresh_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    webhook_verify_token: Mapped[str | None] = mapped_column(
         String(255),
         nullable=True
     )
 
-    webhook_status = mapped_column(
+    webhook_status: Mapped[str] = mapped_column(
         String(50),
-        default="pending"
+        default="pending",
+        nullable=False
     )
 
-    business_name = mapped_column(
+    # 🔥 NEW
+    last_webhook_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    business_name: Mapped[str | None] = mapped_column(
         String(255),
         nullable=True
     )
 
-    display_name = mapped_column(
+    display_name: Mapped[str | None] = mapped_column(
         String(255),
         nullable=True
     )
 
-    # 🔥 NEW FIELD: where to send lead notifications (owner/admin)
-    owner_phone_number = mapped_column(
+    owner_phone_number: Mapped[str | None] = mapped_column(
         String(30),
         nullable=True,
         index=True
     )
 
-    # 🔥 OPTIONAL (FUTURE): support multiple admins
-    notification_numbers = mapped_column(
+    notification_numbers: Mapped[list[str]] = mapped_column(
         JSON,
         default=list,
         nullable=False
     )
 
-    is_active = mapped_column(
+    # 🔥 NEW
+    last_error: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    is_active: Mapped[bool] = mapped_column(
         Boolean,
-        default=True
+        default=True,
+        nullable=False
     )
 
-    created_at = mapped_column(
-        DateTime(timezone=True),
-        default=utcnow
-    )
-
-    updated_at = mapped_column(
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utcnow,
-        onupdate=utcnow
+        nullable=False
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+        nullable=False
     )
 
     client: Mapped["Client"] = relationship(
@@ -1464,70 +3180,137 @@ class WhatsAppIntegration(Base):
 
     __table_args__ = (
 
-        # ✅ Prevent same business number under same client
         UniqueConstraint(
             "client_id",
             "business_phone_number",
             name="uq_client_whatsapp_number"
         ),
 
-        # ✅ Fast webhook lookup
-        Index(
-            "ix_whatsapp_phone_number_id",
-            "phone_number_id"
-        ),
-
-        # 🔥 NEW: fast notification lookup
-        Index(
-            "ix_whatsapp_owner_phone",
-            "owner_phone_number"
-        ),
-
-        # ✅ Optional: enforce one WABA per client
         UniqueConstraint(
             "client_id",
             "whatsapp_business_account_id",
             name="uq_client_waba"
         ),
+
+        Index(
+            "ix_whatsapp_phone_number_id",
+            "phone_number_id"
+        ),
+
+        Index(
+            "ix_whatsapp_owner_phone",
+            "owner_phone_number"
+        ),
+
+        Index(
+            "ix_whatsapp_webhook_status",
+            "webhook_status"
+        ),
+
+        CheckConstraint(
+            "webhook_status IN ('pending', 'verified', 'failed', 'disabled')",
+            name="ck_whatsapp_webhook_status"
+        ),
     )
-
-
-
 class TelegramIntegration(Base):
     __tablename__ = "telegram_integrations"
 
-    id = mapped_column(Integer, primary_key=True)
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True
+    )
 
-    client_id = mapped_column(
+    client_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("clients.id", ondelete="CASCADE"),
         nullable=False,
         index=True
     )
 
-    encrypted_bot_token = mapped_column(Text, nullable=False)  # 🔐 secure
-    bot_username = mapped_column(String(255))
+    encrypted_bot_token: Mapped[str] = mapped_column(
+        Text,
+        nullable=False
+    )
 
-    # 🔥 NEW FIELD: store bot owner's Telegram chat_id
-    owner_chat_id = mapped_column(
+    bot_username: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True
+    )
+
+    # 🔥 NEW: Telegram bot id
+    bot_id: Mapped[str | None] = mapped_column(
         String(64),
         nullable=True,
         index=True
     )
 
-    is_active = mapped_column(Boolean, default=True)
+    # 🔥 Owner/Admin Telegram Chat ID
+    owner_chat_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True
+    )
 
-    created_at = mapped_column(DateTime(timezone=True), default=utcnow)
+    # 🔥 Health Monitoring
+    last_webhook_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    # 🔥 Error Tracking
+    last_error: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+        nullable=False
+    )
 
     client: Mapped["Client"] = relationship(
         back_populates="telegram_integrations"
     )
 
     __table_args__ = (
-        UniqueConstraint("client_id", "bot_username", name="uq_client_telegram_bot"),
 
-        Index("ix_telegram_bot_token", "encrypted_bot_token"),
+        UniqueConstraint(
+            "client_id",
+            "bot_username",
+            name="uq_client_telegram_bot"
+        ),
 
-        # 🔥 optional but useful for fast lookup
-        Index("ix_telegram_owner_chat_id", "owner_chat_id"),
+        Index(
+            "ix_telegram_bot_token",
+            "encrypted_bot_token"
+        ),
+
+        Index(
+            "ix_telegram_owner_chat_id",
+            "owner_chat_id"
+        ),
+
+        Index(
+            "ix_telegram_bot_id",
+            "bot_id"
+        ),
+
+        Index(
+            "ix_telegram_active",
+            "is_active"
+        ),
     )

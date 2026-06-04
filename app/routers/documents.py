@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, Up
 from fastapi.params import Param
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-
+from datetime import timedelta
 from app.core.dependencies import get_current_user
 from app.db.models import Client, Document, DocumentChunk, DocumentStatus, IngestionStatus, RoleEnum, User, utcnow, \
     IngestionJob
@@ -293,7 +293,195 @@ async def upload_document(
         job_id=job.id,
         status=job.status,
     )
+@router.post(
+    "/{document_id}/replace",
+    response_model=DocumentUploadResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def replace_document(
+    document_id: int,
+    file: UploadFile = File(...),
+    client_id: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> DocumentUploadResponse:
 
+    _require_owner_or_admin(user)
+
+    scoped_client_id = (
+        await _resolve_client_scope(db, user, client_id)
+        if user.role == RoleEnum.admin
+        else None
+    )
+
+    # --------------------------------------------------
+    # Fetch existing document
+    # --------------------------------------------------
+    doc = await _get_document_or_404(db, document_id)
+
+    _enforce_document_scope(
+        user,
+        doc,
+        scoped_client_id,
+    )
+
+    if doc.deleted_at is not None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found",
+        )
+
+    # --------------------------------------------------
+    # Validate filename
+    # --------------------------------------------------
+    if not file.filename:
+        raise HTTPException(
+            status_code=400,
+            detail="Filename is required.",
+        )
+
+    filename = file.filename.strip()
+
+    if len(filename) > 255:
+        raise HTTPException(
+            status_code=400,
+            detail="Filename too long.",
+        )
+
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File type '.{ext}' not allowed.",
+        )
+
+    # --------------------------------------------------
+    # Read file + hash
+    # --------------------------------------------------
+    import hashlib
+
+    hasher = hashlib.sha256()
+
+    chunks = []
+    total_size = 0
+
+    while True:
+        chunk = await file.read(1024 * 1024)
+
+        if not chunk:
+            break
+
+        total_size += len(chunk)
+
+        if total_size > MAX_FILE_SIZE_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail="File too large.",
+            )
+
+        hasher.update(chunk)
+        chunks.append(chunk)
+
+    if total_size == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="File is empty.",
+        )
+
+    content = b"".join(chunks)
+    file_hash = hasher.hexdigest()
+
+    # --------------------------------------------------
+    # Exact same file?
+    # --------------------------------------------------
+    if doc.file_hash == file_hash:
+        job = await get_latest_job(doc.id, db)
+
+        return DocumentUploadResponse(
+            document_id=doc.id,
+            job_id=job.id if job else None,
+            status=job.status if job else IngestionStatus.queued,
+        )
+
+    old_file_url = doc.file_url
+
+    try:
+
+        # --------------------------------------------------
+        # Upload replacement file
+        # --------------------------------------------------
+        class FileObj:
+            def read(self_inner):
+                return content
+
+        file_url = upload_file(
+            file_obj=FileObj(),
+            filename=f"{doc.client_id}/{filename}",
+        )
+
+        # --------------------------------------------------
+        # Update document
+        # --------------------------------------------------
+        doc.filename = filename
+        doc.file_type = ext
+        doc.file_hash = file_hash
+        doc.file_url = file_url
+        doc.status = DocumentStatus.pending
+
+        # --------------------------------------------------
+        # Create ingestion job
+        # --------------------------------------------------
+        # Content is changing → new version
+        doc.version += 1
+
+        job = await create_ingestion_job(
+            document_id=doc.id,
+            client_id=doc.client_id,
+            db=db,
+        )
+
+        await db.commit()
+
+        # --------------------------------------------------
+        # Optional cleanup of old file
+        # --------------------------------------------------
+        if old_file_url and old_file_url != file_url:
+            try:
+                await asyncio.to_thread(
+                    delete_file,
+                    old_file_url,
+                )
+            except Exception:
+                logger.exception(
+                    "old_file_cleanup_failed",
+                    extra={
+                        "document_id": doc.id,
+                    },
+                )
+
+        return DocumentUploadResponse(
+            document_id=doc.id,
+            job_id=job.id,
+            status=job.status,
+        )
+
+    except Exception as exc:
+        await db.rollback()
+
+        logger.exception(
+            "document_replace_failed",
+            extra={
+                "document_id": document_id,
+                "client_id": doc.client_id,
+                "error": str(exc),
+            },
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to replace document",
+        )
 @router.get("", response_model=DocumentListResponse)
 async def list_documents(
     skip: int = Query(default=0, ge=0),
@@ -526,13 +714,6 @@ async def get_document(
 
 
 
-@router.delete(
-    "/{document_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    response_class=Response,
-)
-
-# ✅ NEW (optional)
 
 @router.delete(
     "/{document_id}",
@@ -919,6 +1100,22 @@ async def retry_ingestion(
 
             return IngestionJobResponse.model_validate(new_job)
 
+        is_stale = (
+                latest_job.status in [
+            IngestionStatus.queued,
+            IngestionStatus.chunking,
+            IngestionStatus.embedding,
+            IngestionStatus.indexing,
+        ]
+                and latest_job.started_at is None
+        )
+
+        if is_stale:
+            latest_job.status = IngestionStatus.failed
+            latest_job.last_error = "Auto-failed stale ingestion job"
+
+            await db.commit()
+            await db.refresh(latest_job)
         # ─────────────────────────────────────────────
         # 🔴 Case 2: Active job exists → block retry
         # ─────────────────────────────────────────────

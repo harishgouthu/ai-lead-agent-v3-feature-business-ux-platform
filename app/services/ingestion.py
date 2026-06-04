@@ -720,9 +720,6 @@ async def create_ingestion_job(
     if existing_job:
         return existing_job
 
-    # 🔥 version increment
-    document.version += 1
-
     # ── Create job ─────────────────────────
     job = IngestionJob(
         document_id=document_id,
@@ -764,11 +761,8 @@ async def get_latest_job(
     db: AsyncSession,
 ) -> IngestionJob | None:
     """
-    ELITE+++ VERSION
+    Returns the most recent ingestion job for a document.
 
-    ✔ Returns latest valid ingestion job
-    ✔ Version-safe (aligned with latest document version)
-    ✔ Prefers completed jobs
     ✔ Deterministic ordering
     ✔ Timeout protected
     ✔ Production-safe logging
@@ -778,62 +772,34 @@ async def get_latest_job(
         raise ValueError("document_id is required")
 
     try:
-        # 🔴 STEP 1: Get latest document version
-        doc_result = await asyncio.wait_for(
-            db.execute(
-                select(Document.version)
-                .where(Document.id == document_id)
-            ),
-            timeout=5
-        )
-        doc_version = doc_result.scalar_one_or_none()
-
-        if doc_version is None:
-            return None
-
-        # 🔴 STEP 2: Get latest job aligned with version
         result = await asyncio.wait_for(
             db.execute(
                 select(IngestionJob)
                 .where(
-                    IngestionJob.document_id == document_id,
-                    IngestionJob.status != IngestionStatus.failed,
+                    IngestionJob.document_id == document_id
                 )
                 .order_by(
-                    IngestionJob.finished_at.desc().nullslast(),  # prefer completed
                     IngestionJob.queued_at.desc(),
                     IngestionJob.id.desc(),
                 )
-                .limit(3)  # 🔥 small buffer for safety
+                .limit(1)
             ),
-            timeout=5
+            timeout=5,
         )
 
-        jobs = result.scalars().all()
-
-        if not jobs:
-            return None
-
-        # 🔴 STEP 3: Return most relevant job (prefer latest valid)
-        for job in jobs:
-            # Prefer completed job
-            if job.status == IngestionStatus.done:
-                return job
-
-        # fallback: return newest in-progress
-        return jobs[0]
+        return result.scalar_one_or_none()
 
     except asyncio.TimeoutError:
         logger.error(
             "get_latest_job_timeout",
-            extra={"document_id": document_id}
+            extra={"document_id": document_id},
         )
         return None
 
     except Exception:
         logger.exception(
             "get_latest_job_failed",
-            extra={"document_id": document_id}
+            extra={"document_id": document_id},
         )
         return None
 
@@ -1284,6 +1250,20 @@ async def run_ingestion_job(
             except Exception:
                 logger.warning("temp_file_cleanup_failed")
 
+        if document.version > 1:
+            await db.execute(
+                update(DocumentChunk)
+                .where(
+                    DocumentChunk.document_id == document.id,
+                    DocumentChunk.deleted_at.is_(None),
+                    DocumentChunk.document_version < document.version,
+                )
+                .values(
+                    deleted_at=utcnow()
+                )
+            )
+
+            await db.flush()
         # ─────────────────────────────────────
         # 🔥 CHUNK BUILD + DEDUP
         # ─────────────────────────────────────
@@ -1440,15 +1420,6 @@ async def run_ingestion_job(
         # ─────────────────────────────────────
         job.status = IngestionStatus.indexing
         await db.flush()
-
-        await db.execute(
-            update(DocumentChunk)
-            .where(
-                DocumentChunk.document_id == job.document_id,
-                DocumentChunk.document_version < document.version
-            )
-            .values(deleted_at=utcnow())
-        )
 
         # ── SAFE VECTOR DELETE ───────────────
         try:

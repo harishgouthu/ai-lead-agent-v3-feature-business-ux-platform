@@ -34,4 +34,4 @@ numpy==1.26.4
 torch==2.4.1+cpu
 sentence-transformers==3.0.1
 transformers==4.44.2
-lingua-language-detector
+psycopg2-binary

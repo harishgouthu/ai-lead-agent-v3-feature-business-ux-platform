@@ -15,7 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
 from app.core.security import hash_api_key, hash_password_async
-from app.db.models import Client, RefreshToken, RoleEnum, User
+from app.db.models import (
+    Client,
+    RefreshToken,
+    RoleEnum,
+    User,
+    BusinessTemplate,
+    ChatFlowTemplate,
+)
 from app.db.session import get_db
 from app.schemas.client import ClientCreate, ClientListResponse, ClientResponse, ClientUpdate
 from app.services.email import email_service
@@ -62,7 +69,11 @@ async def _build_unique_slug(db: AsyncSession, company_name: str) -> str:
 
 
 
-@router.post("", response_model=dict, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=dict,
+    status_code=status.HTTP_201_CREATED,
+)
 async def create_client(
     payload: ClientCreate,
     db: AsyncSession = Depends(get_db),
@@ -70,15 +81,28 @@ async def create_client(
 ) -> dict:
     _require_admin(user)
 
-    slug = payload.slug or await _build_unique_slug(db, payload.name)
+    slug = payload.slug or await _build_unique_slug(
+        db,
+        payload.name,
+    )
 
     slug_exists = (
-        await db.execute(select(Client.id).where(Client.slug == slug))
+        await db.execute(
+            select(Client.id).where(
+                Client.slug == slug
+            )
+        )
     ).scalar_one_or_none()
-    if slug_exists:
-        raise HTTPException(status_code=409, detail="Client slug already exists.")
 
-    normalized_owner_email = payload.owner_email.strip().lower()
+    if slug_exists:
+        raise HTTPException(
+            status_code=409,
+            detail="Client slug already exists.",
+        )
+
+    normalized_owner_email = (
+        payload.owner_email.strip().lower()
+    )
 
     existing_owner = (
         await db.execute(
@@ -88,18 +112,46 @@ async def create_client(
             )
         )
     ).scalar_one_or_none()
+
     if existing_owner:
         raise HTTPException(
             status_code=409,
-            detail={"code": "OWNER_EMAIL_EXISTS", "message": "An owner with this email already exists."},
+            detail={
+                "code": "OWNER_EMAIL_EXISTS",
+                "message": (
+                    "An owner with this email already exists."
+                ),
+            },
         )
 
     api_key = secrets.token_urlsafe(32)
 
+    # --------------------------------------------------------------
+    # Load Business Template
+    # --------------------------------------------------------------
+
+    template = None
+
+    if payload.business_category:
+        template = (
+            await db.execute(
+                select(BusinessTemplate).where(
+                    BusinessTemplate.category
+                    == payload.business_category,
+                    BusinessTemplate.is_active.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+
+    # --------------------------------------------------------------
+    # Build Client
+    # --------------------------------------------------------------
 
     client = Client(
         name=payload.name,
         slug=slug,
+
+        # Existing config
         system_prompt=payload.system_prompt,
         bot_tone=payload.bot_tone,
         language=payload.language,
@@ -109,10 +161,132 @@ async def create_client(
         working_hours=payload.working_hours,
         notification_config=payload.notification_config,
         allowed_origins=payload.allowed_origins,
+
+        # Business profile
+        business_category=payload.business_category,
+        supported_languages=payload.supported_languages,
+
+        business_phone=payload.business_phone,
+        business_email=payload.business_email,
+
+        website_url=payload.website_url,
+        logo_url=payload.logo_url,
+
+        theme_color=payload.theme_color,
+
+        quick_actions=payload.quick_actions,
+
         api_key_hash=hash_api_key(api_key),
     )
+    # --------------------------------------------------------------
+    # Apply Template Defaults
+    # --------------------------------------------------------------
+
+    if template:
+
+        if not client.quick_actions:
+            client.quick_actions = (
+                template.quick_actions
+            )
+
+        if not client.required_lead_fields:
+            client.required_lead_fields = (
+                template.required_lead_fields
+            )
+
+        if not client.supported_languages:
+            client.supported_languages = (
+                template.supported_languages
+            )
+
+        if not client.system_prompt:
+            client.system_prompt = (
+                template.default_system_prompt
+            )
+
+        if client.bot_tone == "professional":
+            client.bot_tone = (
+                template.bot_tone
+            )
+
+        if (
+                client.fallback_message
+                == "Our team will contact you soon."
+        ):
+            client.fallback_message = (
+                template.fallback_message
+            )
+
     db.add(client)
+
     await db.flush()
+
+    # --------------------------------------------------------------
+    # Create Default Flow Template
+    # --------------------------------------------------------------
+
+    if (
+            template
+            and template.qualification_questions
+    ):
+        flow_template = ChatFlowTemplate(
+            client_id=client.id,
+
+            business_category=client.business_category,
+
+            flow_name=(
+                f"{client.business_category.value}_default_flow"
+            ),
+
+            display_name=template.display_name,
+
+            description=template.description,
+
+            flow_type=template.conversation_mode,
+
+            version=1,
+
+            priority=1,
+
+            trigger_quick_actions=template.quick_actions,
+
+            trigger_keywords=template.intent_keywords,
+
+            steps=template.qualification_questions,
+
+            total_steps=len(
+                template.qualification_questions
+            ),
+
+            greeting_message=template.greeting_message,
+
+            completion_message=(
+                template.post_lead_message
+            ),
+
+            fallback_message=(
+                template.fallback_message
+            ),
+
+            required_lead_fields=(
+                template.required_lead_fields
+            ),
+
+            supported_languages=(
+                template.supported_languages
+            ),
+
+            is_active=True,
+
+            is_system_template=False,
+        )
+
+        db.add(flow_template)
+
+        await db.flush()
+    # --------------------------------------------------------------
+    # Create Owner
+    # --------------------------------------------------------------
 
     owner = User(
         email=normalized_owner_email,
@@ -121,23 +295,43 @@ async def create_client(
         client_id=client.id,
         is_active=False,
     )
+
     db.add(owner)
 
     try:
         await db.commit()
+
     except IntegrityError:
         await db.rollback()
-        raise HTTPException(status_code=409, detail="Client slug or owner email conflict.") from None
+
+        raise HTTPException(
+            status_code=409,
+            detail="Client slug or owner email conflict.",
+        ) from None
 
     await db.refresh(client)
     await db.refresh(owner)
 
-    invite_token = create_invite_token(user_id=owner.id, client_id=client.id)
-    await email_service.send_owner_invite(
-        to_email=normalized_owner_email,
-        invite_token=invite_token,
-        tenant_name=payload.name,
+    # --------------------------------------------------------------
+    # Send Invite
+    # --------------------------------------------------------------
+
+    invite_token = create_invite_token(
+        user_id=owner.id,
+        client_id=client.id,
     )
+
+    try:
+        await email_service.send_owner_invite(
+            to_email=normalized_owner_email,
+            invite_token=invite_token,
+            tenant_name=payload.name,
+        )
+    except Exception as exc:
+        print(
+            f"Owner invite email failed for "
+            f"{normalized_owner_email}: {exc}"
+        )
 
     return {
         "client": ClientResponse.model_validate(client),
@@ -145,7 +339,6 @@ async def create_client(
         "owner_id": owner.id,
         "owner_email": owner.email,
     }
-
 
 @router.get("", response_model=ClientListResponse)
 async def list_clients(

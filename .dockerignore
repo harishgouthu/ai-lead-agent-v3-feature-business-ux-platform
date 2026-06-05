@@ -21,4 +21,4 @@ media/
 uploads/
 
 .pytest_cache/
-.DS_Store
+.DS_Store/app/services/chat_flow/

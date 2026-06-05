@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+from app.services.chat_flow.dynamic_source_definition_service import DynamicSourceDefinitionService
+from app.services.structured_option_extractor import StructuredOptionExtractor
+from app.services.structured_option_service import StructuredOptionService
+
 """
 ingestion.py — Document Ingestion Pipeline Service
 
@@ -505,8 +509,10 @@ def _parse_and_chunk(source_path):
     if not sections:
         sections = [("general", cleaned)]
 
-    all_chunks = []
-    seen_hashes = set()
+    all_chunks: list[
+        tuple[str, ContentTypeEnum]
+    ] = []
+    seen_hashes: set[str] = set()
 
     found_pricing = False
     found_contact = False
@@ -611,15 +617,34 @@ def _parse_and_chunk(source_path):
     # 🔥 CRITICAL CONTENT GUARANTEE (SAFE)
     # ─────────────────────────────────────
 
-    def safe_add(chunk, ctype):
-        normalized = " ".join(chunk.split())
+    def safe_add(
+            chunk: str,
+            ctype: ContentTypeEnum,
+    ) -> None:
+        """
+        Safely add a recovered chunk while preserving
+        deduplication guarantees.
+        """
+
+        normalized = " ".join(
+            chunk.split()
+        )
+
         chunk_hash = hashlib.sha256(
             f"{ctype.value}::{normalized}".encode()
         ).hexdigest()
 
-        if chunk_hash not in seen_hashes:
-            seen_hashes.add(chunk_hash)
-            all_chunks.append((chunk, ctype))
+        if chunk_hash in seen_hashes:
+            return
+
+        seen_hashes.add(chunk_hash)
+
+        all_chunks.append(
+            (
+                chunk,
+                ctype,
+            )
+        )
 
     # ✅ Pricing recovery (STRICT)
     if not found_pricing:
@@ -654,7 +679,9 @@ def _parse_and_chunk(source_path):
     # ─────────────────────────────────────
     # 🔥 FALLBACK (SAFE)
     # ─────────────────────────────────────
+
     if not all_chunks:
+
         fallback_chunks = chunk_text(
             cleaned,
             chunk_size=_CHUNK_SIZE,
@@ -662,19 +689,40 @@ def _parse_and_chunk(source_path):
         )
 
         for chunk in fallback_chunks:
-            chunk = " ".join(chunk.strip().split())
+
+            chunk = " ".join(
+                chunk.strip().split()
+            )
 
             if len(chunk.split()) < 10:
                 continue
+
             if len(chunk) < 40:
                 continue
 
-            all_chunks.append((chunk, ContentTypeEnum.general))
+            all_chunks.append(
+                (
+                    chunk,
+                    ContentTypeEnum.general,
+                )
+            )
 
     if not all_chunks:
-        raise ValueError("No valid chunks generated from document")
+        raise ValueError(
+            "No valid chunks generated from document"
+        )
 
-    return all_chunks
+    # ─────────────────────────────────────
+    # 🔥 REQUIRED FOR DYNAMIC SOURCES
+    # ─────────────────────────────────────
+
+    return {
+        "chunks": all_chunks,
+        "sections": sections,
+        "document_text": cleaned,
+        "chunk_count": len(all_chunks),
+        "section_count": len(sections),
+    }
 
 # ── Job management helpers ─────────────────────────────────────────────────────
 async def create_ingestion_job(
@@ -1240,10 +1288,52 @@ async def run_ingestion_job(
             source_path = Path(tmp.name)
 
         try:
-            chunk_texts = await asyncio.wait_for(
-                loop.run_in_executor(None, partial(_parse_and_chunk, source_path)),
+            parsed_result = await asyncio.wait_for(
+                loop.run_in_executor(
+                    None,
+                    partial(_parse_and_chunk, source_path)
+                ),
                 timeout=60
             )
+
+            chunk_texts = parsed_result["chunks"]
+            sections = parsed_result["sections"]
+            definitions = (
+                await DynamicSourceDefinitionService.get_active_definitions(
+                    db=db,
+                    client_id=document.client_id,
+                )
+            )
+
+            if definitions:
+
+                extracted_options = (
+                    StructuredOptionExtractor.extract(
+                        sections=sections,
+                        source_definitions=definitions,
+                    )
+                )
+
+                logger.info(
+                    "structured_options_extracted",
+                    extra={
+                        "document_id": document.id,
+                        "sources": len(extracted_options),
+                        "options": sum(
+                            len(v)
+                            for v in extracted_options.values()
+                        ),
+                    },
+                )
+
+                if extracted_options:
+                    await StructuredOptionService.replace_document_options(
+                        db=db,
+                        client_id=document.client_id,
+                        document_id=document.id,
+                        document_version=document.version,
+                        extracted_options=extracted_options,
+                    )
         finally:
             try:
                 os.remove(str(source_path))

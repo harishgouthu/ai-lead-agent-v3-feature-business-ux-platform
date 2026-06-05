@@ -458,6 +458,16 @@ class Client(Base):
         cascade="all, delete-orphan",
         passive_deletes=True
     )
+    structured_options: Mapped[list["ClientStructuredOption"]] = relationship(
+        passive_deletes=True,
+    )
+    dynamic_source_definitions: Mapped[
+        list["DynamicSourceDefinition"]
+    ] = relationship(
+        back_populates="client",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
     __table_args__ = (
         Index("ix_client_business_category", "business_category"),
     )
@@ -724,11 +734,363 @@ class RefreshToken(Base):
 # ═════════════════════════════════════════════════════════════════════════════
 # KNOWLEDGE — Document, DocumentChunk, IngestionJob
 # ═════════════════════════════════════════════════════════════════════════════
+class DynamicSourceDefinition(Base):
+    """
+    Defines a dynamic source that can be used inside
+    ChatFlowTemplate step definitions.
 
+    Example
+    -------
+    dynamic_source = "departments"
 
+    aliases:
+        Departments
+        Medical Departments
+        Specialties
 
+    Used by:
 
+    ChatFlowTemplate
+        ↓
+    StructuredOptionExtractor
+        ↓
+    ClientStructuredOption
+    """
 
+    __tablename__ = "dynamic_source_definitions"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+    )
+
+    # ─────────────────────────────────────────────
+    # TENANCY
+    # ─────────────────────────────────────────────
+
+    client_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    # NULL = system definition
+    # value = client-specific definition
+
+    # ─────────────────────────────────────────────
+    # SOURCE CONFIG
+    # ─────────────────────────────────────────────
+
+    source_key: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+        index=True,
+    )
+    # departments
+    # courses
+    # campuses
+    # insurance_plans
+
+    display_name: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    aliases: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False,
+    )
+
+    extraction_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False,
+    )
+
+    is_system: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+        index=True,
+    )
+
+    priority: Mapped[int] = mapped_column(
+        Integer,
+        default=100,
+        nullable=False,
+    )
+
+    # ─────────────────────────────────────────────
+    # SOFT DELETE
+    # ─────────────────────────────────────────────
+
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+        index=True,
+    )
+
+    # ─────────────────────────────────────────────
+    # TIMESTAMPS
+    # ─────────────────────────────────────────────
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+        nullable=False,
+    )
+
+    # ─────────────────────────────────────────────
+    # RELATIONSHIPS
+    # ─────────────────────────────────────────────
+
+    client: Mapped["Client | None"] = relationship(
+        back_populates="dynamic_source_definitions",
+        foreign_keys=[client_id],
+    )
+
+    # ─────────────────────────────────────────────
+    # CONSTRAINTS & INDEXES
+    # ─────────────────────────────────────────────
+
+    __table_args__ = (
+
+        CheckConstraint(
+            "length(source_key) > 0",
+            name="ck_dynamic_source_key_not_empty",
+        ),
+
+        CheckConstraint(
+            "priority >= 0",
+            name="ck_dynamic_source_priority_non_negative",
+        ),
+
+        # Client-specific definitions
+        Index(
+            "uq_dynamic_source_active",
+            "client_id",
+            "source_key",
+            unique=True,
+            postgresql_where=text(
+                "deleted_at IS NULL"
+            ),
+        ),
+
+        # System definitions
+        Index(
+            "uq_system_dynamic_source_active",
+            "source_key",
+            unique=True,
+            postgresql_where=text(
+                "deleted_at IS NULL "
+                "AND is_system = TRUE"
+            ),
+        ),
+
+        Index(
+            "ix_dynamic_source_lookup",
+            "source_key",
+            "deleted_at",
+        ),
+
+        Index(
+            "ix_dynamic_source_client_lookup",
+            "client_id",
+            "source_key",
+            "deleted_at",
+        ),
+
+        Index(
+            "ix_dynamic_source_enabled",
+            "extraction_enabled",
+            "deleted_at",
+        ),
+    )
+
+class ClientStructuredOption(Base):
+    """
+    Structured options extracted from client documents.
+
+    Used by guided chat flows to resolve dynamic_source values.
+
+    Examples
+    --------
+    departments:
+        Cardiology
+        Neurology
+
+    courses:
+        MBA
+        MCA
+
+    property_types:
+        2BHK
+        Villa
+
+    doctors:
+        Dr. Rao
+        Dr. Kumar
+    """
+
+    __tablename__ = "client_structured_options"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True,
+    )
+
+    # ─────────────────────────────────────────────
+    # OWNERSHIP
+    # ─────────────────────────────────────────────
+
+    client_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    # ─────────────────────────────────────────────
+    # OPTION DATA
+    # ─────────────────────────────────────────────
+
+    source_key: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+        index=True,
+    )
+    # departments
+    # courses
+    # doctors
+    # property_types
+    # services
+    # branches
+
+    option_value: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+    normalized_value: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        index=True,
+    )
+    confidence_score: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+    # Extraction confidence
+    # 0.0 → 1.0
+
+    # ─────────────────────────────────────────────
+    # SOURCE TRACKING
+    # ─────────────────────────────────────────────
+
+    source_document_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+
+    document_version: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+        index=True,
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False,
+        index=True,
+    )
+
+    # ─────────────────────────────────────────────
+    # TIMESTAMPS
+    # ─────────────────────────────────────────────
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+        nullable=False,
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+        index=True,
+    )
+    # ─────────────────────────────────────────────
+    # RELATIONSHIPS
+    # ─────────────────────────────────────────────
+
+    client: Mapped["Client"] = relationship(
+        back_populates="structured_options",
+        foreign_keys=[client_id],
+    )
+
+    document: Mapped["Document | None"] = relationship(
+        back_populates="structured_options",
+        foreign_keys=[source_document_id],
+    )
+
+    # ─────────────────────────────────────────────
+    # CONSTRAINTS & INDEXES
+    # ─────────────────────────────────────────────
+
+    __table_args__ = (
+
+        Index(
+            "uq_client_option_active",
+            "client_id",
+            "source_key",
+            "normalized_value",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL")
+        ),
+
+        CheckConstraint(
+            "confidence_score IS NULL OR "
+            "(confidence_score >= 0 AND confidence_score <= 1)",
+            name="ck_client_option_confidence"
+        ),
+
+        Index(
+            "ix_client_options_lookup",
+            "client_id",
+            "source_key",
+            "is_active",
+        ),
+
+        Index(
+            "ix_client_options_document",
+            "source_document_id",
+            "document_version",
+        ),
+
+        Index(
+            "ix_client_options_client_active",
+            "client_id",
+            "is_active",
+        ),
+    )
 class Document(Base):
     """
     A file uploaded by a client. The source-of-truth for the knowledge base.
@@ -822,7 +1184,11 @@ class Document(Base):
         passive_deletes=True
     )
 
-
+    structured_options: Mapped[list["ClientStructuredOption"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
     __table_args__ = (
 
         Index(
@@ -2067,13 +2433,23 @@ class ChatFlowTemplate(Base):
             name="ck_chat_flow_template_priority"
         ),
 
-        # One system template per business_category
+        # Prevent duplicate flow names within same scope
+        # Unique system flow per category
         Index(
-            "uq_system_template_per_category",
+            "uq_system_flow_template",
             "business_category",
-            "is_system_template",
+            "flow_name",
             unique=True,
-            postgresql_where=text("is_system_template = TRUE AND client_id IS NULL")
+            postgresql_where=text("client_id IS NULL")
+        ),
+
+        # Unique tenant flow name per tenant
+        Index(
+            "uq_tenant_flow_template",
+            "client_id",
+            "flow_name",
+            unique=True,
+            postgresql_where=text("client_id IS NOT NULL")
         ),
 
         # Fast lookup by tenant + category

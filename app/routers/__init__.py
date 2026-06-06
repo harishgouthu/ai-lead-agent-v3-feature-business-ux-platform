@@ -10,7 +10,7 @@ from app.routers.webhooks import router as webhooks_router
 from app.routers.telegram_webhook import router as telegram_webhook_router
 from app.routers.business_templates import router as business_templates_router
 from app.routers.languages import router as languages_router
-
+from app.routers.chat_flow_template import router as chat_flow_template_router
 __all__ = [
     "analytics_router",
     "auth_router",
@@ -24,4 +24,5 @@ __all__ = [
     "telegram_webhook_router",
     "business_templates_router",
     "languages_router",
+    "chat_flow_template_router"
 ]

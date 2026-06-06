@@ -89,7 +89,8 @@ async def create_client(
     slug_exists = (
         await db.execute(
             select(Client.id).where(
-                Client.slug == slug
+                Client.slug == slug,
+                Client.deleted_at.is_(None),
             )
         )
     ).scalar_one_or_none()
@@ -220,70 +221,120 @@ async def create_client(
     db.add(client)
 
     await db.flush()
+    selected_templates: list[
+        ChatFlowTemplate
+    ] = []
 
-    # --------------------------------------------------------------
-    # Create Default Flow Template
-    # --------------------------------------------------------------
+    if payload.selected_flow_template_ids:
 
-    if (
-            template
-            and template.qualification_questions
-    ):
-        flow_template = ChatFlowTemplate(
+        result = await db.execute(
+            select(ChatFlowTemplate)
+            .where(
+                ChatFlowTemplate.id.in_(
+                    payload.selected_flow_template_ids
+                ),
+                ChatFlowTemplate.business_category
+                == client.business_category,
+                ChatFlowTemplate.is_system_template.is_(True),
+                ChatFlowTemplate.is_active.is_(True),
+                ChatFlowTemplate.deleted_at.is_(None),
+            )
+        )
+
+        selected_templates = list(
+            result.scalars().all()
+        )
+
+        if len(selected_templates) != len(
+                set(payload.selected_flow_template_ids)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "One or more selected "
+                    "flow templates are invalid."
+                ),
+            )
+    for template_flow in selected_templates:
+        cloned_flow = ChatFlowTemplate(
             client_id=client.id,
 
-            business_category=client.business_category,
-
-            flow_name=(
-                f"{client.business_category.value}_default_flow"
+            business_category=(
+                template_flow.business_category
             ),
 
-            display_name=template.display_name,
+            flow_name=template_flow.flow_name,
 
-            description=template.description,
-
-            flow_type=template.conversation_mode,
+            flow_type=template_flow.flow_type,
 
             version=1,
 
-            priority=1,
-
-            trigger_quick_actions=template.quick_actions,
-
-            trigger_keywords=template.intent_keywords,
-
-            steps=template.qualification_questions,
-
-            total_steps=len(
-                template.qualification_questions
+            display_name=(
+                template_flow.display_name
             ),
 
-            greeting_message=template.greeting_message,
+            description=(
+                template_flow.description
+            ),
+
+            trigger_quick_actions=(
+                template_flow.trigger_quick_actions
+            ),
+
+            trigger_intent_types=(
+                template_flow.trigger_intent_types
+            ),
+
+            trigger_keywords=(
+                template_flow.trigger_keywords
+            ),
+
+            steps=template_flow.steps,
+
+            total_steps=(
+                template_flow.total_steps
+            ),
+
+            greeting_message=(
+                template_flow.greeting_message
+            ),
 
             completion_message=(
-                template.post_lead_message
+                template_flow.completion_message
             ),
 
             fallback_message=(
-                template.fallback_message
+                template_flow.fallback_message
+            ),
+
+            auto_trigger_lead_capture=(
+                template_flow.auto_trigger_lead_capture
             ),
 
             required_lead_fields=(
-                template.required_lead_fields
+                template_flow.required_lead_fields
             ),
 
             supported_languages=(
-                template.supported_languages
+                template_flow.supported_languages
+            ),
+
+            priority=(
+                template_flow.priority
             ),
 
             is_active=True,
 
             is_system_template=False,
+
+            is_recommended=(
+                template_flow.is_recommended
+            ),
         )
 
-        db.add(flow_template)
+        db.add(cloned_flow)
 
-        await db.flush()
+    await db.flush()
     # --------------------------------------------------------------
     # Create Owner
     # --------------------------------------------------------------
@@ -327,10 +378,13 @@ async def create_client(
             invite_token=invite_token,
             tenant_name=payload.name,
         )
-    except Exception as exc:
-        print(
-            f"Owner invite email failed for "
-            f"{normalized_owner_email}: {exc}"
+    except Exception:
+        logger.exception(
+            "owner_invite_email_failed",
+            extra={
+                "client_id": client.id,
+                "owner_email": owner.email,
+            },
         )
 
     return {

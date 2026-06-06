@@ -32,6 +32,7 @@ from app.routers import (
     webhooks_router,
     telegram_webhook_router,
     business_templates_router,
+    chat_flow_template_router,
     languages_router,
 )
 
@@ -519,6 +520,7 @@ def create_app() -> FastAPI:
     app.include_router(telegram_webhook_router, prefix="/api/v1")
     app.include_router(business_templates_router, prefix="/api/v1")
     app.include_router(languages_router, prefix="/api/v1")
+    app.include_router(chat_flow_template_router, prefix="/api/v1")
 
     return app
 

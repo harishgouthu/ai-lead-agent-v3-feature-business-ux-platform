@@ -234,9 +234,7 @@ class Client(Base):
 
     slug: Mapped[str] = mapped_column(
         String(255),
-        unique=True,
-        index=True,
-        nullable=False
+        nullable=False,
     )
 
     # ─────────────────────────────────────────────────────────────
@@ -403,7 +401,12 @@ class Client(Base):
         onupdate=utcnow,
         nullable=False
     )
-
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+        index=True,
+    )
     # ─────────────────────────────────────────────────────────────
     # RELATIONSHIPS
     # ─────────────────────────────────────────────────────────────
@@ -469,7 +472,26 @@ class Client(Base):
         passive_deletes=True,
     )
     __table_args__ = (
-        Index("ix_client_business_category", "business_category"),
+
+        Index(
+            "uq_client_slug_active",
+            "slug",
+            unique=True,
+            postgresql_where=text(
+                "deleted_at IS NULL"
+            ),
+        ),
+
+        Index(
+            "ix_client_business_category",
+            "business_category",
+        ),
+
+        Index(
+            "ix_client_active_lookup",
+            "is_active",
+            "deleted_at",
+        ),
     )
 
 

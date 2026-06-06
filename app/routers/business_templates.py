@@ -54,7 +54,8 @@ async def get_business_categories(
                 BusinessTemplate.display_name,
             )
             .where(
-                BusinessTemplate.is_active.is_(True)
+                BusinessTemplate.is_active.is_(True),
+                BusinessTemplate.deleted_at.is_(None),
             )
             .order_by(
                 BusinessTemplate.display_name
@@ -90,6 +91,7 @@ async def get_business_template(
             .where(
                 BusinessTemplate.category == category,
                 BusinessTemplate.is_active.is_(True),
+                BusinessTemplate.deleted_at.is_(None),
             )
         )
     ).scalar_one_or_none()

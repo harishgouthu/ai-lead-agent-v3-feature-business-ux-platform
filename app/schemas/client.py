@@ -68,7 +68,9 @@ class ClientCreate(BaseModel):
         default_factory=list
     )
 
-
+    selected_flow_template_ids: list[int] = Field(
+        default_factory=list
+    )
 
     model_config = ConfigDict(
         extra="forbid",
@@ -111,7 +113,7 @@ class ClientUpdate(BaseModel):
     theme_color: str | None = None
 
     quick_actions: list[str] | None = None
-
+    selected_flow_template_ids: list[int] | None = None
     model_config = ConfigDict(
         extra="forbid",
         str_strip_whitespace=True
@@ -156,7 +158,7 @@ class ClientResponse(BaseModel):
 
     created_at: datetime
     updated_at: datetime
-
+    deleted_at: datetime | None = None
     model_config = ConfigDict(
         from_attributes=True
     )

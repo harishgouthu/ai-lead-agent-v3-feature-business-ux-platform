@@ -2384,7 +2384,16 @@ class ChatFlowTemplate(Base):
     )
     # True  → created by admin, shared across tenants
     # False → created by specific tenant
+    # ─────────────────────────────────────────────────────────────
+    # UI RECOMMENDATION
+    # ─────────────────────────────────────────────────────────────
 
+    is_recommended: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utcnow,
@@ -2397,7 +2406,12 @@ class ChatFlowTemplate(Base):
         onupdate=utcnow,
         nullable=False
     )
-
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+        index=True,
+    )
     # ─────────────────────────────────────────────────────────────
     # RELATIONSHIPS
     # ─────────────────────────────────────────────────────────────
@@ -2432,6 +2446,10 @@ class ChatFlowTemplate(Base):
             "priority >= 1 AND priority <= 10",
             name="ck_chat_flow_template_priority"
         ),
+        CheckConstraint(
+            "version >= 1",
+            name="ck_chat_flow_template_version"
+        ),
 
         # Prevent duplicate flow names within same scope
         # Unique system flow per category
@@ -2440,7 +2458,10 @@ class ChatFlowTemplate(Base):
             "business_category",
             "flow_name",
             unique=True,
-            postgresql_where=text("client_id IS NULL")
+            postgresql_where=text(
+                "client_id IS NULL "
+                "AND deleted_at IS NULL"
+            )
         ),
 
         # Unique tenant flow name per tenant
@@ -2449,7 +2470,10 @@ class ChatFlowTemplate(Base):
             "client_id",
             "flow_name",
             unique=True,
-            postgresql_where=text("client_id IS NOT NULL")
+            postgresql_where=text(
+                "client_id IS NOT NULL "
+                "AND deleted_at IS NULL"
+            )
         ),
 
         # Fast lookup by tenant + category
@@ -2457,7 +2481,8 @@ class ChatFlowTemplate(Base):
             "ix_flow_template_client_category",
             "client_id",
             "business_category",
-            "is_active"
+            "is_active",
+            "deleted_at",
         ),
 
         # Fast trigger matching
@@ -2465,7 +2490,8 @@ class ChatFlowTemplate(Base):
             "ix_flow_template_category_active",
             "business_category",
             "is_active",
-            "priority"
+            "deleted_at",
+            "priority",
         ),
     )
 class ChatMessage(Base):

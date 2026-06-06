@@ -14,6 +14,7 @@ from app.db.models import (
 
 from app.seeds.business_templates import BUSINESS_TEMPLATE_SEEDS
 from app.seeds.chat_flow_templates import CHAT_FLOW_TEMPLATE_SEEDS
+from app.seeds.dynamic_source_definitions import seed_dynamic_source_definitions, sync_dynamic_sources_from_flows
 
 logger = logging.getLogger(__name__)
 
@@ -278,8 +279,10 @@ async def run_seeds() -> None:
     async with AsyncSessionLocal() as session:
 
         try:
+            await seed_dynamic_source_definitions(session)
             await seed_business_templates(session)
             await seed_chat_flow_templates(session)
+            await sync_dynamic_sources_from_flows(session)
 
             await session.commit()
 

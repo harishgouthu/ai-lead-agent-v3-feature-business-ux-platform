@@ -149,7 +149,8 @@ class StructuredOptionService:
 
                 created_count += 1
 
-        await db.flush()
+        if created_count:
+            await db.flush()
 
         return created_count
 
@@ -238,7 +239,9 @@ class StructuredOptionService:
         for a dynamic source.
         """
 
-        source_key = source_key.strip().lower()
+        source_key = StructuredOptionService._normalize_source_key(
+            source_key
+        )
 
         stmt = (
             select(

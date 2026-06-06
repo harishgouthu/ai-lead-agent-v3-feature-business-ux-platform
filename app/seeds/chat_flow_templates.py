@@ -42,8 +42,8 @@ CHAT_FLOW_TEMPLATE_SEEDS = [
 
         "steps": [
             {
-                "step": 1,
-                "field": "intent",
+                "step_number": 1,
+                "field_name": "intent",
                 "question_key": "real_estate_intent",
                 "required": True,
                 "options": [
@@ -53,8 +53,8 @@ CHAT_FLOW_TEMPLATE_SEEDS = [
                 ],
             },
             {
-                "step": 2,
-                "field": "property_type",
+                "step_number": 2,
+                "field_name": "property_type",
                 "question_key": "real_estate_property_type",
                 "required": True,
                 "options": [
@@ -65,14 +65,14 @@ CHAT_FLOW_TEMPLATE_SEEDS = [
                 ],
             },
             {
-                "step": 3,
-                "field": "budget",
+                "step_number": 3,
+                "field_name": "budget",
                 "question_key": "real_estate_budget",
                 "required": True,
             },
             {
-                "step": 4,
-                "field": "location",
+                "step_number": 4,
+                "field_name": "location",
                 "question_key": "real_estate_location",
                 "required": True,
             },
@@ -147,22 +147,22 @@ CHAT_FLOW_TEMPLATE_SEEDS = [
 
         "steps": [
             {
-                "step": 1,
-                "field": "department",
+                "step_number": 1,
+                "field_name": "department",
                 "question_key": "hospital_department",
                 "required": True,
                 "input_type": "select",
                 "dynamic_source": "departments",
             },
             {
-                "step": 2,
-                "field": "doctor_preference",
+                "step_number": 2,
+                "field_name": "doctor_preference",
                 "question_key": "hospital_doctor_preference",
                 "required": False,
             },
             {
-                "step": 3,
-                "field": "appointment_date",
+                "step_number": 3,
+                "field_name": "appointment_date",
                 "question_key": "hospital_appointment_date",
                 "required": True,
             },
@@ -238,22 +238,22 @@ CHAT_FLOW_TEMPLATE_SEEDS = [
 
         "steps": [
             {
-                "step": 1,
-                "field": "course",
+                "step_number": 1,
+                "field_name": "course",
                 "question_key": "education_course",
                 "required": True,
                 "input_type": "select",
                 "dynamic_source": "courses",
             },
             {
-                "step": 2,
-                "field": "qualification",
+                "step_number": 2,
+                "field_name":"qualification",
                 "question_key": "education_qualification",
                 "required": True,
             },
             {
-                "step": 3,
-                "field": "intake",
+                "step_number": 3,
+                "field_name": "intake",
                 "question_key": "education_intake",
                 "required": True,
                 "options": [

@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 from app.services.chat_flow.dynamic_option_service import (
     DynamicOptionService,
@@ -40,8 +44,8 @@ class FlowEngine:
     @staticmethod
     def _build_flow_step(raw_step: dict) -> FlowStep:
         return FlowStep(
-            step_number=raw_step["step"],
-            field_name=raw_step["field"],
+            step_number=raw_step["step_number"],
+            field_name=raw_step["field_name"],
             question_key=raw_step["question_key"],
             required=raw_step.get("required", True),
             options=raw_step.get("options", []),
@@ -171,8 +175,8 @@ class FlowEngine:
 
         step_history.append(
             {
-                "step": step.step_number,
-                "field": step.field_name,
+                "step_number": step.step_number,
+                "field_name": step.field_name,
                 "question_key": step.question_key,
                 "answer": answer,
             }
@@ -263,7 +267,7 @@ class FlowEngine:
             answer: str,
             allowed_options: list[str] | None = None,
     ) -> None:
-        if step.required and not answer:
+        if step.required and not answer.strip():
             raise StepRequiredError(
                 step.field_name,
             )
@@ -299,7 +303,11 @@ class FlowEngine:
         """
 
         if step.options:
-            return step.options
+            return [
+                str(v).strip()
+                for v in step.options
+                if str(v).strip()
+            ]
 
         if not step.dynamic_source:
             return []
@@ -312,10 +320,31 @@ class FlowEngine:
             )
 
         except DynamicOptionSourceError:
+            logger.warning(
+                "Dynamic source missing",
+                extra={
+                    "source_key": step.dynamic_source,
+                    "client_id": client_id,
+                },
+            )
             return []
 
         except DynamicOptionResolutionError:
+            logger.exception(
+                "Dynamic source resolution failed",
+                extra={
+                    "source_key": step.dynamic_source,
+                    "client_id": client_id,
+                },
+            )
             return []
 
         except Exception:
+            logger.exception(
+                "Unexpected dynamic option error",
+                extra={
+                    "source_key": step.dynamic_source,
+                    "client_id": client_id,
+                },
+            )
             return []

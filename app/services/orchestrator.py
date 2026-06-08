@@ -8,6 +8,10 @@ from typing import Any
 from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services.chat_flow.flow_engine import FlowEngine
+from app.services.chat_flow.flow_resolver import FlowResolver
+from app.services.chat_flow.flow_session_service import FlowSessionService
 # from app.agents.intent import IntentResult, classify_intent
 from app.services.intent.classifier import (
     semantic_classify_intent,
@@ -25,7 +29,7 @@ from app.db.models import (
     LeadCaptureMode,
     LeadFSMState,
     MessageRole,
-   TelegramIntegration,
+    TelegramIntegration, LeadType,
 )
 from app.db.session import AsyncSessionLocal
 from app.schemas.chat import ChatResponse
@@ -2727,7 +2731,34 @@ async def process_chat_message(
                 "chat_user_message_persisted",
                 extra={"client_id": client_id, "session_id": session_id, "message_id": int(user_message.id)},
             )
+            # ---------------- FLOW SESSION CHECK ----------------
 
+            active_flow = await FlowSessionService.get_active_flow_session(
+                db=db,
+                session_id=session_id,
+            )
+
+            if active_flow:
+                return await FlowEngine.process_answer(
+                    db=db,
+                    flow_session=active_flow,
+                    answer=clean_message,
+                )
+
+            # ---------------- FLOW RESOLUTION ----------------
+
+            flow_match = await FlowResolver.resolve(
+                db=db,
+                client_id=client_id,
+                message=clean_message,
+            )
+
+            if flow_match:
+                return await FlowEngine.start_flow(
+                    db=db,
+                    session_id=session_id,
+                    flow_template=flow_match.flow,
+                )
             # ---------------- INTENT ----------------
             # raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
             intent_result = await semantic_classify_intent(
@@ -2813,11 +2844,11 @@ async def process_chat_message(
             context_data["lead_score"] = lead_score
 
             if lead_score >= 80:
-                context_data["lead_type"] = "HOT"
+                context_data["lead_type"] = LeadType.hot
             elif lead_score >= 50:
-                context_data["lead_type"] = "WARM"
+                context_data["lead_type"] = LeadType.warm
             else:
-                context_data["lead_type"] = "COLD"
+                context_data["lead_type"] = LeadType.cold
 
             # 🔥 OPTIONAL (helps analytics later)
             context_data["last_intent"] = final_intent
@@ -3214,6 +3245,20 @@ async def process_chat_message(
 
                         existing_lead.lead_type = context_data.get("lead_type")
                         existing_lead.lead_score = context_data.get("lead_score")
+                        existing_lead.business_category = client.business_category
+                        existing_lead.intent_type = final_intent
+                        existing_lead.preferred_language = context_data.get(
+                            "conversation_language"
+                        )
+                        existing_lead.flow_type = context_data.get("flow_type")
+                        existing_lead.qualification_data = context_data.get(
+                            "qualification_data",
+                            {}
+                        )
+                        existing_lead.conversation_mode = context_data.get(
+                            "conversation_mode",
+                            "open"
+                        )
 
                         logger.info(
                             "existing_lead_updated",
@@ -3236,6 +3281,20 @@ async def process_chat_message(
                         last_message=requirement,
                         lead_type=context_data.get("lead_type"),
                         lead_score=context_data.get("lead_score"),
+                        business_category=client.business_category,
+                        intent_type=final_intent,
+                        preferred_language=context_data.get(
+                            "conversation_language"
+                        ),
+                        flow_type=context_data.get("flow_type"),
+                        qualification_data=context_data.get(
+                            "qualification_data",
+                            {}
+                        ),
+                        conversation_mode=context_data.get(
+                            "conversation_mode",
+                            "open"
+                        ),
                     )
 
                     db.add(new_lead)
@@ -3261,6 +3320,20 @@ async def process_chat_message(
                         last_message=requirement,
                         lead_type=context_data.get("lead_type"),
                         lead_score=context_data.get("lead_score"),
+                        business_category=client.business_category,
+                        intent_type=final_intent,
+                        preferred_language=context_data.get(
+                            "conversation_language"
+                        ),
+                        flow_type=context_data.get("flow_type"),
+                        qualification_data=context_data.get(
+                            "qualification_data",
+                            {}
+                        ),
+                        conversation_mode=context_data.get(
+                            "conversation_mode",
+                            "open"
+                        ),
                     )
 
                     stmt = stmt.on_conflict_do_update(
@@ -3271,8 +3344,28 @@ async def process_chat_message(
                             "last_message": requirement,
                             "is_repeat": True,
                             "updated_at": func.now(),
+
                             "lead_type": context_data.get("lead_type"),
                             "lead_score": context_data.get("lead_score"),
+
+                            "business_category": client.business_category,
+                            "intent_type": final_intent,
+
+                            "preferred_language": context_data.get(
+                                "conversation_language"
+                            ),
+
+                            "flow_type": context_data.get("flow_type"),
+
+                            "qualification_data": context_data.get(
+                                "qualification_data",
+                                {}
+                            ),
+
+                            "conversation_mode": context_data.get(
+                                "conversation_mode",
+                                "open"
+                            ),
                         },
                     )
 
@@ -3345,11 +3438,20 @@ async def process_chat_message(
                     if owner_chat_id and token:
                         telegram = get_telegram_service(token)
 
-                        # ✅ UPDATED
-                        lead_type = context_data.get("lead_type", "UNKNOWN")
+                        lead_type = context_data.get("lead_type")
 
-                        tag = "♻️ Existing Lead" if existing_lead else "🔥 New Lead"
-                        tag = f"{tag} ({lead_type.upper()})"
+                        if isinstance(lead_type, LeadType):
+                            lead_type_text = lead_type.value.upper()
+                        else:
+                            lead_type_text = "UNKNOWN"
+
+                        tag = (
+                            "♻️ Existing Lead"
+                            if existing_lead
+                            else "🔥 New Lead"
+                        )
+
+                        tag = f"{tag} ({lead_type_text})"
 
                         # ✅ UPDATED
                         lead_message = (

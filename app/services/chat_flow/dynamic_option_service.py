@@ -83,7 +83,7 @@ class DynamicOptionService:
             ) from exc
 
     @staticmethod
-    async def has_options(cls,
+    async def has_options(
         db: AsyncSession,
         *,
         client_id: str,
@@ -93,7 +93,7 @@ class DynamicOptionService:
         Returns True if source contains options.
         """
 
-        options = await cls.get_options(
+        options = await DynamicOptionService.get_options(
             db=db,
             client_id=client_id,
             source_key=source_key,

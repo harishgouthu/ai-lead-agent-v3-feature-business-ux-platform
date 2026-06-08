@@ -174,7 +174,7 @@ class FlowResolver:
                 best_flow = flow
                 best_keyword_count = max(len(keywords), 1)
 
-        if not best_flow:
+        if not best_flow or best_score == 0:
             return None
 
         return FlowResolutionResult(

@@ -720,7 +720,11 @@ class BusinessTemplate(Base):
         onupdate=utcnow,
         nullable=False
     )
-
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True
+    )
     # ─────────────────────────────────────────────────────────────
     # CONSTRAINTS
     # ─────────────────────────────────────────────────────────────
@@ -738,6 +742,11 @@ class BusinessTemplate(Base):
             "ix_business_template_category_active",
             "category",
             "is_active"
+        ),
+        Index(
+            "ix_business_template_active_deleted",
+            "is_active",
+            "deleted_at"
         ),
     )
 class RefreshToken(Base):

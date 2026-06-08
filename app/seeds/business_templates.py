@@ -10,15 +10,18 @@ BUSINESS_TEMPLATE_SEEDS = [
         "display_name": "Real Estate",
 
         "description":
-            "Property sales, rentals, plots, villas and real estate enquiries.",
+            "Property search, pricing, site visits, loans and real estate enquiries.",
 
         "conversation_mode": "hybrid",
 
         "quick_actions": [
-            "Buy Property",
-            "Sell Property",
-            "Rent Property",
+            "Available Properties",
+            "Price Details",
             "Book Site Visit",
+            "Location Details",
+            "Loan Assistance",
+            "Project Brochure",
+            "Talk To Agent",
         ],
 
         "greeting_message": "greeting_real_estate",
@@ -35,17 +38,30 @@ BUSINESS_TEMPLATE_SEEDS = [
         "qualification_questions": [],
 
         "intent_keywords": [
-            "buy",
-            "sell",
-            "rent",
-            "property",
-            "apartment",
-            "villa",
-            "plot",
-            "commercial",
-            "site visit",
-            "real estate",
-        ],
+                "buy",
+                "sell",
+                "rent",
+                "property",
+                "apartment",
+                "villa",
+                "plot",
+                "commercial",
+                "site visit",
+                "real estate",
+                "price",
+                "loan",
+                "brochure",
+                "location",
+                "investment",
+                "flat",
+                "2bhk",
+                "3bhk",
+                "flat",
+                "independent house",
+                "gated community",
+                "farm land",
+                "resale",
+            ],
 
         "required_lead_fields": [
             "name",
@@ -86,13 +102,16 @@ BUSINESS_TEMPLATE_SEEDS = [
         "display_name": "Hospital",
 
         "description":
-            "Hospital appointments, doctors and healthcare enquiries.",
+            "Appointments, doctor search, lab tests, health packages and healthcare support.",
 
         "conversation_mode": "hybrid",
 
         "quick_actions": [
             "Book Appointment",
             "Find Doctor",
+            "Lab Tests",
+            "Health Packages",
+            "Insurance Help",
             "Departments",
             "Emergency Contact",
         ],
@@ -122,12 +141,22 @@ BUSINESS_TEMPLATE_SEEDS = [
             "emergency",
             "checkup",
             "medical",
+            "lab",
+            "blood test",
+            "scan",
+            "insurance",
+            "cashless",
+            "health package",
+            "op",
+            "outpatient",
+            "icu",
+            "cardiology",
+            "orthopedic",
         ],
 
         "required_lead_fields": [
             "name",
             "phone",
-            "department",
         ],
 
         "supported_languages": [
@@ -164,15 +193,19 @@ BUSINESS_TEMPLATE_SEEDS = [
         "display_name": "Education",
 
         "description":
-            "Course admissions, educational counselling and student enquiries.",
+            "Admissions, courses, fees, scholarships, placements and student support enquiries.",
 
         "conversation_mode": "hybrid",
 
         "quick_actions": [
             "Admissions",
             "Courses",
-            "Fees",
+            "Fee Structure",
+            "Scholarships",
             "Placements",
+            "Hostel",
+            "Bus Facility",
+            "Talk To Counselor",
         ],
 
         "greeting_message":
@@ -190,16 +223,29 @@ BUSINESS_TEMPLATE_SEEDS = [
         "qualification_questions": [],
 
         "intent_keywords": [
-            "admission",
-            "course",
-            "college",
-            "university",
-            "education",
-            "fees",
-            "training",
-            "placement",
-            "scholarship",
-            "apply",
+                "admission",
+                "course",
+                "college",
+                "university",
+                "education",
+                "fees",
+                "training",
+                "placement",
+                "scholarship",
+                "apply",
+                "hostel",
+                "transport",
+                "bus",
+                "counselling",
+                "counselor",
+                "seat",
+                "career",
+                "intermediate",
+                "btech",
+                "mba",
+                "mca",
+                "diploma",
+                "degree",
         ],
 
         "required_lead_fields": [

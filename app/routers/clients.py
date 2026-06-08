@@ -3,7 +3,9 @@ from __future__ import annotations
 """
 clients.py — Tenant (Client) Management Router
 """
+import logging
 
+logger = logging.getLogger(__name__)
 import re
 import secrets
 
@@ -104,26 +106,6 @@ async def create_client(
     normalized_owner_email = (
         payload.owner_email.strip().lower()
     )
-
-    existing_owner = (
-        await db.execute(
-            select(User).where(
-                User.email == normalized_owner_email,
-                User.role == RoleEnum.owner,
-            )
-        )
-    ).scalar_one_or_none()
-
-    if existing_owner:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "OWNER_EMAIL_EXISTS",
-                "message": (
-                    "An owner with this email already exists."
-                ),
-            },
-        )
 
     api_key = secrets.token_urlsafe(32)
 

@@ -120,11 +120,50 @@ async def seed_business_templates(session) -> None:
 # ============================================================================
 # CHAT FLOW TEMPLATE SEEDER
 # ============================================================================
-
 async def seed_chat_flow_templates(session) -> None:
     logger.info("Seeding chat flow templates...")
 
-    for seed in CHAT_FLOW_TEMPLATE_SEEDS:
+    for idx, seed in enumerate(
+        CHAT_FLOW_TEMPLATE_SEEDS
+    ):
+
+        # ==================================================
+        # DEBUGGING
+        # ==================================================
+
+        logger.info(
+            "Processing flow index=%s type=%s",
+            idx,
+            type(seed).__name__,
+        )
+
+        if not isinstance(seed, dict):
+
+            logger.error(
+                "Invalid flow at index=%s",
+                idx,
+            )
+
+            logger.error(
+                "Flow value: %s",
+                repr(seed),
+            )
+
+            raise TypeError(
+                f"Flow at index {idx} is "
+                f"{type(seed).__name__}, "
+                f"expected dict."
+            )
+
+        logger.info(
+            "Flow name=%s category=%s",
+            seed.get("flow_name"),
+            seed.get("business_category"),
+        )
+
+        # ==================================================
+        # NORMAL PROCESSING
+        # ==================================================
 
         category = BusinessCategory(
             seed["business_category"]
@@ -133,26 +172,36 @@ async def seed_chat_flow_templates(session) -> None:
         result = await session.execute(
             select(ChatFlowTemplate).where(
                 ChatFlowTemplate.client_id.is_(None),
-                ChatFlowTemplate.business_category == category,
-                ChatFlowTemplate.flow_name == seed["flow_name"],
-                ChatFlowTemplate.is_system_template.is_(True),
+                ChatFlowTemplate.business_category
+                == category,
+                ChatFlowTemplate.flow_name
+                == seed["flow_name"],
+                ChatFlowTemplate
+                .is_system_template
+                .is_(True),
             )
         )
 
         flow = result.scalar_one_or_none()
 
         if flow:
+
             logger.info(
                 "Updating ChatFlowTemplate: %s",
-                category.value,
+                seed["flow_name"],
             )
 
             flow.flow_name = seed["flow_name"]
             flow.flow_type = seed["flow_type"]
             flow.version = seed["version"]
 
-            flow.display_name = seed["display_name"]
-            flow.description = seed["description"]
+            flow.display_name = (
+                seed["display_name"]
+            )
+
+            flow.description = (
+                seed["description"]
+            )
 
             flow.trigger_quick_actions = (
                 seed["trigger_quick_actions"]
@@ -196,14 +245,21 @@ async def seed_chat_flow_templates(session) -> None:
                 seed["supported_languages"]
             )
 
-            flow.priority = seed["priority"]
+            flow.priority = (
+                seed["priority"]
+            )
 
-            flow.is_active = seed["is_active"]
+            flow.is_active = (
+                seed["is_active"]
+            )
+            flow.is_recommended = seed["is_recommended"]
 
         else:
+
+
             logger.info(
                 "Creating ChatFlowTemplate: %s",
-                category.value,
+                seed["flow_name"],
             )
 
             session.add(
@@ -215,8 +271,13 @@ async def seed_chat_flow_templates(session) -> None:
                     flow_type=seed["flow_type"],
                     version=seed["version"],
 
-                    display_name=seed["display_name"],
-                    description=seed["description"],
+                    display_name=seed[
+                        "display_name"
+                    ],
+
+                    description=seed[
+                        "description"
+                    ],
 
                     trigger_quick_actions=seed[
                         "trigger_quick_actions"
@@ -260,16 +321,21 @@ async def seed_chat_flow_templates(session) -> None:
                         "supported_languages"
                     ],
 
-                    priority=seed["priority"],
+                    priority=seed[
+                        "priority"
+                    ],
 
-                    is_active=seed["is_active"],
-
+                    is_active=seed[
+                        "is_active"
+                    ],
+                    is_recommended=seed[
+                        "is_recommended"
+                    ],
                     is_system_template=True,
                 )
             )
 
     await session.flush()
-
 
 # ============================================================================
 # MAIN

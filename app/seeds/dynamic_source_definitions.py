@@ -33,6 +33,72 @@ DYNAMIC_SOURCE_DEFINITION_SEEDS = [
         "is_system": True,
         "priority": 100,
     },
+    {
+        "source_key": "projects",
+        "display_name": "Projects",
+        "aliases": [
+            "Projects",
+            "Property Projects",
+            "Communities",
+        ],
+        "is_system": True,
+        "priority": 100,
+    },
+    {
+        "source_key": "property_types",
+        "display_name": "Property Types",
+        "aliases": [
+            "Property Types",
+            "Properties",
+            "Property Categories",
+        ],
+        "is_system": True,
+        "priority": 100,
+    },
+    {
+        "source_key": "locations",
+        "display_name": "Locations",
+        "aliases": [
+            "Locations",
+            "Areas",
+            "Project Locations",
+        ],
+        "is_system": True,
+        "priority": 100,
+    },
+    {
+        "source_key": "banks",
+        "display_name": "Banks",
+        "aliases": [
+            "Banks",
+            "Loan Providers",
+            "Finance Partners",
+        ],
+        "is_system": True,
+        "priority": 100,
+    },
+    {
+        "source_key": "health_packages",
+        "display_name": "Health Packages",
+        "aliases": [
+            "Health Packages",
+            "Health Checkups",
+            "Wellness Packages",
+        ],
+        "is_system": True,
+        "priority": 100,
+    },
+    {
+        "source_key": "insurance_providers",
+        "display_name": "Insurance Providers",
+        "aliases": [
+            "Insurance Providers",
+            "Insurance Companies",
+            "Health Insurance",
+        ],
+        "is_system": True,
+        "priority": 100,
+    },
 ]
 
 

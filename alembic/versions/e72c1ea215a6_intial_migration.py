@@ -1,8 +1,8 @@
-"""initial schema
+"""intial migration
 
-Revision ID: b70f347db449
+Revision ID: e72c1ea215a6
 Revises: 
-Create Date: 2026-06-02 17:07:46.214288
+Create Date: 2026-06-07 12:44:27.792475
 
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = 'b70f347db449'
+revision: str = 'e72c1ea215a6'
 down_revision: Union[str, None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -74,13 +74,16 @@ def upgrade() -> None:
     sa.Column('is_active', sa.Boolean(), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('deleted_at', sa.DateTime(timezone=True), nullable=True),
     sa.PrimaryKeyConstraint('id')
     )
+    op.create_index('ix_client_active_lookup', 'clients', ['is_active', 'deleted_at'], unique=False)
     op.create_index('ix_client_business_category', 'clients', ['business_category'], unique=False)
     op.create_index(op.f('ix_clients_api_key_hash'), 'clients', ['api_key_hash'], unique=False)
     op.create_index(op.f('ix_clients_business_category'), 'clients', ['business_category'], unique=False)
+    op.create_index(op.f('ix_clients_deleted_at'), 'clients', ['deleted_at'], unique=False)
     op.create_index(op.f('ix_clients_is_active'), 'clients', ['is_active'], unique=False)
-    op.create_index(op.f('ix_clients_slug'), 'clients', ['slug'], unique=True)
+    op.create_index('uq_client_slug_active', 'clients', ['slug'], unique=True, postgresql_where=sa.text('deleted_at IS NULL'))
     op.create_table('analytics',
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('client_id', sa.String(length=36), nullable=False),
@@ -135,21 +138,27 @@ def upgrade() -> None:
     sa.Column('priority', sa.Integer(), nullable=False),
     sa.Column('is_active', sa.Boolean(), nullable=False),
     sa.Column('is_system_template', sa.Boolean(), nullable=False),
+    sa.Column('is_recommended', sa.Boolean(), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('deleted_at', sa.DateTime(timezone=True), nullable=True),
     sa.CheckConstraint("flow_type IN ('guided', 'hybrid', 'open')", name='ck_chat_flow_template_flow_type'),
     sa.CheckConstraint('priority >= 1 AND priority <= 10', name='ck_chat_flow_template_priority'),
     sa.CheckConstraint('total_steps >= 0', name='ck_chat_flow_template_total_steps'),
+    sa.CheckConstraint('version >= 1', name='ck_chat_flow_template_version'),
     sa.ForeignKeyConstraint(['client_id'], ['clients.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_chat_flow_templates_business_category'), 'chat_flow_templates', ['business_category'], unique=False)
     op.create_index(op.f('ix_chat_flow_templates_client_id'), 'chat_flow_templates', ['client_id'], unique=False)
+    op.create_index(op.f('ix_chat_flow_templates_deleted_at'), 'chat_flow_templates', ['deleted_at'], unique=False)
     op.create_index(op.f('ix_chat_flow_templates_is_active'), 'chat_flow_templates', ['is_active'], unique=False)
+    op.create_index(op.f('ix_chat_flow_templates_is_recommended'), 'chat_flow_templates', ['is_recommended'], unique=False)
     op.create_index(op.f('ix_chat_flow_templates_is_system_template'), 'chat_flow_templates', ['is_system_template'], unique=False)
-    op.create_index('ix_flow_template_category_active', 'chat_flow_templates', ['business_category', 'is_active', 'priority'], unique=False)
-    op.create_index('ix_flow_template_client_category', 'chat_flow_templates', ['client_id', 'business_category', 'is_active'], unique=False)
-    op.create_index('uq_system_template_per_category', 'chat_flow_templates', ['business_category', 'is_system_template'], unique=True, postgresql_where=sa.text('is_system_template = TRUE AND client_id IS NULL'))
+    op.create_index('ix_flow_template_category_active', 'chat_flow_templates', ['business_category', 'is_active', 'deleted_at', 'priority'], unique=False)
+    op.create_index('ix_flow_template_client_category', 'chat_flow_templates', ['client_id', 'business_category', 'is_active', 'deleted_at'], unique=False)
+    op.create_index('uq_system_flow_template', 'chat_flow_templates', ['business_category', 'flow_name'], unique=True, postgresql_where=sa.text('client_id IS NULL AND deleted_at IS NULL'))
+    op.create_index('uq_tenant_flow_template', 'chat_flow_templates', ['client_id', 'flow_name'], unique=True, postgresql_where=sa.text('client_id IS NOT NULL AND deleted_at IS NULL'))
     op.create_table('documents',
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('client_id', sa.String(length=36), nullable=False),
@@ -178,6 +187,32 @@ def upgrade() -> None:
     op.create_index(op.f('ix_documents_uploaded_at'), 'documents', ['uploaded_at'], unique=False)
     op.create_index(op.f('ix_documents_version'), 'documents', ['version'], unique=False)
     op.create_index('uq_client_file_hash_active', 'documents', ['client_id', 'file_hash'], unique=True, postgresql_where=sa.text('deleted_at IS NULL'))
+    op.create_table('dynamic_source_definitions',
+    sa.Column('id', sa.Integer(), nullable=False),
+    sa.Column('client_id', sa.String(length=36), nullable=True),
+    sa.Column('source_key', sa.String(length=100), nullable=False),
+    sa.Column('display_name', sa.String(length=255), nullable=False),
+    sa.Column('aliases', sa.JSON(), nullable=False),
+    sa.Column('extraction_enabled', sa.Boolean(), nullable=False),
+    sa.Column('is_system', sa.Boolean(), nullable=False),
+    sa.Column('priority', sa.Integer(), nullable=False),
+    sa.Column('deleted_at', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),
+    sa.CheckConstraint('length(source_key) > 0', name='ck_dynamic_source_key_not_empty'),
+    sa.CheckConstraint('priority >= 0', name='ck_dynamic_source_priority_non_negative'),
+    sa.ForeignKeyConstraint(['client_id'], ['clients.id'], ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id')
+    )
+    op.create_index('ix_dynamic_source_client_lookup', 'dynamic_source_definitions', ['client_id', 'source_key', 'deleted_at'], unique=False)
+    op.create_index(op.f('ix_dynamic_source_definitions_client_id'), 'dynamic_source_definitions', ['client_id'], unique=False)
+    op.create_index(op.f('ix_dynamic_source_definitions_deleted_at'), 'dynamic_source_definitions', ['deleted_at'], unique=False)
+    op.create_index(op.f('ix_dynamic_source_definitions_is_system'), 'dynamic_source_definitions', ['is_system'], unique=False)
+    op.create_index(op.f('ix_dynamic_source_definitions_source_key'), 'dynamic_source_definitions', ['source_key'], unique=False)
+    op.create_index('ix_dynamic_source_enabled', 'dynamic_source_definitions', ['extraction_enabled', 'deleted_at'], unique=False)
+    op.create_index('ix_dynamic_source_lookup', 'dynamic_source_definitions', ['source_key', 'deleted_at'], unique=False)
+    op.create_index('uq_dynamic_source_active', 'dynamic_source_definitions', ['client_id', 'source_key'], unique=True, postgresql_where=sa.text('deleted_at IS NULL'))
+    op.create_index('uq_system_dynamic_source_active', 'dynamic_source_definitions', ['source_key'], unique=True, postgresql_where=sa.text('deleted_at IS NULL AND is_system = TRUE'))
     op.create_table('rate_limit_logs',
     sa.Column('id', sa.BigInteger(), nullable=False),
     sa.Column('client_id', sa.String(length=36), nullable=False),
@@ -290,11 +325,40 @@ def upgrade() -> None:
     op.create_index('ix_chat_sessions_active_flow_template', 'chat_sessions', ['active_flow_template_id'], unique=False)
     op.create_index(op.f('ix_chat_sessions_active_flow_template_id'), 'chat_sessions', ['active_flow_template_id'], unique=False)
     op.create_index(op.f('ix_chat_sessions_client_id'), 'chat_sessions', ['client_id'], unique=False)
-    op.create_index(op.f('ix_chat_sessions_conversation_language'), 'chat_sessions', ['conversation_language'], unique=False)
+    op.create_index('ix_chat_sessions_conversation_language', 'chat_sessions', ['conversation_language'], unique=False)
     op.create_index(op.f('ix_chat_sessions_current_flow_name'), 'chat_sessions', ['current_flow_name'], unique=False)
     op.create_index(op.f('ix_chat_sessions_external_id'), 'chat_sessions', ['external_id'], unique=False)
     op.create_index('ix_chat_sessions_flow_complete', 'chat_sessions', ['client_id', 'is_flow_complete'], unique=False)
     op.create_index('ix_chat_sessions_mode_flow', 'chat_sessions', ['client_id', 'conversation_mode', 'active_flow_template_id'], unique=False)
+    op.create_table('client_structured_options',
+    sa.Column('id', sa.BigInteger(), nullable=False),
+    sa.Column('client_id', sa.String(length=36), nullable=False),
+    sa.Column('source_key', sa.String(length=100), nullable=False),
+    sa.Column('option_value', sa.String(length=255), nullable=False),
+    sa.Column('normalized_value', sa.String(length=255), nullable=False),
+    sa.Column('confidence_score', sa.Float(), nullable=True),
+    sa.Column('source_document_id', sa.Integer(), nullable=True),
+    sa.Column('document_version', sa.Integer(), nullable=True),
+    sa.Column('is_active', sa.Boolean(), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('deleted_at', sa.DateTime(timezone=True), nullable=True),
+    sa.CheckConstraint('confidence_score IS NULL OR (confidence_score >= 0 AND confidence_score <= 1)', name='ck_client_option_confidence'),
+    sa.ForeignKeyConstraint(['client_id'], ['clients.id'], ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['source_document_id'], ['documents.id'], ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id')
+    )
+    op.create_index('ix_client_options_client_active', 'client_structured_options', ['client_id', 'is_active'], unique=False)
+    op.create_index('ix_client_options_document', 'client_structured_options', ['source_document_id', 'document_version'], unique=False)
+    op.create_index('ix_client_options_lookup', 'client_structured_options', ['client_id', 'source_key', 'is_active'], unique=False)
+    op.create_index(op.f('ix_client_structured_options_client_id'), 'client_structured_options', ['client_id'], unique=False)
+    op.create_index(op.f('ix_client_structured_options_deleted_at'), 'client_structured_options', ['deleted_at'], unique=False)
+    op.create_index(op.f('ix_client_structured_options_document_version'), 'client_structured_options', ['document_version'], unique=False)
+    op.create_index(op.f('ix_client_structured_options_is_active'), 'client_structured_options', ['is_active'], unique=False)
+    op.create_index(op.f('ix_client_structured_options_normalized_value'), 'client_structured_options', ['normalized_value'], unique=False)
+    op.create_index(op.f('ix_client_structured_options_source_document_id'), 'client_structured_options', ['source_document_id'], unique=False)
+    op.create_index(op.f('ix_client_structured_options_source_key'), 'client_structured_options', ['source_key'], unique=False)
+    op.create_index('uq_client_option_active', 'client_structured_options', ['client_id', 'source_key', 'normalized_value'], unique=True, postgresql_where=sa.text('deleted_at IS NULL'))
     op.create_table('document_chunks',
     sa.Column('id', sa.BigInteger(), nullable=False),
     sa.Column('document_id', sa.Integer(), nullable=False),
@@ -401,7 +465,7 @@ def upgrade() -> None:
     op.create_index(op.f('ix_chat_messages_created_at'), 'chat_messages', ['created_at'], unique=False)
     op.create_index(op.f('ix_chat_messages_expires_at'), 'chat_messages', ['expires_at'], unique=False)
     op.create_index(op.f('ix_chat_messages_idempotency_key'), 'chat_messages', ['idempotency_key'], unique=False)
-    op.create_index('ix_chat_messages_role', 'chat_messages', ['role'], unique=False)
+    op.create_index(op.f('ix_chat_messages_role'), 'chat_messages', ['role'], unique=False)
     op.create_index(op.f('ix_chat_messages_session_id'), 'chat_messages', ['session_id'], unique=False)
     op.create_index('ix_chat_messages_session_role', 'chat_messages', ['session_id', 'role'], unique=False)
     op.create_index('ix_chat_messages_session_time', 'chat_messages', ['session_id', 'created_at'], unique=False)
@@ -419,7 +483,7 @@ def upgrade() -> None:
     )
     op.create_index(op.f('ix_failed_jobs_client_id'), 'failed_jobs', ['client_id'], unique=False)
     op.create_index('ix_failed_jobs_client_time', 'failed_jobs', ['client_id', 'created_at'], unique=False)
-    op.create_index('ix_failed_jobs_job_id', 'failed_jobs', ['job_id'], unique=False)
+    op.create_index(op.f('ix_failed_jobs_job_id'), 'failed_jobs', ['job_id'], unique=False)
     op.create_index(op.f('ix_failed_jobs_next_retry_at'), 'failed_jobs', ['next_retry_at'], unique=False)
     op.create_index('ix_failed_jobs_retry', 'failed_jobs', ['next_retry_at'], unique=False)
     op.create_index('ix_failed_jobs_unique_active', 'failed_jobs', ['job_id', 'retry_count'], unique=True)
@@ -462,14 +526,14 @@ def upgrade() -> None:
     op.create_index('ix_leads_client_category_status', 'leads', ['client_id', 'business_category', 'status'], unique=False)
     op.create_index(op.f('ix_leads_client_id'), 'leads', ['client_id'], unique=False)
     op.create_index('ix_leads_client_type_score', 'leads', ['client_id', 'lead_type', 'lead_score'], unique=False)
-    op.create_index('ix_leads_flow_type', 'leads', ['flow_type'], unique=False)
-    op.create_index(op.f('ix_leads_intent_type'), 'leads', ['intent_type'], unique=False)
-    op.create_index('ix_leads_lead_score', 'leads', ['lead_score'], unique=False)
-    op.create_index('ix_leads_lead_type', 'leads', ['lead_type'], unique=False)
+    op.create_index(op.f('ix_leads_flow_type'), 'leads', ['flow_type'], unique=False)
+    op.create_index('ix_leads_intent_type', 'leads', ['intent_type'], unique=False)
+    op.create_index(op.f('ix_leads_lead_score'), 'leads', ['lead_score'], unique=False)
+    op.create_index(op.f('ix_leads_lead_type'), 'leads', ['lead_type'], unique=False)
     op.create_index('ix_leads_phone', 'leads', ['phone'], unique=False)
     op.create_index(op.f('ix_leads_preferred_language'), 'leads', ['preferred_language'], unique=False)
     op.create_index(op.f('ix_leads_session_id'), 'leads', ['session_id'], unique=False)
-    op.create_index('ix_leads_status', 'leads', ['status'], unique=False)
+    op.create_index(op.f('ix_leads_status'), 'leads', ['status'], unique=False)
     op.create_index(op.f('ix_leads_updated_at'), 'leads', ['updated_at'], unique=False)
     op.create_table('chat_flow_sessions',
     sa.Column('id', sa.BigInteger(), nullable=False),
@@ -660,14 +724,14 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_chat_flow_sessions_client_id'), table_name='chat_flow_sessions')
     op.drop_table('chat_flow_sessions')
     op.drop_index(op.f('ix_leads_updated_at'), table_name='leads')
-    op.drop_index('ix_leads_status', table_name='leads')
+    op.drop_index(op.f('ix_leads_status'), table_name='leads')
     op.drop_index(op.f('ix_leads_session_id'), table_name='leads')
     op.drop_index(op.f('ix_leads_preferred_language'), table_name='leads')
     op.drop_index('ix_leads_phone', table_name='leads')
-    op.drop_index('ix_leads_lead_type', table_name='leads')
-    op.drop_index('ix_leads_lead_score', table_name='leads')
-    op.drop_index(op.f('ix_leads_intent_type'), table_name='leads')
-    op.drop_index('ix_leads_flow_type', table_name='leads')
+    op.drop_index(op.f('ix_leads_lead_type'), table_name='leads')
+    op.drop_index(op.f('ix_leads_lead_score'), table_name='leads')
+    op.drop_index('ix_leads_intent_type', table_name='leads')
+    op.drop_index(op.f('ix_leads_flow_type'), table_name='leads')
     op.drop_index('ix_leads_client_type_score', table_name='leads')
     op.drop_index(op.f('ix_leads_client_id'), table_name='leads')
     op.drop_index('ix_leads_client_category_status', table_name='leads')
@@ -678,14 +742,14 @@ def downgrade() -> None:
     op.drop_index('ix_failed_jobs_unique_active', table_name='failed_jobs')
     op.drop_index('ix_failed_jobs_retry', table_name='failed_jobs')
     op.drop_index(op.f('ix_failed_jobs_next_retry_at'), table_name='failed_jobs')
-    op.drop_index('ix_failed_jobs_job_id', table_name='failed_jobs')
+    op.drop_index(op.f('ix_failed_jobs_job_id'), table_name='failed_jobs')
     op.drop_index('ix_failed_jobs_client_time', table_name='failed_jobs')
     op.drop_index(op.f('ix_failed_jobs_client_id'), table_name='failed_jobs')
     op.drop_table('failed_jobs')
     op.drop_index('ix_chat_messages_session_time', table_name='chat_messages')
     op.drop_index('ix_chat_messages_session_role', table_name='chat_messages')
     op.drop_index(op.f('ix_chat_messages_session_id'), table_name='chat_messages')
-    op.drop_index('ix_chat_messages_role', table_name='chat_messages')
+    op.drop_index(op.f('ix_chat_messages_role'), table_name='chat_messages')
     op.drop_index(op.f('ix_chat_messages_idempotency_key'), table_name='chat_messages')
     op.drop_index(op.f('ix_chat_messages_expires_at'), table_name='chat_messages')
     op.drop_index(op.f('ix_chat_messages_created_at'), table_name='chat_messages')
@@ -721,11 +785,23 @@ def downgrade() -> None:
     op.drop_index('ix_chunks_content_type', table_name='document_chunks')
     op.drop_index('ix_chunks_active', table_name='document_chunks')
     op.drop_table('document_chunks')
+    op.drop_index('uq_client_option_active', table_name='client_structured_options', postgresql_where=sa.text('deleted_at IS NULL'))
+    op.drop_index(op.f('ix_client_structured_options_source_key'), table_name='client_structured_options')
+    op.drop_index(op.f('ix_client_structured_options_source_document_id'), table_name='client_structured_options')
+    op.drop_index(op.f('ix_client_structured_options_normalized_value'), table_name='client_structured_options')
+    op.drop_index(op.f('ix_client_structured_options_is_active'), table_name='client_structured_options')
+    op.drop_index(op.f('ix_client_structured_options_document_version'), table_name='client_structured_options')
+    op.drop_index(op.f('ix_client_structured_options_deleted_at'), table_name='client_structured_options')
+    op.drop_index(op.f('ix_client_structured_options_client_id'), table_name='client_structured_options')
+    op.drop_index('ix_client_options_lookup', table_name='client_structured_options')
+    op.drop_index('ix_client_options_document', table_name='client_structured_options')
+    op.drop_index('ix_client_options_client_active', table_name='client_structured_options')
+    op.drop_table('client_structured_options')
     op.drop_index('ix_chat_sessions_mode_flow', table_name='chat_sessions')
     op.drop_index('ix_chat_sessions_flow_complete', table_name='chat_sessions')
     op.drop_index(op.f('ix_chat_sessions_external_id'), table_name='chat_sessions')
     op.drop_index(op.f('ix_chat_sessions_current_flow_name'), table_name='chat_sessions')
-    op.drop_index(op.f('ix_chat_sessions_conversation_language'), table_name='chat_sessions')
+    op.drop_index('ix_chat_sessions_conversation_language', table_name='chat_sessions')
     op.drop_index(op.f('ix_chat_sessions_client_id'), table_name='chat_sessions')
     op.drop_index(op.f('ix_chat_sessions_active_flow_template_id'), table_name='chat_sessions')
     op.drop_index('ix_chat_sessions_active_flow_template', table_name='chat_sessions')
@@ -753,6 +829,16 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_rate_limit_logs_ip_address'), table_name='rate_limit_logs')
     op.drop_index(op.f('ix_rate_limit_logs_client_id'), table_name='rate_limit_logs')
     op.drop_table('rate_limit_logs')
+    op.drop_index('uq_system_dynamic_source_active', table_name='dynamic_source_definitions', postgresql_where=sa.text('deleted_at IS NULL AND is_system = TRUE'))
+    op.drop_index('uq_dynamic_source_active', table_name='dynamic_source_definitions', postgresql_where=sa.text('deleted_at IS NULL'))
+    op.drop_index('ix_dynamic_source_lookup', table_name='dynamic_source_definitions')
+    op.drop_index('ix_dynamic_source_enabled', table_name='dynamic_source_definitions')
+    op.drop_index(op.f('ix_dynamic_source_definitions_source_key'), table_name='dynamic_source_definitions')
+    op.drop_index(op.f('ix_dynamic_source_definitions_is_system'), table_name='dynamic_source_definitions')
+    op.drop_index(op.f('ix_dynamic_source_definitions_deleted_at'), table_name='dynamic_source_definitions')
+    op.drop_index(op.f('ix_dynamic_source_definitions_client_id'), table_name='dynamic_source_definitions')
+    op.drop_index('ix_dynamic_source_client_lookup', table_name='dynamic_source_definitions')
+    op.drop_table('dynamic_source_definitions')
     op.drop_index('uq_client_file_hash_active', table_name='documents', postgresql_where=sa.text('deleted_at IS NULL'))
     op.drop_index(op.f('ix_documents_version'), table_name='documents')
     op.drop_index(op.f('ix_documents_uploaded_at'), table_name='documents')
@@ -764,21 +850,26 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_documents_client_id'), table_name='documents')
     op.drop_index('ix_documents_client_active', table_name='documents')
     op.drop_table('documents')
-    op.drop_index('uq_system_template_per_category', table_name='chat_flow_templates', postgresql_where=sa.text('is_system_template = TRUE AND client_id IS NULL'))
+    op.drop_index('uq_tenant_flow_template', table_name='chat_flow_templates', postgresql_where=sa.text('client_id IS NOT NULL AND deleted_at IS NULL'))
+    op.drop_index('uq_system_flow_template', table_name='chat_flow_templates', postgresql_where=sa.text('client_id IS NULL AND deleted_at IS NULL'))
     op.drop_index('ix_flow_template_client_category', table_name='chat_flow_templates')
     op.drop_index('ix_flow_template_category_active', table_name='chat_flow_templates')
     op.drop_index(op.f('ix_chat_flow_templates_is_system_template'), table_name='chat_flow_templates')
+    op.drop_index(op.f('ix_chat_flow_templates_is_recommended'), table_name='chat_flow_templates')
     op.drop_index(op.f('ix_chat_flow_templates_is_active'), table_name='chat_flow_templates')
+    op.drop_index(op.f('ix_chat_flow_templates_deleted_at'), table_name='chat_flow_templates')
     op.drop_index(op.f('ix_chat_flow_templates_client_id'), table_name='chat_flow_templates')
     op.drop_index(op.f('ix_chat_flow_templates_business_category'), table_name='chat_flow_templates')
     op.drop_table('chat_flow_templates')
     op.drop_index(op.f('ix_analytics_client_id'), table_name='analytics')
     op.drop_table('analytics')
-    op.drop_index(op.f('ix_clients_slug'), table_name='clients')
+    op.drop_index('uq_client_slug_active', table_name='clients', postgresql_where=sa.text('deleted_at IS NULL'))
     op.drop_index(op.f('ix_clients_is_active'), table_name='clients')
+    op.drop_index(op.f('ix_clients_deleted_at'), table_name='clients')
     op.drop_index(op.f('ix_clients_business_category'), table_name='clients')
     op.drop_index(op.f('ix_clients_api_key_hash'), table_name='clients')
     op.drop_index('ix_client_business_category', table_name='clients')
+    op.drop_index('ix_client_active_lookup', table_name='clients')
     op.drop_table('clients')
     op.drop_index(op.f('ix_business_templates_is_active'), table_name='business_templates')
     op.drop_index(op.f('ix_business_templates_category'), table_name='business_templates')

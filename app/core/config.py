@@ -47,7 +47,7 @@ class Settings(BaseSettings):
         default_factory=lambda: [
             "ai-lead-agent-enhance-1.onrender.com",
             "ai-lead-agent-enhance-5mee.onrender.com",
-            "https://ai-lead-agent-v3-feature-business-ux.onrender.com"
+            "ai-lead-agent-v3-feature-business-ux.onrender.com"
             "harishgouth-ai-lead-agent.hf.space",
             "localhost",
             "127.0.0.1",

@@ -37,7 +37,13 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
-ALLOWED_EXTENSIONS = {"pdf", "txt", "html"}
+ALLOWED_EXTENSIONS = {
+    "pdf",
+    "docx",
+    "txt",
+    "html",
+    "md",
+}
 MAX_FILE_SIZE_MB = 10
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
 

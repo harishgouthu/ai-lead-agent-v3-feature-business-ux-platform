@@ -30,7 +30,8 @@ import pdfplumber
 from bs4 import BeautifulSoup
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
+from docx import Document as DocxDocument
+import markdown
 from app.db.models import Document, DocumentStatus, utcnow
 from app.db.session import AsyncSessionLocal
 from app.rag.embeddings import embed_texts
@@ -38,13 +39,18 @@ from app.rag.vector_store import vector_store
 from app.services.document_store import document_store
 from app.utils.chunking import chunk_text
 from app.utils.text import sanitize_text
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 # ── Constants ──────────────────────────────────────────────────────────────────
-
-ALLOWED_TYPES: frozenset[str] = frozenset({".pdf", ".txt", ".html"})
-
+ALLOWED_TYPES: frozenset[str] = frozenset({
+    ".pdf",
+    ".txt",
+    ".html",
+    ".md",
+    ".docx",
+})
 _CHUNK_SIZE = 512
 _CHUNK_OVERLAP = 100
 _EMBED_BATCH_SIZE = 32          # Max chunks per embedding call — prevents OOM
@@ -53,41 +59,132 @@ _MAX_TEXT_LEN = 200_000
 
 # ── Parser ─────────────────────────────────────────────────────────────────────
 
+
+
+
+
+
 def parse_document(path: Path) -> str:
     """
-    Parse a document file into plain text. Synchronous — run in executor.
+    Parse supported document formats into plain text.
 
-    Supports: .pdf (pdfplumber), .html (BeautifulSoup), .txt (raw read)
-
-    Raises:
-        ValueError: Unsupported file type
-        FileNotFoundError: File does not exist at path
+    Supported:
+      - .pdf
+      - .txt
+      - .html
+      - .md
+      - .docx
     """
-    if not path.exists():
-        raise FileNotFoundError(f"Document not found: {path}")
 
-    suffix = path.suffix.lower()
-    if suffix not in ALLOWED_TYPES:
-        raise ValueError(
-            f"Unsupported file type '{suffix}'. Allowed: {', '.join(ALLOWED_TYPES)}"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Document not found: {path}"
         )
 
+    suffix = path.suffix.lower()
+
+    if suffix not in ALLOWED_TYPES:
+        raise ValueError(
+            f"Unsupported file type '{suffix}'. "
+            f"Allowed: {', '.join(sorted(ALLOWED_TYPES))}"
+        )
+
+    # PDF
     if suffix == ".pdf":
         with pdfplumber.open(path) as pdf:
-            pages = [page.extract_text() or "" for page in pdf.pages]
+            pages = [
+                page.extract_text() or ""
+                for page in pdf.pages
+            ]
+
         text = "\n".join(pages)
-        logger.debug("PDF parsed: path=%s pages=%d chars=%d", path.name, len(pages), len(text))
+
+        logger.debug(
+            "PDF parsed: path=%s pages=%d chars=%d",
+            path.name,
+            len(pages),
+            len(text),
+        )
+
         return text
 
+    # HTML
     if suffix == ".html":
-        html = path.read_text(encoding="utf-8")
-        text = BeautifulSoup(html, "html.parser").get_text(" ")
-        logger.debug("HTML parsed: path=%s chars=%d", path.name, len(text))
+        html = path.read_text(
+            encoding="utf-8",
+            errors="ignore",
+        )
+
+        text = BeautifulSoup(
+            html,
+            "html.parser",
+        ).get_text(" ")
+
+        logger.debug(
+            "HTML parsed: path=%s chars=%d",
+            path.name,
+            len(text),
+        )
+
         return text
 
-    # .txt
-    text = path.read_text(encoding="utf-8")
-    logger.debug("TXT parsed: path=%s chars=%d", path.name, len(text))
+    # Markdown
+    if suffix == ".md":
+
+        md_text = path.read_text(
+            encoding="utf-8",
+            errors="ignore",
+        )
+
+        html = markdown.markdown(md_text)
+
+        text = BeautifulSoup(
+            html,
+            "html.parser",
+        ).get_text(" ")
+
+        logger.debug(
+            "MD parsed: path=%s chars=%d",
+            path.name,
+            len(text),
+        )
+
+        return text
+
+    # DOCX
+    if suffix == ".docx":
+
+        doc = DocxDocument(path)
+
+        paragraphs = [
+            p.text.strip()
+            for p in doc.paragraphs
+            if p.text.strip()
+        ]
+
+        text = "\n".join(paragraphs)
+
+        logger.debug(
+            "DOCX parsed: path=%s paragraphs=%d chars=%d",
+            path.name,
+            len(paragraphs),
+            len(text),
+        )
+
+        return text
+
+    # TXT
+    text = path.read_text(
+        encoding="utf-8",
+        errors="ignore",
+    )
+
+    logger.debug(
+        "TXT parsed: path=%s chars=%d",
+        path.name,
+        len(text),
+    )
+
     return text
 
 

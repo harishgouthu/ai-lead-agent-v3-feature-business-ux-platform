@@ -35,3 +35,5 @@ torch==2.4.1+cpu
 sentence-transformers==3.0.1
 transformers==4.44.2
 psycopg2-binary
+python-docx
+markdown

@@ -1754,11 +1754,12 @@ async def _handle_lead_fsm(
                         )
         # requirement
         if (
-            len(raw_value.strip()) > 5
-            and (
+                not context_data.get("flow_type")
+                and len(raw_value.strip()) > 5
+                and (
                 intent in {"product_inquiry", "lead_capture", "pricing"}
                 or _looks_like_requirement_or_buying_signal(raw_value)
-            )
+        )
         ):
             lead_data["requirement"] = raw_value
 
@@ -2739,11 +2740,115 @@ async def process_chat_message(
             )
 
             if active_flow:
-                return await FlowEngine.process_answer(
+
+                flow_result = await FlowEngine.process_answer(
                     db=db,
                     flow_session=active_flow,
                     answer=clean_message,
                 )
+
+                # ------------------------------------------------
+                # FLOW COMPLETED
+                # ------------------------------------------------
+                if flow_result.response.flow_completed:
+
+                    # Store guided-flow metadata
+                    context_data["flow_type"] = (
+                        active_flow.flow_template.flow_name
+                    )
+
+                    context_data["qualification_data"] = (
+                        flow_result.collected_data
+                    )
+
+                    context_data["conversation_mode"] = "guided"
+
+                    # Build CRM-friendly requirement summary
+                    collected = flow_result.collected_data or {}
+
+                    summary_parts = []
+
+                    for key, value in collected.items():
+
+                        if value is None:
+                            continue
+
+                        summary_parts.append(
+                            f"{key.replace('_', ' ').title()}: {value}"
+                        )
+
+                    requirement_summary = ", ".join(summary_parts)
+
+                    context_data["lead_requirement"] = (
+                            requirement_summary
+                            or context_data.get("lead_requirement")
+                            or clean_message
+                    )
+
+                    session.context_data = context_data
+
+                    await db.flush()
+
+                    # --------------------------------------------
+                    # AUTO START LEAD FSM
+                    # --------------------------------------------
+                    if flow_result.response.trigger_lead_capture:
+                        session.lead_fsm_state = LeadFSMState.collecting
+
+                        lead_data = dict(
+                            context_data.get("lead_data") or {}
+                        )
+
+                        lead_data["requirement"] = requirement_summary
+
+                        context_data["lead_data"] = lead_data
+
+                        context_data["next_field"] = "name"
+                        lead_data["flow_type"] = context_data["flow_type"]
+
+                        lead_data["qualification_data"] = (
+                            context_data["qualification_data"]
+                        )
+
+                        session.context_data = context_data
+
+                        await db.flush()
+                        language = context_data.get(
+                            "conversation_language",
+                            "en"
+                        )
+
+                        message = _fsm_text(
+                            "ask_name",
+                            language,
+                        )
+                        return ChatResponse(
+                            session_id=session_id,
+                            message=message,
+                            intent="lead_capture",
+                            lead_fsm_state=session.lead_fsm_state,
+                            retrieved_chunk_ids=[],
+                            retrieval_trace_id=None,
+                            suggestions=[],
+                            is_lead_captured=False,
+                            lead_data={},
+                        )
+
+                # ------------------------------------------------
+                # NORMAL FLOW RESPONSE
+                # ------------------------------------------------
+                return ChatResponse(
+                    session_id=session_id,
+                    message=flow_result.response.message,
+                    intent="guided_flow",
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=flow_result.response.options,
+                    is_lead_captured=False,
+                    lead_data={},
+                )
+
 
             # ---------------- FLOW RESOLUTION ----------------
 
@@ -3178,9 +3283,6 @@ async def process_chat_message(
                 and context_data.get("lead_score", 0) >= 60
             ):
                 assistant_text += "\n\nWould you like our team to contact you with the best options?"
-
-            if context_data.get("lead_type") == "HOT":
-                assistant_text += "\n\nWe can connect you immediately if you'd like."
 
             # ---------------- SAVE ----------------
             db.add(

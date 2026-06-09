@@ -2852,13 +2852,13 @@ async def process_chat_message(
 
             # ---------------- FLOW RESOLUTION ----------------
 
-            flow_match = await FlowResolver.resolve(
+            flow_match = await FlowResolver.resolve_flow(
                 db=db,
-                client_id=client_id,
+                client=client,
                 message=clean_message,
             )
 
-            if flow_match:
+            if flow_match.flow:
                 return await FlowEngine.start_flow(
                     db=db,
                     session_id=session_id,

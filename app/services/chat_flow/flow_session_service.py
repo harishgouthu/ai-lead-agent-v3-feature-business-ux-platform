@@ -13,7 +13,7 @@ from app.db.models import (
     ChatFlowTemplate,
 )
 from app.services.chat_flow.exceptions import ActiveFlowAlreadyExistsError
-
+from sqlalchemy.orm import selectinload
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -37,22 +37,25 @@ class FlowSessionService:
     - No commits (caller owns transaction)
     """
 
+
     @staticmethod
     async def get_active_flow_session(
-        db: AsyncSession,
-        session_id: str,
+            db: AsyncSession,
+            session_id: str,
     ) -> ChatFlowSession | None:
-        """
-        Returns latest active flow session for a chat session.
-        """
 
         stmt = (
             select(ChatFlowSession)
+            .options(
+                selectinload(ChatFlowSession.flow_template)
+            )
             .where(
                 ChatFlowSession.session_id == session_id,
                 ChatFlowSession.status == "active",
             )
-            .order_by(ChatFlowSession.started_at.desc())
+            .order_by(
+                ChatFlowSession.started_at.desc()
+            )
             .limit(1)
         )
 

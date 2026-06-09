@@ -2738,7 +2738,36 @@ async def process_chat_message(
                 db=db,
                 session_id=session_id,
             )
+            if (
+                    not active_flow
+                    and clean_message_lower in {
+                "hi",
+                "hello",
+                "hey",
+                "start",
+                "menu",
+            }
+            ):
+                logger.warning(
+                    "SHOW_CLIENT_QUICK_ACTIONS",
+                    extra={
+                        "session_id": session_id,
+                        "client_id": client_id,
+                        "quick_actions": client.quick_actions,
+                    },
+                )
 
+                return ChatResponse(
+                    session_id=session_id,
+                    message="How can we help you today?",
+                    intent="greeting",
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=client.quick_actions or [],
+                    is_lead_captured=False,
+                    lead_data={},
+                )
             if active_flow:
 
                 flow_result = await FlowEngine.process_answer(

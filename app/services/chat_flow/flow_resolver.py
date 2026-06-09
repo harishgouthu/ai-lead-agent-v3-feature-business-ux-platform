@@ -189,7 +189,7 @@ class FlowResolver:
                 "flow_name": best_flow.flow_name,
                 "match_type": "keyword",
                 "score": best_score,
-                "message": message,
+                "user_message": message,
             },
         )
         return FlowResolutionResult(
@@ -266,7 +266,7 @@ class FlowResolver:
         logger.warning(
             "FLOW_RESOLVER_DEBUG",
             extra={
-                "message": message,
+                "user_message": message,
                 "quick_action": quick_action,
                 "intent_type": intent_type,
                 "flow_count": len(flows),
@@ -335,7 +335,7 @@ class FlowResolver:
         logger.warning(
             "FLOW_NO_MATCH",
             extra={
-                "message": message,
+                "user_message": message,
                 "intent_type": intent_type,
                 "quick_action": quick_action,
             },

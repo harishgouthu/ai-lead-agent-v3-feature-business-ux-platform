@@ -2851,18 +2851,12 @@ async def process_chat_message(
 
             # ---------------- INTENT ----------------
             # raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
-            intent_result = await semantic_classify_intent(
-                clean_message
-            )
-
-            intent_type = intent_result.intent
             # ---------------- FLOW RESOLUTION ----------------
 
             flow_match = await FlowResolver.resolve_flow(
                 db=db,
                 client=client,
                 message=clean_message,
-                intent_type=intent_type,
             )
 
             if flow_match.flow:
@@ -2872,9 +2866,23 @@ async def process_chat_message(
                     flow_template=flow_match.flow,
                 )
 
+            # ---------------- INTENT ----------------
+
+            intent_result = await semantic_classify_intent(
+                clean_message
+            )
+
             raw_intent = intent_result.intent
-            normalized_intent = _normalize_intent(raw_intent)
-            final_intent = _apply_intent_correction(normalized_intent, clean_message)
+
+            normalized_intent = _normalize_intent(
+                raw_intent
+            )
+
+            final_intent = _apply_intent_correction(
+                normalized_intent,
+                clean_message,
+            )
+
             if final_intent != normalized_intent:
                 logger.info(
                     "intent_override_applied",
@@ -2885,7 +2893,6 @@ async def process_chat_message(
                         "final_intent": final_intent,
                     },
                 )
-
             lead_keywords = getattr(client, "lead_keywords", None)
 
             if lead_keywords:

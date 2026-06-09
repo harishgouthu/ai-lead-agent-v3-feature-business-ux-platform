@@ -1,5 +1,7 @@
 from __future__ import annotations
+import logging
 
+logger = logging.getLogger(__name__)
 from dataclasses import dataclass
 
 from sqlalchemy import or_, select
@@ -129,6 +131,15 @@ class FlowResolver:
             ]
 
             if normalized_action in actions:
+                logger.warning(
+                    "FLOW_MATCHED",
+                    extra={
+                        "flow_name": flow.flow_name,
+                        "match_type": "quick_action",
+                        "matched_action": quick_action,
+                    },
+                )
+
                 return FlowResolutionResult(
                     flow=flow,
                     match_type="quick_action",
@@ -136,10 +147,6 @@ class FlowResolver:
                 )
 
         return None
-
-    # ------------------------------------------------------------------
-    # Keyword Match
-    # ------------------------------------------------------------------
 
     # ------------------------------------------------------------------
     # Keyword Match
@@ -176,7 +183,15 @@ class FlowResolver:
 
         if not best_flow or best_score == 0:
             return None
-
+        logger.warning(
+            "FLOW_MATCHED",
+            extra={
+                "flow_name": best_flow.flow_name,
+                "match_type": "keyword",
+                "score": best_score,
+                "message": message,
+            },
+        )
         return FlowResolutionResult(
             flow=best_flow,
             match_type="keyword",
@@ -205,6 +220,14 @@ class FlowResolver:
             ]
 
             if normalized_intent in intents:
+                logger.warning(
+                    "FLOW_MATCHED",
+                    extra={
+                        "flow_name": flow.flow_name,
+                        "match_type": "intent",
+                        "matched_intent": intent_type,
+                    },
+                )
                 return FlowResolutionResult(
                     flow=flow,
                     match_type="intent",
@@ -240,7 +263,26 @@ class FlowResolver:
             db=db,
             client=client,
         )
-
+        logger.warning(
+            "FLOW_RESOLVER_DEBUG",
+            extra={
+                "message": message,
+                "quick_action": quick_action,
+                "intent_type": intent_type,
+                "flow_count": len(flows),
+                "business_category": client.business_category,
+            },
+        )
+        for flow in flows:
+            logger.warning(
+                "FLOW_CANDIDATE",
+                extra={
+                    "flow_name": flow.flow_name,
+                    "trigger_keywords": flow.trigger_keywords,
+                    "trigger_intent_types": flow.trigger_intent_types,
+                    "trigger_quick_actions": flow.trigger_quick_actions,
+                },
+            )
         if not flows:
             return FlowResolutionResult(
                 flow=None,
@@ -262,19 +304,6 @@ class FlowResolver:
                 return result
 
         # --------------------------------------------------------------
-        # 2. Intent
-        # --------------------------------------------------------------
-
-        if intent_type:
-            result = await cls.resolve_by_intent(
-                flows=flows,
-                intent_type=intent_type,
-            )
-
-            if result:
-                return result
-
-        # --------------------------------------------------------------
         # 3. Keyword
         # --------------------------------------------------------------
 
@@ -288,9 +317,29 @@ class FlowResolver:
                 return result
 
         # --------------------------------------------------------------
-        # No Match
+        # 2. Intent
         # --------------------------------------------------------------
 
+        if intent_type:
+            result = await cls.resolve_by_intent(
+                flows=flows,
+                intent_type=intent_type,
+            )
+
+            if result:
+                return result
+
+        # --------------------------------------------------------------
+        # No Match
+        # --------------------------------------------------------------
+        logger.warning(
+            "FLOW_NO_MATCH",
+            extra={
+                "message": message,
+                "intent_type": intent_type,
+                "quick_action": quick_action,
+            },
+        )
         return FlowResolutionResult(
             flow=None,
             match_type=None,

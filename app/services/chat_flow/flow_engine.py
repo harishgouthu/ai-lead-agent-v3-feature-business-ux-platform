@@ -96,7 +96,15 @@ class FlowEngine:
             client_id=client_id,
             step=first_step,
         )
-
+        logger.warning(
+            "FLOW_FIRST_STEP",
+            extra={
+                "flow_name": flow_template.flow_name,
+                "field_name": first_step.field_name,
+                "question_key": first_step.question_key,
+                "options": options,
+            },
+        )
         return FlowResponse(
             message=_fsm_text(
                 first_step.question_key,
@@ -295,11 +303,19 @@ class FlowEngine:
             }
 
             if answer.strip().lower() not in allowed:
+                logger.warning(
+                    "FLOW_INVALID_OPTION",
+                    extra={
+                        "field_name": step.field_name,
+                        "answer": answer,
+                        "allowed_options": options,
+                    },
+                )
+
                 raise FlowValidationError(
                     "Invalid option selected.",
                     field_name=step.field_name,
                 )
-
     @staticmethod
     async def _get_step_options(
             db,

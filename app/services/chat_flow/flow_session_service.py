@@ -133,8 +133,12 @@ class FlowSessionService:
             extra={
                 "flow_session_id": flow_session.id,
                 "flow_template_id": flow_template.id,
+                "flow_name": flow_template.flow_name,
                 "session_id": session_id,
                 "client_id": client_id,
+                "trigger_source": trigger_source,
+                "current_step": flow_session.current_step,
+                "total_steps": flow_session.total_steps,
             },
         )
         return flow_session

@@ -2886,6 +2886,7 @@ async def process_chat_message(
                 db=db,
                 client=client,
                 message=clean_message,
+                quick_action=clean_message,
             )
 
             if flow_match.flow:

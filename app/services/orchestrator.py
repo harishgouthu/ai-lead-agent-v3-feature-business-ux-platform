@@ -2869,7 +2869,7 @@ async def process_chat_message(
                     },
                 )
 
-                return await FlowEngine.start_flow(
+                flow_response = await FlowEngine.start_flow(
                     db=db,
                     session_id=session_id,
                     client_id=client_id,
@@ -2879,6 +2879,18 @@ async def process_chat_message(
                         "en",
                     ),
                     trigger_source=flow_match.match_type or "keyword",
+                )
+
+                return ChatResponse(
+                    session_id=session_id,
+                    message=flow_response.message,
+                    intent=flow_match.flow.flow_name,
+                    lead_fsm_state=session.lead_fsm_state,
+                    retrieved_chunk_ids=[],
+                    retrieval_trace_id=None,
+                    suggestions=flow_response.options,
+                    is_lead_captured=False,
+                    lead_data={},
                 )
 
             # ---------------- INTENT ----------------

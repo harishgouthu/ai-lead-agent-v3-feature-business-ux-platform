@@ -2849,13 +2849,20 @@ async def process_chat_message(
                     lead_data={},
                 )
 
+            # ---------------- INTENT ----------------
+            # raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
+            intent_result = await semantic_classify_intent(
+                clean_message
+            )
 
+            intent_type = intent_result.intent
             # ---------------- FLOW RESOLUTION ----------------
 
             flow_match = await FlowResolver.resolve_flow(
                 db=db,
                 client=client,
                 message=clean_message,
+                intent_type=intent_type,
             )
 
             if flow_match.flow:
@@ -2864,11 +2871,7 @@ async def process_chat_message(
                     session_id=session_id,
                     flow_template=flow_match.flow,
                 )
-            # ---------------- INTENT ----------------
-            # raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
-            intent_result = await semantic_classify_intent(
-                clean_message
-            )
+
             raw_intent = intent_result.intent
             normalized_intent = _normalize_intent(raw_intent)
             final_intent = _apply_intent_correction(normalized_intent, clean_message)

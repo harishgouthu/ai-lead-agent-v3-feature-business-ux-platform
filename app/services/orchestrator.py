@@ -2860,10 +2860,25 @@ async def process_chat_message(
             )
 
             if flow_match.flow:
+                logger.warning(
+                    "FLOW_START_REQUEST",
+                    extra={
+                        "flow_name": flow_match.flow.flow_name,
+                        "match_type": flow_match.match_type,
+                        "session_id": session_id,
+                    },
+                )
+
                 return await FlowEngine.start_flow(
                     db=db,
                     session_id=session_id,
+                    client_id=client_id,
                     flow_template=flow_match.flow,
+                    language=context_data.get(
+                        "conversation_language",
+                        "en",
+                    ),
+                    trigger_source=flow_match.match_type or "keyword",
                 )
 
             # ---------------- INTENT ----------------

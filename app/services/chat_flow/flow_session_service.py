@@ -1,5 +1,7 @@
 from __future__ import annotations
+import logging
 
+logger = logging.getLogger(__name__)
 from datetime import datetime, timezone
 from typing import Any
 
@@ -55,7 +57,23 @@ class FlowSessionService:
         )
 
         result = await db.execute(stmt)
-        return result.scalar_one_or_none()
+
+        flow_session = result.scalar_one_or_none()
+
+        logger.warning(
+            "ACTIVE_FLOW_LOOKUP",
+            extra={
+                "session_id": session_id,
+                "found": bool(flow_session),
+                "flow_session_id": (
+                    str(flow_session.id)
+                    if flow_session
+                    else None
+                ),
+            },
+        )
+
+        return flow_session
 
     @staticmethod
     async def create_flow_session(
@@ -107,7 +125,15 @@ class FlowSessionService:
 
         await db.flush()
         await db.refresh(flow_session)
-
+        logger.warning(
+            "FLOW_SESSION_CREATED",
+            extra={
+                "flow_session_id": flow_session.id,
+                "flow_template_id": flow_template.id,
+                "session_id": session_id,
+                "client_id": client_id,
+            },
+        )
         return flow_session
 
     @staticmethod

@@ -78,7 +78,15 @@ class FlowEngine:
             trigger_source=trigger_source,
             detected_language=language,
         )
-
+        logger.warning(
+            "FLOW_STARTED",
+            extra={
+                "flow_name": flow_template.flow_name,
+                "session_id": session_id,
+                "client_id": client_id,
+                "trigger_source": trigger_source,
+            },
+        )
         first_step = cls._build_flow_step(
             flow_template.steps[0]
         )
@@ -249,7 +257,13 @@ class FlowEngine:
         )
 
         template = flow_session.flow_template
-
+        logger.warning(
+            "FLOW_COMPLETED",
+            extra={
+                "flow_name": template.flow_name,
+                "flow_session_id": flow_session.id,
+            },
+        )
         return FlowCompletionResult(
             flow_completed=True,
             trigger_lead_capture=template.auto_trigger_lead_capture,

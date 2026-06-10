@@ -59,6 +59,15 @@ async def _process_telegram_message(
                 return
 
             # ✅ Timeout protection
+            logger.warning(
+                "TG_PROCESS_START",
+                extra={
+                    "chat_id": chat_id,
+                    "message": text,
+                    "client_id": client_id,
+                },
+            )
+
             response = await asyncio.wait_for(
                 process_chat_message(
                     db=db,
@@ -71,7 +80,27 @@ async def _process_telegram_message(
                 timeout=25,
             )
 
-            # ✅ Send Telegram reply
+            logger.warning(
+                "TG_AFTER_PROCESS_CHAT",
+                extra={
+                    "chat_id": chat_id,
+                    "response_message": (
+                        response.message[:200]
+                        if response and response.message
+                        else None
+                    ),
+                },
+            )
+
+            await db.commit()
+
+            logger.warning(
+                "TG_DB_COMMIT_SUCCESS",
+                extra={
+                    "chat_id": chat_id,
+                },
+            )
+
             if response and response.message:
                 await telegram.send_text(
                     chat_id=chat_id,
@@ -79,16 +108,33 @@ async def _process_telegram_message(
                     suggestions=response.suggestions,
                 )
 
+                logger.warning(
+                    "TG_REPLY_SENT",
+                    extra={
+                        "chat_id": chat_id,
+                    },
+                )
+
         except asyncio.TimeoutError:
             logger.warning( "telegram_message_processing_timeout", extra={ "integration_id": integration_id, "chat_id": chat_id, }, )
 
+
         except Exception:
+
+            await db.rollback()
+
             logger.exception(
+
                 "telegram_message_processing_failed",
+
                 extra={
+
                     "integration_id": integration_id,
+
                     "chat_id": chat_id,
+
                 },
+
             )
 
 

@@ -1620,38 +1620,6 @@ async def _handle_lead_fsm(
                     None,
                 )
 
-        # 🔥 ONLY reset if no data collected AND bot is not actively waiting for a field
-        QUESTION_INTENTS = {
-            "general",
-            "pricing",
-            "services",
-            "contact",
-            "product_inquiry",
-            "clarification",
-        }
-
-        if intent in QUESTION_INTENTS and not lead_data and not should_start_flow:
-            if context_data.get("next_field"):
-                # Bot asked a question and is waiting for user input (name/phone)
-                # Do NOT reset — fall through to extraction below
-                pass
-            else:
-                if fsm_state != LeadFSMState.idle:
-                    fsm_state, _ = await transition_fsm(
-                        db,
-                        FSMTransitionRequest(
-                            session=session,
-                            from_state=LeadFSMState.collecting,
-                            to_state=LeadFSMState.idle,
-                            event_type="lead_flow_reset_non_lead_intent",
-                            payload={"intent": intent},
-                        ),
-                    )
-                return fsm_state, {
-                    "lead_data": {},
-                    "next_field": None,
-                }
-
         # ─────────────────────────
         # 🔥 MULTI-FIELD EXTRACTION
         # ─────────────────────────
@@ -1773,6 +1741,42 @@ async def _handle_lead_fsm(
             f"next_field={context_data.get('next_field')!r} | "
             f"restart_after_rejection={context_data.get('restart_after_rejection')!r}"
         )
+
+
+
+        # 🔥 ONLY reset if no data collected AND bot is not actively waiting for a field
+        QUESTION_INTENTS = {
+            "general",
+            "pricing",
+            "services",
+            "contact",
+            "product_inquiry",
+            "clarification",
+        }
+
+        if (
+                intent in QUESTION_INTENTS
+                and not lead_data
+                and not should_start_flow
+                and not context_data.get("next_field")
+        ):
+            if fsm_state != LeadFSMState.idle:
+                fsm_state, _ = await transition_fsm(
+                    db,
+                    FSMTransitionRequest(
+                        session=session,
+                        from_state=LeadFSMState.collecting,
+                        to_state=LeadFSMState.idle,
+                        event_type="lead_flow_reset_non_lead_intent",
+                        payload={"intent": intent},
+                    ),
+                )
+
+            return fsm_state, {
+                "lead_data": {},
+                "next_field": None,
+            }
+
 
         has_name = bool(str(lead_data.get("name", "")).strip())
         has_phone = bool(str(lead_data.get("phone", "")).strip())

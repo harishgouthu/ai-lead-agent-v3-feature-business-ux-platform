@@ -2808,6 +2808,7 @@ async def process_chat_message(
                         "quick_actions": client.quick_actions,
                     },
                 )
+                await db.commit()
                 return ChatResponse(
                     session_id=session_id,
                     message="How can we help you today?",

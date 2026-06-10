@@ -255,25 +255,17 @@ class FlowSessionService:
             db: AsyncSession,
             flow_session: ChatFlowSession,
     ) -> ChatFlowSession:
-        """
-        Mark flow cancelled.
-
-        Used when user intentionally starts
-        another guided flow while one is active.
-        """
-
-        flow_session.status = "cancelled"
-        flow_session.last_step_at = utcnow()
-
-        await db.flush()
-        await db.refresh(flow_session)
 
         logger.warning(
             "FLOW_CANCELLED",
             extra={
                 "flow_session_id": flow_session.id,
                 "flow_template_id": flow_session.flow_template_id,
+                "status_changed_to": "abandoned",
             },
         )
 
-        return flow_session
+        return await FlowSessionService.abandon_flow_session(
+            db=db,
+            flow_session=flow_session,
+        )

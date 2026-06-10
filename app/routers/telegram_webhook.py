@@ -63,7 +63,7 @@ async def _process_telegram_message(
                 "TG_PROCESS_START",
                 extra={
                     "chat_id": chat_id,
-                    "message": text,
+                    "user_message": text,
                     "client_id": client_id,
                 },
             )

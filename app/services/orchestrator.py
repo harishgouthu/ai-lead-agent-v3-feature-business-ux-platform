@@ -2751,7 +2751,7 @@ async def process_chat_message(
                         active_flow.current_step
                         if active_flow else None
                     ),
-                    "message": clean_message,
+                    "user_message": clean_message,
                 },
             )
             flow_match = await FlowResolver.resolve_flow(
@@ -2776,7 +2776,7 @@ async def process_chat_message(
                     extra={
                         "old_flow_id": active_flow.flow_template_id,
                         "new_flow_id": flow_match.flow.id,
-                        "message": clean_message,
+                        "user_message": clean_message,
                     },
                 )
 

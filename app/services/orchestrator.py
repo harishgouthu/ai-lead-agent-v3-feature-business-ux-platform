@@ -2784,6 +2784,7 @@ async def process_chat_message(
                     flow_session=active_flow,
                 )
                 await db.flush()  # ← FIX 2 (flush after cancel)
+                db.expire(active_flow)
                 active_flow = None
 
             # ------------------------------------------------
@@ -2796,6 +2797,7 @@ async def process_chat_message(
                         flow_session=active_flow,  # ← FIX 1
                     )  # ← FIX 1
                     await db.flush()  # ← FIX 1
+                    db.expire(active_flow)
                     active_flow = None  # ← FIX 1
 
                 logger.warning(
@@ -2973,6 +2975,7 @@ async def process_chat_message(
                         flow_session=lingering,  # ← FIX 4
                     )  # ← FIX 4
                     await db.flush()  # ← FIX 4
+                    db.expire(lingering)
 
                 flow_response = await FlowEngine.start_flow(
                     db=db,
@@ -2982,6 +2985,7 @@ async def process_chat_message(
                     language=context_data.get("conversation_language", "en"),
                     trigger_source=flow_match.match_type or "keyword",
                 )
+                await db.commit()
                 return ChatResponse(
                     session_id=session_id,
                     message=flow_response.message,

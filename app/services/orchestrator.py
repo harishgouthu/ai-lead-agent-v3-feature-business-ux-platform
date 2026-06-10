@@ -2738,6 +2738,22 @@ async def process_chat_message(
                 db=db,
                 session_id=session_id,
             )
+            logger.warning(
+                "ACTIVE_FLOW_DEBUG",
+                extra={
+                    "session_id": session_id,
+                    "active_flow": bool(active_flow),
+                    "flow_session_id": (
+                        str(active_flow.id)
+                        if active_flow else None
+                    ),
+                    "current_step": (
+                        active_flow.current_step
+                        if active_flow else None
+                    ),
+                    "message": clean_message,
+                },
+            )
             if (
                     not active_flow
                     and clean_message_lower in {
@@ -2769,12 +2785,45 @@ async def process_chat_message(
                     lead_data={},
                 )
             if active_flow:
-
-                flow_result = await FlowEngine.process_answer(
-                    db=db,
-                    flow_session=active_flow,
-                    answer=clean_message,
+                logger.warning(
+                    "FLOW_PROCESS_START",
+                    extra={
+                        "flow_session_id": active_flow.id,
+                        "current_step": active_flow.current_step,
+                        "answer": clean_message,
+                    },
                 )
+                try:
+
+                    flow_result = await FlowEngine.process_answer(
+                        db=db,
+                        flow_session=active_flow,
+                        answer=clean_message,
+                    )
+
+                    logger.warning(
+                        "FLOW_PROCESS_SUCCESS",
+                        extra={
+                            "flow_session_id": active_flow.id,
+                            "current_step": active_flow.current_step,
+                            "next_message": flow_result.response.message,
+                            "options": flow_result.response.options,
+                        },
+                    )
+
+                except Exception as exc:
+
+                    logger.exception(
+                        "FLOW_PROCESS_FAILED",
+                        extra={
+                            "flow_session_id": active_flow.id,
+                            "current_step": active_flow.current_step,
+                            "answer": clean_message,
+                            "error": str(exc),
+                        },
+                    )
+
+                    raise
 
                 # ------------------------------------------------
                 # FLOW COMPLETED

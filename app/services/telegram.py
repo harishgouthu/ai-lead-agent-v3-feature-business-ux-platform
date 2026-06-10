@@ -99,10 +99,11 @@ class TelegramService:
         )
 
     async def send_text(
-        self,
-        chat_id: str,
-        text: str,
-        parse_mode: str = "HTML",
+            self,
+            chat_id: str,
+            text: str,
+            parse_mode: str = "HTML",
+            suggestions: list[str] | None = None,
     ) -> int | None:
         """
         Send Telegram text message.
@@ -119,13 +120,11 @@ class TelegramService:
         # -----------------------------------
 
         if not chat_id or not str(chat_id).strip():
-
             raise TelegramServiceError(
                 "chat_id is empty."
             )
 
         if not text or not text.strip():
-
             raise TelegramServiceError(
                 "Message text is empty."
             )
@@ -135,7 +134,6 @@ class TelegramService:
         # -----------------------------------
 
         if len(text) > 4096:
-
             logger.warning(
                 "telegram_message_truncated",
                 extra={
@@ -155,9 +153,34 @@ class TelegramService:
             "parse_mode": parse_mode,
         }
 
+        # -----------------------------------
+        # Telegram Reply Keyboard
+        # -----------------------------------
+
+        if suggestions:
+            payload["reply_markup"] = {
+                "keyboard": [
+                    [{"text": suggestion}]
+                    for suggestion in suggestions
+                ],
+                "resize_keyboard": True,
+                "one_time_keyboard": False,
+                "selective": True,
+            }
+
+            logger.info(
+                "telegram_keyboard_attached",
+                extra={
+                    "chat_id": chat_id,
+                    "suggestions": suggestions,
+                },
+            )
+
         client = _get_http_client()
 
         response = None
+
+        # keep all your existing retry logic below unchanged...
 
         # -----------------------------------
         # Retry transient failures

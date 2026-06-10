@@ -13,13 +13,13 @@ from app.core.encryption import encrypt_token
 # 🔥 CONFIG
 BOT_TOKEN = "8713437496:AAF7ImkkKeIfoa5YCS2flC5dGcSkfdI1LxE"
 
-CLIENT_ID = "d7ae8450-e1ef-43c0-b5e9-235b22d7e6db"
+CLIENT_ID = "0b54addd-e306-4005-952c-c3ac4d7f75a3"
 
-BOT_USERNAME = "raghava_realestate_bot"
+BOT_USERNAME = "AcmeRealEstateBot"
 
 # Hugging Face URL
 # BASE_URL = "https://harishgouth-ai-lead-agent.hf.space"
-BASE_URL = "https://ai-lead-agent-enhance-5mee.onrender.com"
+BASE_URL = "https://ai-lead-agent-v3-feature-business-ux.onrender.com"
 
 async def main():
     async with AsyncSessionLocal() as db:  # type: AsyncSession

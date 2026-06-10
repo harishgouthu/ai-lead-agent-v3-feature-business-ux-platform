@@ -2754,6 +2754,39 @@ async def process_chat_message(
                     "message": clean_message,
                 },
             )
+            flow_match = await FlowResolver.resolve_flow(
+                db=db,
+                client=client,
+                message=clean_message,
+                quick_action=clean_message,
+            )
+
+            # ------------------------------------------------
+            # AUTO FLOW SWITCH
+            # ------------------------------------------------
+
+            if (
+                    active_flow
+                    and flow_match.flow
+                    and flow_match.match_type == "quick_action"
+                    and flow_match.flow.id != active_flow.flow_template_id
+            ):
+                logger.warning(
+                    "FLOW_AUTO_SWITCH",
+                    extra={
+                        "old_flow_id": active_flow.flow_template_id,
+                        "new_flow_id": flow_match.flow.id,
+                        "message": clean_message,
+                    },
+                )
+
+                await FlowSessionService.cancel_flow_session(
+                    db=db,
+                    flow_session=active_flow,
+                )
+
+                active_flow = None
+
             if (
                     not active_flow
                     and clean_message_lower in {
@@ -2931,12 +2964,6 @@ async def process_chat_message(
             # raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
             # ---------------- FLOW RESOLUTION ----------------
 
-            flow_match = await FlowResolver.resolve_flow(
-                db=db,
-                client=client,
-                message=clean_message,
-                quick_action=clean_message,
-            )
 
             if flow_match.flow:
                 logger.warning(

@@ -249,3 +249,31 @@ class FlowSessionService:
         await db.refresh(flow_session)
 
         return flow_session
+
+    @staticmethod
+    async def cancel_flow_session(
+            db: AsyncSession,
+            flow_session: ChatFlowSession,
+    ) -> ChatFlowSession:
+        """
+        Mark flow cancelled.
+
+        Used when user intentionally starts
+        another guided flow while one is active.
+        """
+
+        flow_session.status = "cancelled"
+        flow_session.last_step_at = utcnow()
+
+        await db.flush()
+        await db.refresh(flow_session)
+
+        logger.warning(
+            "FLOW_CANCELLED",
+            extra={
+                "flow_session_id": flow_session.id,
+                "flow_template_id": flow_session.flow_template_id,
+            },
+        )
+
+        return flow_session

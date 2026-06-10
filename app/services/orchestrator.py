@@ -9,6 +9,7 @@ from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.chat_flow.exceptions import FlowValidationError
 from app.services.chat_flow.flow_engine import FlowEngine
 from app.services.chat_flow.flow_resolver import FlowResolver
 from app.services.chat_flow.flow_session_service import FlowSessionService
@@ -2762,13 +2763,12 @@ async def process_chat_message(
             )
 
             # ------------------------------------------------
-            # AUTO FLOW SWITCH
+            # AUTO FLOW SWITCH                  FIX 2: added "keyword"
             # ------------------------------------------------
-
             if (
                     active_flow
                     and flow_match.flow
-                    and flow_match.match_type == "quick_action"
+                    and flow_match.match_type in {"quick_action", "keyword"}  # ← FIX 2
                     and flow_match.flow.id != active_flow.flow_template_id
             ):
                 logger.warning(
@@ -2779,24 +2779,25 @@ async def process_chat_message(
                         "user_message": clean_message,
                     },
                 )
-
                 await FlowSessionService.cancel_flow_session(
                     db=db,
                     flow_session=active_flow,
                 )
-
+                await db.flush()  # ← FIX 2 (flush after cancel)
                 active_flow = None
 
-            if (
-                    not active_flow
-                    and clean_message_lower in {
-                "hi",
-                "hello",
-                "hey",
-                "start",
-                "menu",
-            }
-            ):
+            # ------------------------------------------------
+            # GREETING GUARD                    FIX 1: cancel active flow on greeting
+            # ------------------------------------------------
+            if clean_message_lower in {"hi", "hello", "hey", "start", "menu"}:  # ← FIX 1 (removed `not active_flow`)
+                if active_flow:  # ← FIX 1
+                    await FlowSessionService.cancel_flow_session(  # ← FIX 1
+                        db=db,  # ← FIX 1
+                        flow_session=active_flow,  # ← FIX 1
+                    )  # ← FIX 1
+                    await db.flush()  # ← FIX 1
+                    active_flow = None  # ← FIX 1
+
                 logger.warning(
                     "SHOW_CLIENT_QUICK_ACTIONS",
                     extra={
@@ -2805,7 +2806,6 @@ async def process_chat_message(
                         "quick_actions": client.quick_actions,
                     },
                 )
-
                 return ChatResponse(
                     session_id=session_id,
                     message="How can we help you today?",
@@ -2817,6 +2817,7 @@ async def process_chat_message(
                     is_lead_captured=False,
                     lead_data={},
                 )
+
             if active_flow:
                 logger.warning(
                     "FLOW_PROCESS_START",
@@ -2827,13 +2828,11 @@ async def process_chat_message(
                     },
                 )
                 try:
-
                     flow_result = await FlowEngine.process_answer(
                         db=db,
                         flow_session=active_flow,
                         answer=clean_message,
                     )
-
                     logger.warning(
                         "FLOW_PROCESS_SUCCESS",
                         extra={
@@ -2844,8 +2843,30 @@ async def process_chat_message(
                         },
                     )
 
-                except Exception as exc:
+                except FlowValidationError:  # ← FIX 3
+                    current_step_raw = active_flow.flow_template.steps[active_flow.current_step]
+                    step_obj = FlowEngine._build_flow_step(current_step_raw)
+                    step_options = await FlowEngine._get_step_options(
+                        db=db,
+                        client_id=client_id,
+                        step=step_obj,
+                    )
+                    return ChatResponse(
+                        session_id=session_id,
+                        message=_fsm_text(
+                            step_obj.question_key,
+                            context_data.get("conversation_language", "en"),
+                        ),
+                        intent="guided_flow",
+                        lead_fsm_state=session.lead_fsm_state,
+                        retrieved_chunk_ids=[],
+                        retrieval_trace_id=None,
+                        suggestions=step_options,
+                        is_lead_captured=False,
+                        lead_data={},
+                    )
 
+                except Exception as exc:
                     logger.exception(
                         "FLOW_PROCESS_FAILED",
                         extra={
@@ -2855,39 +2876,28 @@ async def process_chat_message(
                             "error": str(exc),
                         },
                     )
-
                     raise
 
                 # ------------------------------------------------
                 # FLOW COMPLETED
                 # ------------------------------------------------
                 if flow_result.response.flow_completed:
-
-                    # Store guided-flow metadata
                     context_data["flow_type"] = (
                         active_flow.flow_template.flow_name
                     )
-
                     context_data["qualification_data"] = (
                         flow_result.collected_data
                     )
-
                     context_data["conversation_mode"] = "guided"
 
-                    # Build CRM-friendly requirement summary
                     collected = flow_result.collected_data or {}
-
                     summary_parts = []
-
                     for key, value in collected.items():
-
                         if value is None:
                             continue
-
                         summary_parts.append(
                             f"{key.replace('_', ' ').title()}: {value}"
                         )
-
                     requirement_summary = ", ".join(summary_parts)
 
                     context_data["lead_requirement"] = (
@@ -2895,44 +2905,23 @@ async def process_chat_message(
                             or context_data.get("lead_requirement")
                             or clean_message
                     )
-
                     session.context_data = context_data
-
                     await db.flush()
 
-                    # --------------------------------------------
-                    # AUTO START LEAD FSM
-                    # --------------------------------------------
                     if flow_result.response.trigger_lead_capture:
                         session.lead_fsm_state = LeadFSMState.collecting
-
-                        lead_data = dict(
-                            context_data.get("lead_data") or {}
-                        )
-
+                        lead_data = dict(context_data.get("lead_data") or {})
                         lead_data["requirement"] = requirement_summary
-
                         context_data["lead_data"] = lead_data
-
                         context_data["next_field"] = "name"
                         lead_data["flow_type"] = context_data["flow_type"]
-
                         lead_data["qualification_data"] = (
                             context_data["qualification_data"]
                         )
-
                         session.context_data = context_data
-
                         await db.flush()
-                        language = context_data.get(
-                            "conversation_language",
-                            "en"
-                        )
-
-                        message = _fsm_text(
-                            "ask_name",
-                            language,
-                        )
+                        language = context_data.get("conversation_language", "en")
+                        message = _fsm_text("ask_name", language)
                         return ChatResponse(
                             session_id=session_id,
                             message=message,
@@ -2960,11 +2949,7 @@ async def process_chat_message(
                     lead_data={},
                 )
 
-            # ---------------- INTENT ----------------
-            # raw_intent, *_ = _coerce_intent_result(classify_intent(clean_message))
             # ---------------- FLOW RESOLUTION ----------------
-
-
             if flow_match.flow:
                 logger.warning(
                     "FLOW_START_REQUEST",
@@ -2975,18 +2960,28 @@ async def process_chat_message(
                     },
                 )
 
+                # ------------------------------------------------      ← FIX 4
+                # CANCEL ANY LINGERING FLOW BEFORE STARTING NEW        ← FIX 4
+                # ------------------------------------------------      ← FIX 4
+                lingering = await FlowSessionService.get_active_flow_session(  # ← FIX 4
+                    db=db,  # ← FIX 4
+                    session_id=session_id,  # ← FIX 4
+                )  # ← FIX 4
+                if lingering:  # ← FIX 4
+                    await FlowSessionService.cancel_flow_session(  # ← FIX 4
+                        db=db,  # ← FIX 4
+                        flow_session=lingering,  # ← FIX 4
+                    )  # ← FIX 4
+                    await db.flush()  # ← FIX 4
+
                 flow_response = await FlowEngine.start_flow(
                     db=db,
                     session_id=session_id,
                     client_id=client_id,
                     flow_template=flow_match.flow,
-                    language=context_data.get(
-                        "conversation_language",
-                        "en",
-                    ),
+                    language=context_data.get("conversation_language", "en"),
                     trigger_source=flow_match.match_type or "keyword",
                 )
-
                 return ChatResponse(
                     session_id=session_id,
                     message=flow_response.message,
@@ -2998,7 +2993,6 @@ async def process_chat_message(
                     is_lead_captured=False,
                     lead_data={},
                 )
-
             # ---------------- INTENT ----------------
 
             intent_result = await semantic_classify_intent(

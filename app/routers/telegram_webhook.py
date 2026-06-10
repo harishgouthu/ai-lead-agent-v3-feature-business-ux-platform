@@ -76,6 +76,7 @@ async def _process_telegram_message(
                 await telegram.send_text(
                     chat_id=chat_id,
                     text=response.message,
+                    suggestions=response.suggestions,
                 )
 
         except asyncio.TimeoutError:

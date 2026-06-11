@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.core.encryption import encrypt_token
+
 """
 clients.py — Tenant (Client) Management Router
 """
@@ -419,7 +421,6 @@ async def get_client(
 
     return ClientResponse.model_validate(client)
 
-
 @router.patch("/{client_id}", response_model=ClientResponse)
 async def update_client(
     client_id: str,
@@ -427,17 +428,36 @@ async def update_client(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> ClientResponse:
-    _require_admin_or_scoped_owner(user, client_id)
+    _require_admin_or_scoped_owner(
+        user,
+        client_id,
+    )
 
     client = (
-        await db.execute(select(Client).where(Client.id == client_id))
+        await db.execute(
+            select(Client).where(
+                Client.id == client_id
+            )
+        )
     ).scalar_one_or_none()
+
     if client is None:
-        raise HTTPException(status_code=404, detail="Client not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Client not found.",
+        )
 
-    updates = payload.model_dump(exclude_unset=True)
+    updates = payload.model_dump(
+        exclude_unset=True
+    )
 
-    if "slug" in updates and updates["slug"] != client.slug:
+    #
+    # Slug validation
+    #
+    if (
+        "slug" in updates
+        and updates["slug"] != client.slug
+    ):
         slug_conflict = (
             await db.execute(
                 select(Client.id).where(
@@ -446,21 +466,149 @@ async def update_client(
                 )
             )
         ).scalar_one_or_none()
-        if slug_conflict:
-            raise HTTPException(status_code=409, detail="Client slug already exists.")
 
+        if slug_conflict:
+            raise HTTPException(
+                status_code=409,
+                detail="Client slug already exists.",
+            )
+
+    #
+    # LLM Settings Validation
+    #
+    if "llm_settings" in updates:
+
+        llm_settings = (
+            updates["llm_settings"]
+            or {}
+        )
+
+        allowed_providers = {
+            "platform",
+            "groq",
+            "gemini",
+            "openai",
+        }
+
+        provider = str(
+            llm_settings.get(
+                "provider",
+                "platform",
+            )
+        ).strip().lower()
+
+        if provider not in allowed_providers:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Unsupported provider: "
+                    f"{provider}"
+                ),
+            )
+
+        llm_settings.setdefault(
+            "enabled",
+            True,
+        )
+
+        llm_settings.setdefault(
+            "provider",
+            "platform",
+        )
+
+        llm_settings.setdefault(
+            "use_client_key",
+            False,
+        )
+
+        #
+        # Encrypt client API key
+        #
+        raw_api_key = (
+            llm_settings.get("api_key")
+        )
+
+        use_client_key = (
+            llm_settings.get(
+                "use_client_key",
+                False,
+            )
+        )
+
+        if (
+            use_client_key
+            and not raw_api_key
+            and not llm_settings.get(
+                "encrypted_api_key"
+            )
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Client API key "
+                    "is required."
+                ),
+            )
+
+        if raw_api_key:
+
+            try:
+                llm_settings[
+                    "encrypted_api_key"
+                ] = encrypt_token(
+                    raw_api_key
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Unable to encrypt "
+                        "API key."
+                    ),
+                ) from exc
+
+            #
+            # Never store plaintext key
+            #
+            llm_settings.pop(
+                "api_key",
+                None,
+            )
+
+        updates[
+            "llm_settings"
+        ] = llm_settings
+
+    #
+    # Apply updates
+    #
     for key, value in updates.items():
-        setattr(client, key, value)
+        setattr(
+            client,
+            key,
+            value,
+        )
 
     try:
         await db.commit()
+
     except IntegrityError:
         await db.rollback()
-        raise HTTPException(status_code=409, detail="Client slug already exists.") from None
+
+        raise HTTPException(
+            status_code=409,
+            detail="Client slug already exists.",
+        ) from None
+
+    except Exception:
+        await db.rollback()
+        raise
 
     await db.refresh(client)
-    return ClientResponse.model_validate(client)
 
+    return ClientResponse.model_validate(
+        client
+    )
 
 @router.post("/{client_id}/rotate-key", response_model=dict)
 async def rotate_api_key(

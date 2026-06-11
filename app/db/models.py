@@ -333,7 +333,11 @@ class Client(Base):
         default="Our team will contact you soon.",
         nullable=False
     )
-
+    llm_settings: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False,
+    )
     # ─────────────────────────────────────────────────────────────
     # QUICK ACTIONS (NEW)
     # ─────────────────────────────────────────────────────────────

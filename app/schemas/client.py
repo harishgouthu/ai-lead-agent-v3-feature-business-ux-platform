@@ -85,7 +85,7 @@ class ClientUpdate(BaseModel):
     bot_tone: str | None = None
     language: str | None = None
     fallback_message: str | None = None
-
+    llm_settings: dict[str, Any] | None = None
     lead_capture_mode: LeadCaptureMode | None = None
 
     required_lead_fields: list[str] | None = None
@@ -129,7 +129,7 @@ class ClientResponse(BaseModel):
     bot_tone: str
     language: str
     fallback_message: str
-
+    llm_settings: dict[str, Any] | None = None
     lead_capture_mode: LeadCaptureMode
 
     required_lead_fields: list[str]

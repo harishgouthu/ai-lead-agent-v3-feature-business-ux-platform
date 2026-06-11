@@ -9,6 +9,7 @@ from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services import llm_router
 from app.services.chat_flow.exceptions import FlowValidationError
 from app.services.chat_flow.flow_engine import FlowEngine
 from app.services.chat_flow.flow_resolver import FlowResolver
@@ -39,7 +40,7 @@ from app.services.chat_helpers import (
 )
 from app.services.fsm import FSMTransitionRequest, transition_fsm
 from app.services.lead_fsm.policies import EXPLICIT_LEAD_PHRASES
-from app.services.llm import complete, token_count
+from app.services.llm import token_count
 from app.services.orchestration.helpers.fsm_translations import _fsm_text, _safe_format, should_detect_language
 from app.services.orchestration.helpers.language_detector import detect_language
 from app.services.retriever import RetrievalRequest, retrieve_with_trace
@@ -1392,8 +1393,9 @@ YES or NO
 
     try:
         result = await asyncio.wait_for(
-            complete(
-                prompt,
+            llm_router.complete(
+                client=client,
+                prompt=prompt,
                 fallback_message="NO",
             ),
             timeout=8,
@@ -3384,8 +3386,9 @@ async def process_chat_message(
                     )
 
                     try:
-                        assistant_text = await complete(
-                            prompt,
+                        assistant_text = await llm_router.complete(
+                            client=client,
+                            prompt=prompt,
                             fallback_message=base_answer,
                         )
                     except Exception:
@@ -3409,9 +3412,13 @@ async def process_chat_message(
                     )
 
                     try:
-                        assistant_text = await complete(
-                            prompt,
-                            fallback_message=_empty_result_response(final_intent, client_name),
+                        assistant_text = await llm_router.complete(
+                            client=client,
+                            prompt=prompt,
+                            fallback_message=_empty_result_response(
+                                final_intent,
+                                client_name,
+                            ),
                         )
                     except Exception:
                         logger.exception("llm_generation_failed")

@@ -1283,7 +1283,7 @@ def _is_lead_complete(lead_data: dict[str, Any], required_fields: list[str]) -> 
 
 
 
-async def should_trigger_lead_flow(message: str, intent: str) -> bool:
+async def should_trigger_lead_flow(client: Client,message: str, intent: str) -> bool:
     """
     Hybrid lead trigger:
       1) deterministic intent fast-path
@@ -1557,7 +1557,7 @@ async def _handle_lead_fsm(
             lead_trigger_source = "noise_guard"
             llm_skipped_reason = "intent"
         else:
-            should_start_flow = await should_trigger_lead_flow(raw_value, intent)
+            should_start_flow = await should_trigger_lead_flow( client, raw_value, intent)
             lead_trigger_source = "llm"
     else:
         llm_skipped_reason = "intent"
@@ -2632,15 +2632,9 @@ async def process_chat_message(
             #
             # if "conversation_language" not in context_data:
             #     context_data["conversation_language"] = detected_lang
-            context_data.setdefault(
-                "user_language",
-                detected_lang,
-            )
+            context_data["user_language"] = detected_lang
+            context_data["conversation_language"] = detected_lang
 
-            context_data.setdefault(
-                "conversation_language",
-                detected_lang,
-            )
 
             # Optional language switching
             try:

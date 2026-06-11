@@ -9,7 +9,7 @@ from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services import llm_router
+from app.services.llm_router import llm_router
 from app.services.chat_flow.exceptions import FlowValidationError
 from app.services.chat_flow.flow_engine import FlowEngine
 from app.services.chat_flow.flow_resolver import FlowResolver

@@ -15,14 +15,35 @@ BUSINESS_TEMPLATE_SEEDS = [
         "conversation_mode": "hybrid",
 
         "quick_actions": [
-            "Available Properties",
-            "Price Details",
-            "Book Site Visit",
-            "Location Details",
-            "Loan Assistance",
-            "Project Brochure",
-            "Talk To Agent",
-        ],
+                {
+                    "value": "Available Properties",
+                    "translations": {}
+                },
+                {
+                    "value": "Price Details",
+                    "translations": {}
+                },
+                {
+                    "value": "Book Site Visit",
+                    "translations": {}
+                },
+                {
+                    "value": "Location Details",
+                    "translations": {}
+                },
+                {
+                    "value": "Loan Assistance",
+                    "translations": {}
+                },
+                {
+                    "value": "Project Brochure",
+                    "translations": {}
+                },
+                {
+                    "value": "Talk To Agent",
+                    "translations": {}
+                }
+            ],
 
         "greeting_message": "greeting_real_estate",
 

@@ -2564,7 +2564,6 @@ async def process_chat_message(
                 db.add(session)
                 await db.flush()
             session_id = str(session.id)
-
             # 🔥 SINGLE SOURCE OF TRUTH
             context_data = dict(session.context_data or {})
 
@@ -2573,88 +2572,68 @@ async def process_chat_message(
             )
 
             # ─────────────────────────────
-            # 🌐 LANGUAGE (LLM-FIRST)
+            # 🌐 LANGUAGE DETECTION
             # ─────────────────────────────
-            detected_lang = None
 
-            # If we already have a language, keep it (stable conversations)
-            # Always detect current message language
             try:
 
                 if should_detect_language(clean_message):
-                    current_lang = detect_language(clean_message)
+
+                    detected_lang = detect_language(
+                        clean_message
+                    )
+
                 else:
-                    current_lang = existing_lang or "auto"
+
+                    detected_lang = (
+                            existing_lang
+                            or "auto"
+                    )
 
             except Exception:
-                current_lang = "auto"
 
-            # Prefer current message language when detected
-            if current_lang and current_lang != "auto":
-                detected_lang = current_lang
-            else:
-                detected_lang = existing_lang or "auto"
+                logger.exception(
+                    "LANGUAGE_DETECTION_FAILED",
+                    extra={
+                        "message": clean_message,
+                    },
+                )
 
+                detected_lang = (
+                        existing_lang
+                        or "auto"
+                )
 
-            # 🔥 ALWAYS FALLBACK TO AUTO (never force English)
             if not detected_lang:
                 detected_lang = "auto"
-            logger.info(
-                "LANGUAGE_STATE",
+
+            # ─────────────────────────────
+            # 🌐 LANGUAGE STATE UPDATE
+            # ─────────────────────────────
+
+            context_data["user_language"] = detected_lang
+            context_data["conversation_language"] = detected_lang
+
+            logger.warning(
+                "LANGUAGE_FINAL",
                 extra={
-                    "user_message": clean_message,
+                    "message": clean_message,
+                    "should_detect_language": should_detect_language(
+                        clean_message
+                    ),
                     "existing_lang": existing_lang,
                     "detected_lang": detected_lang,
-                    "conversation_language": context_data.get(
-                        "conversation_language"
-                    ),
-                    "user_language": context_data.get(
+                    "stored_user_language": context_data.get(
                         "user_language"
+                    ),
+                    "stored_conversation_language": context_data.get(
+                        "conversation_language"
                     ),
                 },
             )
 
-            # if "user_language" not in context_data:
-            #     context_data["user_language"] = detected_lang
-            #
-            # if "conversation_language" not in context_data:
-            #     context_data["conversation_language"] = detected_lang
-            context_data["user_language"] = detected_lang
-            context_data["conversation_language"] = detected_lang
-
-
-            # Optional language switching
-            try:
-
-                if should_detect_language(clean_message):
-                    new_lang = detect_language(clean_message)
-                else:
-                    new_lang = None
-
-                if (
-                        new_lang
-                        and new_lang != "auto"
-                        and new_lang != context_data.get("user_language")
-                ):
-                    old_lang = context_data.get("user_language")
-
-                    context_data["user_language"] = new_lang
-                    context_data["conversation_language"] = new_lang
-
-                    logger.info(
-                        "LANGUAGE_SWITCH",
-                        extra={
-                            "old_language": old_lang,
-                            "new_language": new_lang,
-                            "user_message": clean_message,
-                        },
-                    )
-
-            except Exception:
-                pass
-
             # ─────────────────────────────
-            # 🔥 SCRIPT DETECTION (NEW)
+            # 🔥 SCRIPT DETECTION
             # ─────────────────────────────
 
             def detect_script_type(text: str) -> str:
@@ -2667,7 +2646,7 @@ async def process_chat_message(
                     r'[\u0D00-\u0D7F]',  # Malayalam
                     r'[\u0980-\u09FF]',  # Bengali
                     r'[\u0A80-\u0AFF]',  # Gujarati
-                    r'[\u0A00-\u0A7F]',  # Punjabi (Gurmukhi)
+                    r'[\u0A00-\u0A7F]',  # Punjabi
                 ]
 
                 for pattern in native_patterns:
@@ -2676,27 +2655,20 @@ async def process_chat_message(
 
                 return "roman"
 
-            context_data["script_type"] = detect_script_type(clean_message)
-            # Native script messages should override old conversation language
-            if context_data["script_type"] == "native":
+            context_data["script_type"] = detect_script_type(
+                clean_message
+            )
 
-                try:
-                    native_lang = detect_language(clean_message)
-
-                    if native_lang and native_lang != "auto":
-                        context_data["user_language"] = native_lang
-                        context_data["conversation_language"] = native_lang
-
-                        logger.info(
-                            "LANGUAGE_OVERRIDE_NATIVE_SCRIPT",
-                            extra={
-                                "native_lang": native_lang,
-                            },
-                        )
-
-                except Exception:
-                    pass
-
+            logger.warning(
+                "SCRIPT_FINAL",
+                extra={
+                    "message": clean_message,
+                    "script_type": context_data.get(
+                        "script_type"
+                    ),
+                    "language": detected_lang,
+                },
+            )
             # ─────────────────────────────
             # 🔥 SAVE CONTEXT
             # ─────────────────────────────

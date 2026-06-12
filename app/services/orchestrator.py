@@ -2617,7 +2617,7 @@ async def process_chat_message(
             logger.warning(
                 "LANGUAGE_FINAL",
                 extra={
-                    "message": clean_message,
+                    "user_message": clean_message,
                     "should_detect_language": should_detect_language(
                         clean_message
                     ),
@@ -2662,7 +2662,7 @@ async def process_chat_message(
             logger.warning(
                 "SCRIPT_FINAL",
                 extra={
-                    "message": clean_message,
+                    "user_message": clean_message,
                     "script_type": context_data.get(
                         "script_type"
                     ),

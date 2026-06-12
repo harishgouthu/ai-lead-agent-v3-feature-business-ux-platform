@@ -69,7 +69,9 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
     ],
     "services": [
     ContentTypeEnum.product_detail,
-    ContentTypeEnum.use_cases],
+    ContentTypeEnum.use_cases,
+    ContentTypeEnum.general,
+    ContentTypeEnum.about,],
 
     # 🛠 Support / issues
     "support": [
@@ -115,7 +117,9 @@ INTENT_PRIORITY_MAP: dict[str, list[ContentTypeEnum]] = {
 CRITICAL_INTENTS_NO_FALLBACK = {"pricing", "contact"}
 SAFE_FALLBACK_INTENT_TYPES: dict[str, list[ContentTypeEnum]] = {
     "pricing": [ContentTypeEnum.general],
-    "services": [ContentTypeEnum.product_detail, ContentTypeEnum.use_cases],
+    "services": [ContentTypeEnum.product_detail, ContentTypeEnum.use_cases,ContentTypeEnum.general,
+        ContentTypeEnum.about,
+        ContentTypeEnum.faq,],
     "contact": [ContentTypeEnum.contact, ContentTypeEnum.general],
 }
 INTENT_KEYWORD_BOOSTS: dict[str, dict[ContentTypeEnum, float]] = {
@@ -1049,7 +1053,7 @@ async def retrieve_with_trace(
     query = _normalize_query(request.query)
     normalized_intent = str(request.intent or "").strip().lower()
     strict_no_fallback_intents = {"pricing", "contact"}
-    min_score_threshold = 0.25
+    min_score_threshold = 0.15
     fallback_used = False
     filters_for_trace: list[str] = []
 
@@ -1442,8 +1446,16 @@ async def retrieve_with_trace(
             },
         )
         if normalized_intent == "product_inquiry":
-            trace_id = await _persist_trace([], [])
-            return RetrievalResult([], [], trace_id, int((perf_counter() - started) * 1000))
+            logger.warning(
+                "PRODUCT_INQUIRY_SOFT_FALLBACK",
+                extra={
+                    "query": query,
+                    "max_score": float(max_score),
+                },
+            )
+
+            chunks = pre_intent_chunks[:request.top_k]
+            scores = pre_intent_scores[:request.top_k]
         if pre_intent_chunks:
             chunks = pre_intent_chunks[: request.top_k]
             scores = pre_intent_scores[: request.top_k]

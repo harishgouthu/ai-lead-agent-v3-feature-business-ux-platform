@@ -629,9 +629,9 @@ def _should_use_retrieval_first_answer(
 
 def _build_retrieval_first_answer(client_name: str, retrieved_chunks: list[Any]) -> str:
     bullets = []
-    for chunk in retrieved_chunks[:2]:
+    for chunk in retrieved_chunks[:3]:
         chunk_text = chunk.get("text", "") if isinstance(chunk, dict) else str(chunk)
-        c = " ".join(str(chunk_text).split())[:220].rstrip()
+        c = " ".join(str(chunk_text).split())[:400].rstrip()
         if c:
             bullets.append(f"- {c}")
 
@@ -869,19 +869,66 @@ def _apply_intent_correction(intent: str, message: str) -> str:
         return normalized
 
     # Recover missed product inquiries
-    if _looks_like_requirement_or_buying_signal(message):
+    # Recover missed product inquiries
+    if (
+            _looks_like_requirement_or_buying_signal(message)
+            and len(normalized_message.split()) >= 4
+    ):
         return "product_inquiry"
 
     return "general"
+def _build_retrieval_query(
+    message: str,
+    requirement: str | None,
+) -> str:
+    """
+    Build retrieval query.
 
-def _build_retrieval_query(message: str, requirement: str | None) -> str:
-    clean_message = str(message or "").strip()
-    requirement_text = str(requirement or "").strip()
+    Rules:
+    - Short follow-up questions should use only the current message.
+    - Requirement context should only be added for descriptive queries.
+    - Avoid polluting retrieval with lead-capture data.
+    """
 
-    if requirement_text:
-        return f"{requirement_text} {clean_message}".strip()
+    clean_message = str(
+        message or ""
+    ).strip()
 
-    return clean_message
+    requirement_text = str(
+        requirement or ""
+    ).strip()
+
+    if not clean_message:
+        return ""
+
+    #
+    # Short follow-up questions
+    #
+    # Examples:
+    #   which regions
+    #   pricing
+    #   contact details
+    #   documents required
+    #   where available
+    #
+    # Use only current message.
+    #
+    if len(clean_message.split()) <= 5:
+        return clean_message
+
+    #
+    # No requirement available
+    #
+    if not requirement_text:
+        return clean_message
+
+    #
+    # Long descriptive query
+    #
+    return (
+        f"{requirement_text} "
+        f"{clean_message}"
+    ).strip()
 
 
 

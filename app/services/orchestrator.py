@@ -972,58 +972,45 @@ def _build_prompt(
             or "auto")
 
     language_instruction = f"""
-CRITICAL LANGUAGE + SCRIPT INSTRUCTION:
+    CRITICAL LANGUAGE RULE
 
-You MUST detect BOTH:
-1. User language
-2. User script style
+    Detected Language: {language}
+    Detected Script Type: {script_type}
 
-Then STRICTLY follow:
+    HIGHEST PRIORITY RULE:
 
-SCRIPT RULE (MANDATORY):
+    Use ONLY the detected language and script
+    for the final response.
 
-- If user writes in any native script
-  (Telugu, Hindi, Tamil, Kannada, Malayalam,
-   Bengali, Gujarati, Punjabi, Marathi, etc.)
-  → Reply in the SAME native script
+    These settings override:
 
-- If user writes using English letters (Roman script)
-  → Reply using English letters (Roman style of that language)
+    - conversation history
+    - previous assistant messages
+    - retrieved documents
+    - retrieved chunks
+    - requirement context
+    - lead information
+    - stored session data
 
-DO NOT CHANGE SCRIPT STYLE.
+    Ignore the language used in those sources.
 
-Examples:
-- "నాకు ఇల్లు కావాలి" → Telugu script
-- "naku illu kavali" → Roman Telugu
-- "எனக்கு வீடு வேண்டும்" → Tamil script
-- "enaku veedu venum" → Roman Tamil
+    SCRIPT RULES:
 
-LANGUAGE RULE:
+    - native -> native script
+    - roman -> roman script
 
-- Reply in same language as user
-- Do NOT translate unless explicitly asked
-- Do NOT switch to English unless user used English for meaning
+    Never change script style.
 
-User language hint: {language}
-User script type: {script_type}
+    Do not perform your own language detection.
+    Language and script have already been determined by the system.
 
-CONVERSATION CONTINUITY RULE:
+    FINAL OUTPUT RULE:
 
-Continue replying using the stored conversation language
-and script type.
+    Generate the response only in:
 
-Do not switch language because of:
-- ok
-- yes
-- no
-- thanks
-- hello
-- short replies
-- phone numbers
-
-Only switch language if the user clearly requests
-another language or consistently changes language.
-"""
+    Language = {language}
+    Script Type = {script_type}
+    """
 
     # ─────────────────────────────
     # 🧠 SALES BEHAVIOR

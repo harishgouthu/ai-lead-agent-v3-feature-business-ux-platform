@@ -1,5 +1,5 @@
 from __future__ import annotations
-
+from typing import Any
 """
 services/telegram.py — Telegram Bot API Service
 
@@ -103,7 +103,7 @@ class TelegramService:
             chat_id: str,
             text: str,
             parse_mode: str = "HTML",
-            suggestions: list[str] | None = None,
+            suggestions: list[Any] | None = None,
     ) -> int | None:
         """
         Send Telegram text message.

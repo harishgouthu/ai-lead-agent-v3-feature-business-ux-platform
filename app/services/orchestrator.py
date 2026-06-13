@@ -2339,6 +2339,7 @@ MENU_TRIGGER_WORDS = {
     "ഹലോ",
     "മെനു",
 }
+
 async def process_analytics_event(
     ctx,
     client_id: str,
@@ -2833,10 +2834,85 @@ async def process_chat_message(
                     "user_message": clean_message,
                 },
             )
+
+            normalized_message = clean_message
+
+            for action in client.quick_actions or []:
+
+                if not isinstance(action, dict):
+                    continue
+
+                value = action.get("value")
+
+                translations = (
+                    action.get(
+                        "translations",
+                        {}
+                    )
+                )
+
+                valid_values = {
+                    str(value).lower()
+                }
+
+                valid_values.update(
+                    str(v).lower()
+                    for v in translations.values()
+                )
+
+                if (
+                        clean_message_lower
+                        in valid_values
+                ):
+                    normalized_message = value
+                    break
+                # ------------------------------------------------
+                # GREETING GUARD                    FIX 1: cancel active flow on greeting
+                # ------------------------------------------------
+                if clean_message_lower in {
+                    trigger.lower()
+                    for trigger in MENU_TRIGGER_WORDS
+                }:  # ← FIX 1 (removed `not active_flow`)
+                    if active_flow:  # ← FIX 1
+                        await FlowSessionService.cancel_flow_session(  # ← FIX 1
+                            db=db,  # ← FIX 1
+                            flow_session=active_flow,  # ← FIX 1
+                        )  # ← FIX 1
+                        await db.flush()  # ← FIX 1
+                        db.expire(active_flow)
+                        active_flow = None  # ← FIX 1
+
+                    logger.warning(
+                        "SHOW_CLIENT_QUICK_ACTIONS",
+                        extra={
+                            "session_id": session_id,
+                            "client_id": client_id,
+                            "quick_actions": client.quick_actions,
+                        },
+                    )
+                    await db.commit()
+                    return ChatResponse(
+                        session_id=session_id,
+                        message="How can we help you today?",
+                        intent="greeting",
+                        lead_fsm_state=session.lead_fsm_state,
+                        retrieved_chunk_ids=[],
+                        retrieval_trace_id=None,
+                        suggestions=FlowEngine._get_quick_actions(
+                            client.quick_actions or [],
+                            context_data.get(
+                                "conversation_language",
+                                "en",
+                            ),
+                        ),
+                        is_lead_captured=False,
+                        lead_data={},
+                    )
+
             flow_match = await FlowResolver.resolve_flow(
                 db=db,
                 client=client,
-                message=clean_message,
+                message=normalized_message,
                 quick_action=clean_message,
             )
 
@@ -2865,48 +2941,6 @@ async def process_chat_message(
                 db.expire(active_flow)
                 active_flow = None
 
-            # ------------------------------------------------
-            # GREETING GUARD                    FIX 1: cancel active flow on greeting
-            # ------------------------------------------------
-            if clean_message_lower in {
-                trigger.lower()
-                for trigger in MENU_TRIGGER_WORDS
-            }:  # ← FIX 1 (removed `not active_flow`)
-                if active_flow:  # ← FIX 1
-                    await FlowSessionService.cancel_flow_session(  # ← FIX 1
-                        db=db,  # ← FIX 1
-                        flow_session=active_flow,  # ← FIX 1
-                    )  # ← FIX 1
-                    await db.flush()  # ← FIX 1
-                    db.expire(active_flow)
-                    active_flow = None  # ← FIX 1
-
-                logger.warning(
-                    "SHOW_CLIENT_QUICK_ACTIONS",
-                    extra={
-                        "session_id": session_id,
-                        "client_id": client_id,
-                        "quick_actions": client.quick_actions,
-                    },
-                )
-                await db.commit()
-                return ChatResponse(
-                    session_id=session_id,
-                    message="How can we help you today?",
-                    intent="greeting",
-                    lead_fsm_state=session.lead_fsm_state,
-                    retrieved_chunk_ids=[],
-                    retrieval_trace_id=None,
-                    suggestions=FlowEngine._get_quick_actions(
-                        client.quick_actions or [],
-                        context_data.get(
-                            "conversation_language",
-                            "en",
-                        ),
-                    ),
-                    is_lead_captured=False,
-                    lead_data={},
-                )
 
             if active_flow:
                 logger.warning(

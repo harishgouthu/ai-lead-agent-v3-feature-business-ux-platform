@@ -144,18 +144,28 @@ _CANDIDATE_MULTIPLIER = 15
 
 # ── Dataclasses ────────────────────────────────────────────────────────────────
 
+# @dataclass(slots=True)
+# class RetrievalRequest:
+#     query:      str
+#     client_id:  str
+#     session_id: str
+#     message_id: int
+#     intent:     str
+#     fsm_state:  str | None
+#     requirement_context: str | None = None
+#     content_type: str | None = None
+#     top_k:      int = 5
 @dataclass(slots=True)
 class RetrievalRequest:
-    query:      str
-    client_id:  str
+    query: str
+    client_id: str
     session_id: str
-    message_id: int
-    intent:     str
-    fsm_state:  str | None
+    message_id: int | None = None
+    intent: str = "general"
+    fsm_state: str | None = None
     requirement_context: str | None = None
     content_type: str | None = None
-    top_k:      int = 5
-
+    top_k: int = 5
 
 @dataclass(slots=True)
 class RetrievalResult:
@@ -1077,9 +1087,20 @@ async def retrieve_with_trace(
         )
         try:
             db.add(trace)
+
             await db.flush()
+
+            return trace.id
+
         except Exception:
-            logger.exception("Failed to persist retrieval trace")
+
+            logger.exception(
+                "Failed to persist retrieval trace"
+            )
+
+            await db.rollback()
+
+            return None
 
     # ─────────────────────────────────────
     # 🔴 SHORT QUERY FALLBACK

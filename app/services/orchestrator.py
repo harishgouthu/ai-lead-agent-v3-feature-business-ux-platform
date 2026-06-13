@@ -2866,48 +2866,80 @@ async def process_chat_message(
                 ):
                     normalized_message = value
                     break
-                # ------------------------------------------------
-                # GREETING GUARD                    FIX 1: cancel active flow on greeting
-                # ------------------------------------------------
-                if clean_message_lower in {
-                    trigger.lower()
-                    for trigger in MENU_TRIGGER_WORDS
-                }:  # ← FIX 1 (removed `not active_flow`)
-                    if active_flow:  # ← FIX 1
-                        await FlowSessionService.cancel_flow_session(  # ← FIX 1
-                            db=db,  # ← FIX 1
-                            flow_session=active_flow,  # ← FIX 1
-                        )  # ← FIX 1
-                        await db.flush()  # ← FIX 1
-                        db.expire(active_flow)
-                        active_flow = None  # ← FIX 1
+            # ------------------------------------------------
+            # GREETING GUARD
+            # ------------------------------------------------
 
-                    logger.warning(
-                        "SHOW_CLIENT_QUICK_ACTIONS",
-                        extra={
-                            "session_id": session_id,
-                            "client_id": client_id,
-                            "quick_actions": client.quick_actions,
-                        },
+            if clean_message_lower in {
+                trigger.lower()
+                for trigger in MENU_TRIGGER_WORDS
+            }:
+
+                if active_flow:
+                    await FlowSessionService.cancel_flow_session(
+                        db=db,
+                        flow_session=active_flow,
                     )
-                    await db.commit()
-                    return ChatResponse(
-                        session_id=session_id,
-                        message="How can we help you today?",
-                        intent="greeting",
-                        lead_fsm_state=session.lead_fsm_state,
-                        retrieved_chunk_ids=[],
-                        retrieval_trace_id=None,
-                        suggestions=FlowEngine._get_quick_actions(
-                            client.quick_actions or [],
-                            context_data.get(
-                                "conversation_language",
-                                "en",
-                            ),
-                        ),
-                        is_lead_captured=False,
-                        lead_data={},
-                    )
+
+                    await db.flush()
+
+                    db.expire(active_flow)
+
+                    active_flow = None
+
+                logger.warning(
+                    "SHOW_CLIENT_QUICK_ACTIONS",
+                    extra={
+                        "session_id": session_id,
+                        "client_id": client_id,
+                        "quick_actions": client.quick_actions,
+                    },
+                )
+
+                language = context_data.get(
+                    "conversation_language",
+                    "en",
+                )
+
+                greeting_key = (
+                    f"greeting_{client.business_category.value}"
+                )
+
+                if greeting_key not in FSM_TRANSLATIONS:
+                    greeting_key = "greeting_custom"
+
+                greeting_message = _safe_format(
+                    _fsm_text(
+                        greeting_key,
+                        language,
+                    ),
+                    business_name=client.name,
+                )
+
+                await db.commit()
+
+                return ChatResponse(
+                    session_id=session_id,
+
+                    message=greeting_message,
+
+                    intent="greeting",
+
+                    lead_fsm_state=session.lead_fsm_state,
+
+                    retrieved_chunk_ids=[],
+
+                    retrieval_trace_id=None,
+
+                    suggestions=FlowEngine._get_quick_actions(
+                        client.quick_actions or [],
+                        language,
+                    ),
+
+                    is_lead_captured=False,
+
+                    lead_data={},
+                )
 
             flow_match = await FlowResolver.resolve_flow(
                 db=db,

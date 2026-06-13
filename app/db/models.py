@@ -3042,7 +3042,7 @@ class RetrievalTrace(Base):
         String(36), ForeignKey("chat_sessions.id", ondelete="CASCADE"), nullable=False, index=True
     )
     message_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("chat_messages.id", ondelete="CASCADE"), nullable=False, index=True
+        BigInteger, ForeignKey("chat_messages.id", ondelete="CASCADE"), nullable=True, index=True
     )
     client_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True

@@ -830,7 +830,7 @@ class FlowEngine:
                     flow_session.session_id
                 ),
 
-                message_id=0,
+                message_id=None,
 
                 intent=(
                         retrieval_config.get(

@@ -3477,6 +3477,18 @@ async def process_chat_message(
                     )
 
             weak_retrieval = _is_weak_retrieval(retrieved_chunks, final_intent)
+            logger.warning(
+                "RAG_RUNTIME_DEBUG",
+                extra={
+                    "intent": final_intent,
+                    "retrieved_count": len(retrieved_chunks),
+                    "weak_retrieval": weak_retrieval,
+                    "sample_chunks": [
+                        c.get("text", "")[:200]
+                        for c in retrieved_chunks[:3]
+                    ],
+                },
+            )
 
             # 🔥 FETCH LAST MESSAGES FOR CONTEXT (FIX)
             history = (
@@ -3521,22 +3533,33 @@ async def process_chat_message(
             # 🔥 FINAL RESPONSE GUARANTEE (PRODUCTION HYBRID AI + RETRIEVAL)
             if not assistant_text:
 
-                # 🟢 If retrieval is strong → use it + LLM rewrite (multilingual + natural)
                 if retrieved_chunks and not weak_retrieval:
+                    logger.warning(
+                        "RAG_RUNTIME_DEBUG",
+                        extra={
+                            "intent": final_intent,
+                            "retrieved_count": len(retrieved_chunks),
+                            "weak_retrieval": weak_retrieval,
+                            "sample_chunks": [
+                                c.get("text", "")[:200]
+                                for c in retrieved_chunks[:3]
+                            ],
+                        },
+                    )
 
-                    base_answer = _build_retrieval_first_answer(
+                    fallback_answer = _build_retrieval_first_answer(
                         client_name,
                         retrieved_chunks
                     )
 
                     prompt = _build_prompt(
                         client,
-                        base_answer,
+                        clean_message,
                         history=formatted_history,
-                        retrieved_chunks=[],
+                        retrieved_chunks=retrieved_chunks,
                         intent=final_intent,
                         fsm_state=None,
-                        requirement_context="",
+                        requirement_context=requirement_context,
                         context_data=context_data,
                     )
 
@@ -3544,11 +3567,11 @@ async def process_chat_message(
                         assistant_text = await llm_router.complete(
                             client=client,
                             prompt=prompt,
-                            fallback_message=base_answer,
+                            fallback_message=fallback_answer,
                         )
                     except Exception:
                         logger.exception("llm_rewrite_failed")
-                        assistant_text = base_answer
+                        assistant_text = fallback_answer
 
                     llm_skipped = False
 

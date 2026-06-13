@@ -2297,7 +2297,48 @@ async def enqueue_analytics_event(
         )
 
 
+MENU_TRIGGER_WORDS = {
+    # English
+    "hi",
+    "hello",
+    "hey",
+    "start",
+    "menu",
 
+    # Telugu
+    "హాయ్",
+    "హలో",
+    "నమస్తే",
+    "నమస్కారం",
+    "మెను",
+    "మెనూ",
+    "ప్రారంభించు",
+    "స్టార్ట్",
+
+    # Hindi
+    "हाय",
+    "हेलो",
+    "नमस्ते",
+    "शुरू",
+    "स्टार्ट",
+    "मेनू",
+
+    # Tamil
+    "வணக்கம்",
+    "ஹலோ",
+    "ஸ்டார்ட்",
+    "மெனு",
+
+    # Kannada
+    "ನಮಸ್ಕಾರ",
+    "ಹಲೋ",
+    "ಮೆನು",
+
+    # Malayalam
+    "നമസ്കാരം",
+    "ഹലോ",
+    "മെനു",
+}
 async def process_analytics_event(
     ctx,
     client_id: str,
@@ -2827,7 +2868,10 @@ async def process_chat_message(
             # ------------------------------------------------
             # GREETING GUARD                    FIX 1: cancel active flow on greeting
             # ------------------------------------------------
-            if clean_message_lower in {"hi", "hello", "hey", "start", "menu"}:  # ← FIX 1 (removed `not active_flow`)
+            if clean_message_lower in {
+                trigger.lower()
+                for trigger in MENU_TRIGGER_WORDS
+            }:  # ← FIX 1 (removed `not active_flow`)
                 if active_flow:  # ← FIX 1
                     await FlowSessionService.cancel_flow_session(  # ← FIX 1
                         db=db,  # ← FIX 1

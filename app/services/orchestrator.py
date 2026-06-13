@@ -2865,6 +2865,15 @@ async def process_chat_message(
                         clean_message_lower
                         in valid_values
                 ):
+                    logger.warning(
+                        "QUICK_ACTION_MATCHED",
+                        extra={
+                            "incoming_message": clean_message,
+                            "canonical_value": value,
+                            "translations": translations,
+                        },
+                    )
+
                     normalized_message = value
                     break
             # ------------------------------------------------
@@ -2941,12 +2950,22 @@ async def process_chat_message(
 
                     lead_data={},
                 )
-
+            logger.warning(
+                "FLOW_INPUT_DEBUG",
+                extra={
+                    "channel": str(channel),
+                    "clean_message": clean_message,
+                    "normalized_message": normalized_message,
+                    "language": context_data.get(
+                        "conversation_language"
+                    ),
+                },
+            )
             flow_match = await FlowResolver.resolve_flow(
                 db=db,
                 client=client,
                 message=normalized_message,
-                quick_action=clean_message,
+                quick_action=normalized_message,
             )
 
             # ------------------------------------------------

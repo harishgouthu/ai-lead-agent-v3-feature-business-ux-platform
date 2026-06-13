@@ -7,9 +7,9 @@ from app.seeds.real_estate_category.property_search_flow import PROPERTY_SEARCH_
 from app.seeds.real_estate_category.site_visit_flow import SITE_VISIT_FLOW
 
 REAL_ESTATE_FLOWS = [
-    PROPERTY_SEARCH_FLOW,
-    SITE_VISIT_FLOW,
-    LOAN_ASSISTANCE_FLOW,
-    PROJECT_BROCHURE_FLOW,
-    PROPERTY_COMPARISON_FLOW,
+    PROPERTY_SEARCH_FLOW
+    # SITE_VISIT_FLOW,
+    # LOAN_ASSISTANCE_FLOW,
+    # PROJECT_BROCHURE_FLOW,
+    # PROPERTY_COMPARISON_FLOW,
 ]

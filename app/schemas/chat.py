@@ -82,7 +82,9 @@ class ChatResponse(BaseModel):
     lead_fsm_state: LeadFSMState
     retrieved_chunk_ids: list[int] = Field(default_factory=list)
     retrieval_trace_id: int | None = None
-    suggestions: list[str] = Field(default_factory=list)
+    suggestions: list[Any] = Field(default_factory=list)
+
+
 
 
 class ChatSessionListResponse(BaseModel):

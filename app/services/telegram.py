@@ -158,11 +158,42 @@ class TelegramService:
         # -----------------------------------
 
         if suggestions:
+
+            keyboard = []
+
+            for suggestion in suggestions:
+
+                if isinstance(
+                        suggestion,
+                        dict,
+                ):
+
+                    button_text = (
+                            suggestion.get(
+                                "label"
+                            )
+                            or suggestion.get(
+                        "value"
+                    )
+                            or ""
+                    )
+
+                else:
+
+                    button_text = str(
+                        suggestion
+                    )
+
+                keyboard.append(
+                    [
+                        {
+                            "text": button_text
+                        }
+                    ]
+                )
+
             payload["reply_markup"] = {
-                "keyboard": [
-                    [{"text": suggestion}]
-                    for suggestion in suggestions
-                ],
+                "keyboard": keyboard,
                 "resize_keyboard": True,
                 "one_time_keyboard": False,
                 "selective": True,
@@ -175,7 +206,6 @@ class TelegramService:
                     "suggestions": suggestions,
                 },
             )
-
         client = _get_http_client()
 
         response = None

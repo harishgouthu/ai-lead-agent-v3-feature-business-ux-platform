@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+
+
 @dataclass(slots=True)
 class FlowStep:
     """
@@ -11,37 +13,79 @@ class FlowStep:
     """
 
     step_number: int
-    field_name: str
-    question_key: str
+
+    field_name: str | None = None
+
+    step_type: str = "question"
+
+    # --------------------------------------------------
+    # Question Step
+    # --------------------------------------------------
+
+    question_key: str | None = None
+
+    question_text: str | None = None
+
+    question_translations: dict[str, str] = field(
+        default_factory=dict
+    )
 
     required: bool = True
 
-    options: list[str] = field(default_factory=list)
+    options: list[dict] = field(
+        default_factory=list
+    )
+
+    # --------------------------------------------------
+    # Retrieval Step
+    # --------------------------------------------------
+
+    retrieval_config: dict[str, Any] = field(
+        default_factory=dict
+    )
+
+    retrieval_result_key: str | None = None
+
+    message_key: str | None = None
+
+    fallback_key: str | None = None
+
+    # --------------------------------------------------
+    # Dynamic Inputs
+    # --------------------------------------------------
 
     input_type: str | None = None
 
     dynamic_source: str | None = None
-
-
 @dataclass(slots=True)
 class FlowResponse:
+    """
+    Runtime response returned by FlowEngine.
+    """
+
     message: str
 
     current_step: int
 
     total_steps: int
 
-    options: list[str] = field(default_factory=list)
+    options: list[dict] = field(
+        default_factory=list
+    )
 
     flow_session_id: int | None = None
 
     field_name: str | None = None
 
+    step_type: str = "question"
+
     flow_completed: bool = False
 
     trigger_lead_capture: bool = False
 
-    metadata: dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(
+        default_factory=dict
+    )
 
 
 @dataclass(slots=True)
@@ -83,4 +127,6 @@ class DynamicOptionResult:
 
     source: str
 
-    options: list[str] = field(default_factory=list)
+    options: list[dict] = field(
+        default_factory=list
+    )

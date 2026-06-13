@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -42,27 +44,81 @@ class FlowEngine:
     """
 
     @staticmethod
-    def _build_flow_step(raw_step: dict) -> FlowStep:
+    def _build_flow_step(
+            raw_step: dict,
+    ) -> FlowStep:
+
         return FlowStep(
             step_number=raw_step["step_number"],
-            field_name=raw_step["field_name"],
-            question_key=raw_step["question_key"],
-            required=raw_step.get("required", True),
-            options=raw_step.get("options", []),
-            input_type=raw_step.get("input_type"),
-            dynamic_source=raw_step.get("dynamic_source"),
+
+            field_name=raw_step.get(
+                "field_name"
+            ),
+
+            step_type=raw_step.get(
+                "step_type",
+                "question",
+            ),
+
+            question_key=raw_step.get(
+                "question_key"
+            ),
+
+            question_text=raw_step.get(
+                "question_text"
+            ),
+
+            question_translations=raw_step.get(
+                "question_translations",
+                {},
+            ),
+
+            required=raw_step.get(
+                "required",
+                True,
+            ),
+
+            options=raw_step.get(
+                "options",
+                [],
+            ),
+
+            retrieval_config=raw_step.get(
+                "retrieval_config",
+                {},
+            ),
+
+            retrieval_result_key=raw_step.get(
+                "retrieval_result_key"
+            ),
+
+            message_key=raw_step.get(
+                "message_key"
+            ),
+
+            fallback_key = raw_step.get(
+                "fallback_key"
+            ),
+
+            input_type=raw_step.get(
+                "input_type"
+            ),
+
+            dynamic_source=raw_step.get(
+                "dynamic_source"
+            ),
         )
 
     @classmethod
     async def start_flow(
-        cls,
-        db,
-        *,
-        session_id: str,
-        client_id: str,
-        flow_template,
-        language: str = "en",
-        trigger_source: str = "quick_action",
+            cls,
+            db,
+            *,
+            session_id: str,
+            client_id: str,
+            flow_template,
+            language: str = "en",
+            trigger_source: str = "quick_action",
     ) -> FlowResponse:
 
         if not flow_template.steps:
@@ -78,6 +134,7 @@ class FlowEngine:
             trigger_source=trigger_source,
             detected_language=language,
         )
+
         logger.warning(
             "FLOW_STARTED",
             extra={
@@ -87,6 +144,7 @@ class FlowEngine:
                 "trigger_source": trigger_source,
             },
         )
+
         first_step = cls._build_flow_step(
             flow_template.steps[0]
         )
@@ -95,26 +153,37 @@ class FlowEngine:
             db=db,
             client_id=client_id,
             step=first_step,
+            language=language,
         )
+
         logger.warning(
             "FLOW_FIRST_STEP",
             extra={
                 "flow_name": flow_template.flow_name,
                 "field_name": first_step.field_name,
                 "question_key": first_step.question_key,
+                "step_type": first_step.step_type,
                 "options": options,
             },
         )
+
         return FlowResponse(
-            message=_fsm_text(
-                first_step.question_key,
+            message=cls._get_question_text(
+                first_step,
                 language,
             ),
+
             current_step=1,
+
             total_steps=flow_template.total_steps,
+
             options=options,
+
             flow_session_id=flow_session.id,
+
             field_name=first_step.field_name,
+
+            step_type=first_step.step_type,
         )
 
     @classmethod
@@ -151,54 +220,127 @@ class FlowEngine:
                     current_step=template.total_steps,
                     total_steps=template.total_steps,
                     flow_completed=True,
-                    trigger_lead_capture=completion.trigger_lead_capture,
+                    trigger_lead_capture=(
+                        completion.trigger_lead_capture
+                    ),
                     flow_session_id=flow_session.id,
+                    step_type="completion",
                 ),
-                collected_data=flow_session.collected_data,
+                collected_data=(
+                    flow_session.collected_data
+                ),
             )
 
         step = cls._build_flow_step(
             template.steps[current_index]
         )
 
-        # ----------------------------------------------------------
+        # --------------------------------------------------
+        # Retrieval Step
+        # --------------------------------------------------
+
+        if step.step_type == "retrieval":
+            return await cls._process_retrieval_step(
+                db=db,
+                flow_session=flow_session,
+                step=step,
+            )
+
+        # --------------------------------------------------
         # Resolve options before validation
-        # Supports both:
-        # - static options
-        # - dynamic_source options
-        # ----------------------------------------------------------
+        # --------------------------------------------------
 
         available_options = await cls._get_step_options(
             db=db,
             client_id=flow_session.client_id,
             step=step,
+            language=(
+                    flow_session.detected_language
+                    or "en"
+            ),
         )
+        resolved_answer = answer
 
-        await cls._validate_answer(
-            step=step,
-            answer=answer,
-            allowed_options=available_options,
-        )
+        for option in available_options:
+
+            label = (
+                option.get("label", "")
+                .strip()
+                .lower()
+            )
+
+            value = option.get(
+                "value",
+                ""
+            ).strip()
+
+            if (
+                    answer.strip().lower()
+                    == label
+            ):
+                resolved_answer = value
+                break
+        # --------------------------------------------------
+        # Validate Question Answer
+        # --------------------------------------------------
+
+        if step.step_type == "question":
+            await cls._validate_answer(
+                step=step,
+                answer=resolved_answer,
+                allowed_options=[
+                    option["value"]
+                    for option in available_options
+                ],
+            )
 
         collected_data = dict(
             flow_session.collected_data or {}
         )
 
-        collected_data[step.field_name] = answer
+        # --------------------------------------------------
+        # Store Answer
+        # --------------------------------------------------
+
+        if (
+                step.step_type == "question"
+                and step.field_name
+        ):
+            collected_data[
+                step.field_name
+            ] = resolved_answer
+
         step_history = list(
             flow_session.step_history or []
         )
 
         step_history.append(
             {
-                "step_number": step.step_number,
-                "field_name": step.field_name,
-                "question_key": step.question_key,
-                "answer": answer,
+                "step_number":
+                    step.step_number,
+
+                "step_type":
+                    step.step_type,
+
+                "field_name":
+                    step.field_name,
+
+                "question_key":
+                    step.question_key,
+
+                "answer":
+                    (
+                        answer
+                        if step.step_type
+                           == "question"
+                        else None
+                    ),
             }
         )
 
-        next_step_number = current_index + 1
+        next_step_number = (
+                current_index + 1
+        )
 
         await FlowSessionService.update_flow_session(
             db=db,
@@ -207,6 +349,10 @@ class FlowEngine:
             collected_data=collected_data,
             step_history=step_history,
         )
+
+        # --------------------------------------------------
+        # Flow Complete
+        # --------------------------------------------------
 
         if next_step_number >= template.total_steps:
             completion = await cls.complete_flow(
@@ -220,8 +366,11 @@ class FlowEngine:
                     current_step=template.total_steps,
                     total_steps=template.total_steps,
                     flow_completed=True,
-                    trigger_lead_capture=completion.trigger_lead_capture,
+                    trigger_lead_capture=(
+                        completion.trigger_lead_capture
+                    ),
                     flow_session_id=flow_session.id,
+                    step_type="completion",
                 ),
                 collected_data=collected_data,
             )
@@ -230,28 +379,59 @@ class FlowEngine:
             template.steps[next_step_number]
         )
 
+        # --------------------------------------------------
+        # Auto Execute Retrieval Step
+        # --------------------------------------------------
+
+        if next_step.step_type == "retrieval":
+            return await cls._process_retrieval_step(
+                db=db,
+                flow_session=flow_session,
+                step=next_step,
+            )
+
         options = await cls._get_step_options(
             db=db,
             client_id=flow_session.client_id,
             step=next_step,
+            language=(
+                    flow_session.detected_language
+                    or "en"
+            ),
         )
 
         return FlowAnswerResult(
             response=FlowResponse(
-                message=_fsm_text(
-                    next_step.question_key,
-                    flow_session.detected_language or "en",
+                message=cls._get_question_text(
+                    next_step,
+                    flow_session.detected_language
+                    or "en",
                 ),
-                current_step=next_step_number + 1,
-                total_steps=template.total_steps,
+
+                current_step=(
+                        next_step_number + 1
+                ),
+
+                total_steps=(
+                    template.total_steps
+                ),
+
                 options=options,
-                flow_session_id=flow_session.id,
-                field_name=next_step.field_name,
+
+                flow_session_id=(
+                    flow_session.id
+                ),
+
+                field_name=(
+                    next_step.field_name
+                ),
+
+                step_type=(
+                    next_step.step_type
+                ),
             ),
             collected_data=collected_data,
         )
-
-
     @classmethod
     async def complete_flow(
         cls,
@@ -289,26 +469,70 @@ class FlowEngine:
             answer: str,
             allowed_options: list[str] | None = None,
     ) -> None:
-        if step.required and not answer.strip():
+        """
+        Validate user answer for a flow step.
+
+        Notes:
+        - Retrieval steps require no validation.
+        - Message steps require no validation.
+        - Confirmation steps may reuse option validation.
+        - Question steps support:
+            - required checks
+            - option validation
+        """
+
+        # --------------------------------------------------
+        # Non-Question Steps
+        # --------------------------------------------------
+
+        if step.step_type in {
+            "retrieval",
+            "message",
+        }:
+            return
+
+        answer = (
+                answer or ""
+        ).strip()
+
+        # --------------------------------------------------
+        # Required Validation
+        # --------------------------------------------------
+
+        if step.required and not answer:
             raise StepRequiredError(
                 step.field_name,
             )
 
+        # --------------------------------------------------
+        # Option Validation
+        # --------------------------------------------------
+
         options = allowed_options or []
 
         if options:
+
             allowed = {
                 str(v).strip().lower()
                 for v in options
+                if str(v).strip()
             }
 
-            if answer.strip().lower() not in allowed:
+            if answer.lower() not in allowed:
                 logger.warning(
                     "FLOW_INVALID_OPTION",
                     extra={
-                        "field_name": step.field_name,
-                        "answer": answer,
-                        "allowed_options": options,
+                        "field_name":
+                            step.field_name,
+
+                        "step_type":
+                            step.step_type,
+
+                        "answer":
+                            answer,
+
+                        "allowed_options":
+                            options,
                     },
                 )
 
@@ -322,7 +546,8 @@ class FlowEngine:
             *,
             client_id: str,
             step: FlowStep,
-    ) -> list[str]:
+            language: str = "en",
+    ) -> list[dict]:
         """
         Resolve options for the current flow step.
 
@@ -333,23 +558,79 @@ class FlowEngine:
         """
 
         if step.options:
-            return [
-                str(v).strip()
-                for v in step.options
-                if str(v).strip()
-            ]
+
+            resolved_options = []
+
+            for option in step.options:
+
+                if isinstance(option, dict):
+
+                    value = (
+                            option.get("value")
+                            or ""
+                    )
+
+                    translations = (
+                        option.get(
+                            "translations",
+                            {},
+                        )
+                    )
+
+                    label = (
+                            translations.get(
+                                language
+                            )
+                            or translations.get(
+                        "en"
+                    )
+                            or value
+                    )
+
+                    resolved_options.append(
+                        {
+                            "value": value,
+                            "label": label,
+                        }
+                    )
+
+                elif option:
+
+                    value = str(option).strip()
+
+                    resolved_options.append(
+                        {
+                            "value": value,
+                            "label": value,
+                        }
+                    )
+
+            return resolved_options
 
         if not step.dynamic_source:
             return []
 
         try:
-            return await DynamicOptionService.get_options(
-                db=db,
-                client_id=client_id,
-                source_key=step.dynamic_source,
+
+            dynamic_options = (
+                await DynamicOptionService.get_options(
+                    db=db,
+                    client_id=client_id,
+                    source_key=step.dynamic_source,
+                )
             )
 
+            return [
+                {
+                    "value": str(v).strip(),
+                    "label": str(v).strip(),
+                }
+                for v in dynamic_options
+                if str(v).strip()
+            ]
+
         except DynamicOptionSourceError:
+
             logger.warning(
                 "Dynamic source missing",
                 extra={
@@ -357,9 +638,11 @@ class FlowEngine:
                     "client_id": client_id,
                 },
             )
+
             return []
 
         except DynamicOptionResolutionError:
+
             logger.exception(
                 "Dynamic source resolution failed",
                 extra={
@@ -367,9 +650,11 @@ class FlowEngine:
                     "client_id": client_id,
                 },
             )
+
             return []
 
         except Exception:
+
             logger.exception(
                 "Unexpected dynamic option error",
                 extra={
@@ -377,4 +662,404 @@ class FlowEngine:
                     "client_id": client_id,
                 },
             )
+
             return []
+
+    @staticmethod
+    def _get_question_text(
+            step: FlowStep,
+            language: str,
+    ) -> str:
+        """
+        Resolve question text for the current step.
+
+        Priority:
+        1. question_translations
+        2. question_text
+        3. FSM question_key
+        4. Empty string
+        """
+
+        if step.question_translations:
+            return (
+                    step.question_translations.get(
+                        language
+                    )
+                    or step.question_translations.get(
+                "en"
+            )
+                    or step.question_text
+                    or ""
+            )
+
+        if step.question_text:
+            return step.question_text
+
+        if step.question_key:
+            return _fsm_text(
+                step.question_key,
+                language,
+            )
+
+        return ""
+
+    @staticmethod
+    def _get_quick_actions(
+            quick_actions: list[dict],
+            language: str,
+    ) -> list[dict]:
+
+        result = []
+
+        for action in quick_actions or []:
+            value = action.get(
+                "value",
+                "",
+            )
+
+            translations = action.get(
+                "translations",
+                {},
+            )
+
+            label = (
+                    translations.get(language)
+                    or translations.get("en")
+                    or value
+            )
+
+            result.append(
+                {
+                    "value": value,
+                    "label": label,
+                }
+            )
+
+        return result
+
+    @classmethod
+    async def _process_retrieval_step(
+            cls,
+            db,
+            *,
+            flow_session,
+            step: FlowStep,
+    ) -> FlowAnswerResult:
+        from app.services import retrieve_with_trace, RetrievalRequest
+        template = flow_session.flow_template
+
+        retrieval_config = (
+                step.retrieval_config or {}
+        )
+
+        query_template = (
+                retrieval_config.get(
+                    "query_template"
+                )
+                or ""
+        )
+
+        collected_data = dict(
+            flow_session.collected_data or {}
+        )
+
+        # --------------------------------------------------
+        # Build Query
+        # --------------------------------------------------
+
+        try:
+
+            query = query_template.format(
+                **collected_data
+            ).strip()
+
+        except Exception:
+
+            logger.exception(
+                "FLOW_RETRIEVAL_QUERY_BUILD_FAILED",
+                extra={
+                    "flow_session_id":
+                        flow_session.id,
+                    "flow_name":
+                        template.flow_name,
+                    "query_template":
+                        query_template,
+                },
+            )
+
+            query = ""
+
+        if not query:
+            query = " ".join(
+                str(v)
+                for v in collected_data.values()
+                if (
+                        v
+                        and not isinstance(v, dict)
+                )
+            )
+
+        logger.info(
+            "FLOW_RETRIEVAL_STARTED",
+            extra={
+                "flow_session_id":
+                    flow_session.id,
+                "flow_name":
+                    template.flow_name,
+                "query":
+                    query,
+            },
+        )
+
+        # --------------------------------------------------
+        # Execute Retrieval
+        # --------------------------------------------------
+
+        retrieval_result = None
+
+        try:
+
+            request = RetrievalRequest(
+                query=query,
+
+                client_id=str(
+                    flow_session.client_id
+                ),
+
+                session_id=str(
+                    flow_session.session_id
+                ),
+
+                message_id=0,
+
+                intent=(
+                        retrieval_config.get(
+                            "intent"
+                        )
+                        or "general"
+                ),
+
+                fsm_state=None,
+
+                requirement_context=None,
+
+                content_type=(
+                    retrieval_config.get(
+                        "content_type"
+                    )
+                ),
+
+                top_k=int(
+                    retrieval_config.get(
+                        "top_k",
+                        5,
+                    )
+                ),
+            )
+
+            retrieval_result = (
+                await retrieve_with_trace(
+                    db=db,
+                    request=request,
+                )
+            )
+
+        except Exception:
+
+            logger.exception(
+                "FLOW_RETRIEVAL_FAILED",
+                extra={
+                    "flow_session_id":
+                        flow_session.id,
+                    "flow_name":
+                        template.flow_name,
+                    "query":
+                        query,
+                },
+            )
+
+        # --------------------------------------------------
+        # Store Retrieval Metadata
+        # --------------------------------------------------
+
+        result_key = (
+                step.retrieval_result_key
+                or step.field_name
+                or f"retrieval_{step.step_number}"
+        )
+
+        if retrieval_result:
+
+            collected_data[result_key] = {
+
+                "trace_id":
+                    retrieval_result.trace_id,
+
+                "retrieval_ms":
+                    retrieval_result.retrieval_ms,
+
+                "result_count":
+                    len(
+                        retrieval_result.chunks
+                    ),
+
+                "chunk_ids": [
+                    chunk.id
+                    for chunk in (
+                        retrieval_result.chunks
+                    )
+                ],
+
+                "top_results": [
+                    {
+                        "id": chunk.id,
+                        "title": (
+                            chunk.section_title
+                        ),
+                        "content": (
+                            chunk.content[:200]
+                        ),
+                    }
+                    for chunk in (
+                        retrieval_result.chunks[:3]
+                    )
+                ],
+            }
+
+        else:
+
+            collected_data[result_key] = {
+                "trace_id": None,
+                "retrieval_ms": None,
+                "result_count": 0,
+                "chunk_ids": [],
+                "top_results": [],
+            }
+
+        # --------------------------------------------------
+        # Advance Session
+        # --------------------------------------------------
+
+        next_step_number = (
+                flow_session.current_step + 1
+        )
+
+        await FlowSessionService.update_flow_session(
+            db=db,
+            flow_session=flow_session,
+            current_step=next_step_number,
+            collected_data=collected_data,
+        )
+
+        # --------------------------------------------------
+        # Flow Complete
+        # --------------------------------------------------
+
+        if next_step_number >= template.total_steps:
+            completion = await cls.complete_flow(
+                db=db,
+                flow_session=flow_session,
+            )
+
+            return FlowAnswerResult(
+                response=FlowResponse(
+                    message=(
+                        completion
+                        .completion_message
+                    ),
+                    current_step=(
+                        template.total_steps
+                    ),
+                    total_steps=(
+                        template.total_steps
+                    ),
+                    flow_completed=True,
+                    trigger_lead_capture=(
+                        completion
+                        .trigger_lead_capture
+                    ),
+                    flow_session_id=(
+                        flow_session.id
+                    ),
+                    step_type="completion",
+                ),
+                collected_data=collected_data,
+            )
+
+        # --------------------------------------------------
+        # Next Step
+        # --------------------------------------------------
+
+        next_step = cls._build_flow_step(
+            template.steps[
+                next_step_number
+            ]
+        )
+
+        options = await cls._get_step_options(
+            db=db,
+            client_id=flow_session.client_id,
+            step=next_step,
+            language=(
+                    flow_session.detected_language
+                    or "en"
+            ),
+        )
+
+        return FlowAnswerResult(
+            response=FlowResponse(
+                message=cls._get_question_text(
+                    next_step,
+                    flow_session.detected_language
+                    or "en",
+                ),
+
+                current_step=(
+                        next_step_number + 1
+                ),
+
+                total_steps=(
+                    template.total_steps
+                ),
+
+                options=options,
+
+                flow_session_id=(
+                    flow_session.id
+                ),
+
+                field_name=(
+                    next_step.field_name
+                ),
+
+                step_type=(
+                    next_step.step_type
+                ),
+
+                metadata={
+                    "retrieval_trace_id":
+                        (
+                            retrieval_result.trace_id
+                            if retrieval_result
+                            else None
+                        ),
+
+                    "retrieval_ms":
+                        (
+                            retrieval_result.retrieval_ms
+                            if retrieval_result
+                            else None
+                        ),
+
+                    "retrieval_count":
+                        (
+                            len(
+                                retrieval_result.chunks
+                            )
+                            if retrieval_result
+                            else 0
+                        ),
+                },
+            ),
+            collected_data=collected_data,
+        )

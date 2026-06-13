@@ -2853,7 +2853,13 @@ async def process_chat_message(
                     lead_fsm_state=session.lead_fsm_state,
                     retrieved_chunk_ids=[],
                     retrieval_trace_id=None,
-                    suggestions=client.quick_actions or [],
+                    suggestions=FlowEngine._get_quick_actions(
+                        client.quick_actions or [],
+                        context_data.get(
+                            "conversation_language",
+                            "en",
+                        ),
+                    ),
                     is_lead_captured=False,
                     lead_data={},
                 )
@@ -2890,12 +2896,19 @@ async def process_chat_message(
                         db=db,
                         client_id=client_id,
                         step=step_obj,
+                        language=context_data.get(
+                            "conversation_language",
+                            "en",
+                        ),
                     )
                     return ChatResponse(
                         session_id=session_id,
-                        message=_fsm_text(
-                            step_obj.question_key,
-                            context_data.get("conversation_language", "en"),
+                        message=FlowEngine._get_question_text(
+                            step_obj,
+                            context_data.get(
+                                "conversation_language",
+                                "en",
+                            ),
                         ),
                         intent="guided_flow",
                         lead_fsm_state=session.lead_fsm_state,

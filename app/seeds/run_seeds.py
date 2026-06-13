@@ -11,23 +11,24 @@ from app.db.models import (
     ChatFlowTemplate,
     BusinessCategory,
 )
-
+from copy import deepcopy
 from app.seeds.business_templates import BUSINESS_TEMPLATE_SEEDS
 from app.seeds.chat_flow_templates import CHAT_FLOW_TEMPLATE_SEEDS
 from app.seeds.dynamic_source_definitions import seed_dynamic_source_definitions, sync_dynamic_sources_from_flows
-
+# from app.services.translations.translation_helper import (
+#     TranslationHelper,
+# )
 logger = logging.getLogger(__name__)
 
-
-# ============================================================================
-# BUSINESS TEMPLATE SEEDER
-# ============================================================================
 
 async def seed_business_templates(session) -> None:
     logger.info("Seeding business templates...")
 
     for seed in BUSINESS_TEMPLATE_SEEDS:
-        category = BusinessCategory(seed["category"])
+
+        category = BusinessCategory(
+            seed["category"]
+        )
 
         result = await session.execute(
             select(BusinessTemplate).where(
@@ -38,22 +39,44 @@ async def seed_business_templates(session) -> None:
         template = result.scalar_one_or_none()
 
         if template:
+
             logger.info(
                 "Updating BusinessTemplate: %s",
                 category.value,
             )
 
-            template.display_name = seed["display_name"]
-            template.description = seed["description"]
+            template.display_name = (
+                seed["display_name"]
+            )
 
-            template.conversation_mode = seed["conversation_mode"]
+            template.description = (
+                seed["description"]
+            )
 
-            template.quick_actions = seed["quick_actions"]
+            template.conversation_mode = (
+                seed["conversation_mode"]
+            )
 
-            template.greeting_message = seed["greeting_message"]
-            template.lead_trigger_message = seed["lead_trigger_message"]
-            template.post_lead_message = seed["post_lead_message"]
-            template.fallback_message = seed["fallback_message"]
+            # Already contains translations
+            template.quick_actions = (
+                seed["quick_actions"]
+            )
+
+            template.greeting_message = (
+                seed["greeting_message"]
+            )
+
+            template.lead_trigger_message = (
+                seed["lead_trigger_message"]
+            )
+
+            template.post_lead_message = (
+                seed["post_lead_message"]
+            )
+
+            template.fallback_message = (
+                seed["fallback_message"]
+            )
 
             template.qualification_questions = (
                 seed["qualification_questions"]
@@ -75,11 +98,16 @@ async def seed_business_templates(session) -> None:
                 seed["default_system_prompt"]
             )
 
-            template.bot_tone = seed["bot_tone"]
+            template.bot_tone = (
+                seed["bot_tone"]
+            )
 
-            template.is_active = seed["is_active"]
+            template.is_active = (
+                seed["is_active"]
+            )
 
         else:
+
             logger.info(
                 "Creating BusinessTemplate: %s",
                 category.value,
@@ -88,40 +116,77 @@ async def seed_business_templates(session) -> None:
             session.add(
                 BusinessTemplate(
                     category=category,
-                    display_name=seed["display_name"],
-                    description=seed["description"],
-                    conversation_mode=seed["conversation_mode"],
-                    quick_actions=seed["quick_actions"],
-                    greeting_message=seed["greeting_message"],
-                    lead_trigger_message=seed["lead_trigger_message"],
-                    post_lead_message=seed["post_lead_message"],
-                    fallback_message=seed["fallback_message"],
+
+                    display_name=seed[
+                        "display_name"
+                    ],
+
+                    description=seed[
+                        "description"
+                    ],
+
+                    conversation_mode=seed[
+                        "conversation_mode"
+                    ],
+
+                    quick_actions=seed[
+                        "quick_actions"
+                    ],
+
+                    greeting_message=seed[
+                        "greeting_message"
+                    ],
+
+                    lead_trigger_message=seed[
+                        "lead_trigger_message"
+                    ],
+
+                    post_lead_message=seed[
+                        "post_lead_message"
+                    ],
+
+                    fallback_message=seed[
+                        "fallback_message"
+                    ],
+
                     qualification_questions=seed[
                         "qualification_questions"
                     ],
-                    intent_keywords=seed["intent_keywords"],
+
+                    intent_keywords=seed[
+                        "intent_keywords"
+                    ],
+
                     required_lead_fields=seed[
                         "required_lead_fields"
                     ],
+
                     supported_languages=seed[
                         "supported_languages"
                     ],
+
                     default_system_prompt=seed[
                         "default_system_prompt"
                     ],
-                    bot_tone=seed["bot_tone"],
-                    is_active=seed["is_active"],
+
+                    bot_tone=seed[
+                        "bot_tone"
+                    ],
+
+                    is_active=seed[
+                        "is_active"
+                    ],
                 )
             )
 
     await session.flush()
+async def seed_chat_flow_templates(
+        session,
+) -> None:
 
-
-# ============================================================================
-# CHAT FLOW TEMPLATE SEEDER
-# ============================================================================
-async def seed_chat_flow_templates(session) -> None:
-    logger.info("Seeding chat flow templates...")
+    logger.info(
+        "Seeding chat flow templates..."
+    )
 
     for idx, seed in enumerate(
         CHAT_FLOW_TEMPLATE_SEEDS
@@ -162,6 +227,14 @@ async def seed_chat_flow_templates(session) -> None:
         )
 
         # ==================================================
+        # USE SEEDED TRANSLATIONS AS-IS
+        # ==================================================
+
+        translated_steps = deepcopy(
+            seed["steps"]
+        )
+
+        # ==================================================
         # NORMAL PROCESSING
         # ==================================================
 
@@ -191,9 +264,17 @@ async def seed_chat_flow_templates(session) -> None:
                 seed["flow_name"],
             )
 
-            flow.flow_name = seed["flow_name"]
-            flow.flow_type = seed["flow_type"]
-            flow.version = seed["version"]
+            flow.flow_name = (
+                seed["flow_name"]
+            )
+
+            flow.flow_type = (
+                seed["flow_type"]
+            )
+
+            flow.version = (
+                seed["version"]
+            )
 
             flow.display_name = (
                 seed["display_name"]
@@ -215,10 +296,10 @@ async def seed_chat_flow_templates(session) -> None:
                 seed["trigger_keywords"]
             )
 
-            flow.steps = seed["steps"]
+            flow.steps = translated_steps
 
             flow.total_steps = len(
-                seed["steps"]
+                translated_steps
             )
 
             flow.greeting_message = (
@@ -252,10 +333,12 @@ async def seed_chat_flow_templates(session) -> None:
             flow.is_active = (
                 seed["is_active"]
             )
-            flow.is_recommended = seed["is_recommended"]
+
+            flow.is_recommended = (
+                seed["is_recommended"]
+            )
 
         else:
-
 
             logger.info(
                 "Creating ChatFlowTemplate: %s",
@@ -265,11 +348,20 @@ async def seed_chat_flow_templates(session) -> None:
             session.add(
                 ChatFlowTemplate(
                     client_id=None,
+
                     business_category=category,
 
-                    flow_name=seed["flow_name"],
-                    flow_type=seed["flow_type"],
-                    version=seed["version"],
+                    flow_name=seed[
+                        "flow_name"
+                    ],
+
+                    flow_type=seed[
+                        "flow_type"
+                    ],
+
+                    version=seed[
+                        "version"
+                    ],
 
                     display_name=seed[
                         "display_name"
@@ -291,10 +383,10 @@ async def seed_chat_flow_templates(session) -> None:
                         "trigger_keywords"
                     ],
 
-                    steps=seed["steps"],
+                    steps=translated_steps,
 
                     total_steps=len(
-                        seed["steps"]
+                        translated_steps
                     ),
 
                     greeting_message=seed[
@@ -328,9 +420,11 @@ async def seed_chat_flow_templates(session) -> None:
                     is_active=seed[
                         "is_active"
                     ],
+
                     is_recommended=seed[
                         "is_recommended"
                     ],
+
                     is_system_template=True,
                 )
             )

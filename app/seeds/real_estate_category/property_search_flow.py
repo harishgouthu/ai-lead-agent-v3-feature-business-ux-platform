@@ -1,136 +1,290 @@
 PROPERTY_SEARCH_FLOW = {
-        # =====================================================
-        # REAL ESTATE FLOW
-        # =====================================================
-        "business_category": "real_estate",
+    # =====================================================
+    # REAL ESTATE FLOW
+    # =====================================================
 
-        "flow_name": "property_search_flow",
+    "business_category": "real_estate",
 
-        "flow_type": "guided",
+    "flow_name": "property_search_flow",
 
-        "version": 1,
+    "flow_type": "guided",
 
-        "display_name": "Property Search Flow",
+    "version": 2,
 
-        "description": (
-            "Guided property search and site visit qualification flow."
-        ),
+    "display_name": "Property Search Flow",
 
-        "trigger_quick_actions": [
-            "Available Properties",
-            "Price Details",
-            "Book Site Visit",
-        ],
+    "description": (
+        "Guided property search and site visit qualification flow."
+    ),
 
-        "trigger_intent_types": [
-            "property_search",
-            "property_enquiry",
-            "site_visit",
-            "price_enquiry",
-        ],
+    "trigger_quick_actions": [
+    "Available Properties",
+    "Price Details",
+    "Book Site Visit", ],
 
-        "trigger_keywords": [
-            "buy",
-            "sell",
-            "rent",
-            "property",
-            "apartment",
-            "villa",
-            "plot",
-            "commercial",
-            "flat",
-            "2bhk",
-            "3bhk",
-            "price",
-            "loan",
-            "brochure",
-            "location",
-            "investment",
-            "site visit",
-            "real estate",
-        ],
+    "trigger_intent_types": [
+        "property_search",
+        "property_enquiry",
+        "site_visit",
+        "price_enquiry",
+    ],
 
-        "steps": [
-            {
-                "step_number": 1,
-                "field_name": "property_type",
-                "question_key": "real_estate_property_type",
-                "required": True,
-                "options": [
-                    "Apartment",
-                    "Villa",
-                    "Plot",
-                    "Commercial",
-                ],
+    "trigger_keywords": [
+        "buy",
+        "sell",
+        "rent",
+        "property",
+        "apartment",
+        "villa",
+        "plot",
+        "commercial",
+        "flat",
+        "2bhk",
+        "3bhk",
+        "price",
+        "loan",
+        "brochure",
+        "location",
+        "investment",
+        "site visit",
+        "real estate",
+    ],
+
+    "steps": [
+        {
+            "step_number": 1,
+
+            "step_type": "question",
+
+            "field_name": "property_type",
+
+            "question_key": "real_estate_property_type",
+
+            "question_text": "What type of property are you looking for?",
+
+            "question_translations": {
+                "en": "What type of property are you looking for?",
+                "te": "మీరు ఏ రకమైన ప్రాపర్టీ కోసం చూస్తున్నారు?",
+                "hi": "आप किस प्रकार की प्रॉपर्टी की तलाश कर रहे हैं?"
             },
-            {
-                "step_number": 2,
-                "field_name": "budget",
-                "question_key": "real_estate_budget",
-                "required": True,
+
+            "required": True,
+
+            "options": [
+                {
+                    "value": "Apartment",
+                    "translations": {
+                        "en": "Apartment",
+                        "te": "అపార్ట్మెంట్",
+                        "hi": "अपार्टमेंट"
+                    },
+                },
+                {
+                    "value": "Villa",
+                    "translations": {
+                        "en": "Villa",
+                        "te": "విల్లా",
+                        "hi": "विला"
+                    },
+                },
+                {
+                    "value": "Plot",
+                    "translations": {
+                        "en": "Plot",
+                        "te": "ప్లాట్",
+                        "hi": "प्लॉट"
+                    },
+                },
+                {
+                    "value": "Commercial",
+                    "translations": {
+                        "en": "Commercial",
+                        "te": "కమర్షియల్",
+                        "hi": "वाणिज्यिक"
+                    },
+                },
+            ],
+        },
+
+        {
+            "step_number": 2,
+
+            "step_type": "question",
+
+            "field_name": "budget",
+
+            "question_key": "real_estate_budget",
+
+            "question_text": None,
+
+            "question_translations": {},
+
+            "required": True,
+        },
+
+        {
+            "step_number": 3,
+
+            "step_type": "question",
+
+            "field_name": "location",
+
+            "question_key": "real_estate_location",
+
+            "question_text": None,
+
+            "question_translations": {},
+
+            "required": True,
+        },
+
+        {
+            "step_number": 4,
+
+            "step_type": "question",
+
+            "field_name": "purpose",
+
+            "question_key": None,
+
+            "question_text": "What is your purpose for this property?",
+
+            "question_translations": {
+                "en": "What is your purpose for this property?",
+                "te": "ఈ ప్రాపర్టీ కోసం మీ ఉద్దేశ్యం ఏమిటి?",
+                "hi": "इस प्रॉपर्टी के लिए आपका उद्देश्य क्या है?"
             },
-            {
-                "step_number": 3,
-                "field_name": "location",
-                "question_key": "real_estate_location",
-                "required": True,
+
+            "required": True,
+
+            "options": [
+                {
+                    "value": "Buy",
+                    "translations": {
+                        "en": "Buy",
+                        "te": "కొనుగోలు",
+                        "hi": "खरीदें"
+                    },
+                },
+                {
+                    "value": "Rent",
+                    "translations": {
+                        "en": "Rent",
+                        "te": "అద్దె",
+                        "hi": "किराये पर"
+                    },
+                },
+                {
+                    "value": "Investment",
+                    "translations": {
+                        "en": "Investment",
+                        "te": "పెట్టుబడి",
+                        "hi": "निवेश"
+                    },
+                },
+            ],
+        },
+
+        {
+            "step_number": 5,
+
+            "step_type": "retrieval",
+
+            "field_name": "matching_properties",
+
+            "retrieval_result_key":
+                "matching_properties",
+
+            "retrieval_config": {
+                "query_template":
+                    "{property_type} {budget} {location} {purpose}",
+
+                "intent":
+                    "general",
+
+                "top_k": 5,
             },
-            {
-                "step_number": 4,
-                "field_name": "purpose",
-                "question_key": "real_estate_purpose",
-                "required": True,
-                "options": [
-                    "Buy",
-                    "Rent",
-                    "Investment",
-                ],
+
+            "message_key":
+                "properties_found",
+
+            "fallback_key":
+                "no_properties_found",
+        },
+
+        {
+            "step_number": 6,
+
+            "step_type": "question",
+
+            "field_name": "site_visit_required",
+
+            "question_key": None,
+
+            "question_text": "Would you like to schedule a site visit?",
+
+            "question_translations": {
+                "en": "Would you like to schedule a site visit?",
+                "te": "మీరు సైట్ విజిట్ షెడ్యూల్ చేయాలనుకుంటున్నారా?",
+                "hi": "क्या आप साइट विजिट शेड्यूल करना चाहेंगे?"
             },
-            {
-                "step_number": 5,
-                "field_name": "site_visit_required",
-                "question_key": "real_estate_site_visit",
-                "required": False,
-                "options": [
-                    "Yes",
-                    "No",
-                ],
-            },
-        ],
 
-        "total_steps": 5,
+            "required": False,
 
-        "greeting_message": "flow_greeting_real_estate",
+            "options": [
+                {
+                    "value": "Yes",
+                    "translations": {
+                        "en": "Yes",
+                        "te": "అవును",
+                        "hi": "हाँ"
+                    }
+                },
+                {
+                    "value": "No",
+                    "translations": {
+                        "en": "No",
+                        "te": "కాదు",
+                        "hi": "नहीं"
+                    }
+                }
+            ]
+        }
+    ],
 
-        "completion_message": "flow_complete_real_estate",
+    "total_steps": 6,
 
-        "fallback_message": "fallback_real_estate",
+    "greeting_message": "flow_greeting_real_estate",
 
-        "auto_trigger_lead_capture": True,
+    "completion_message": "flow_complete_real_estate",
 
-        "required_lead_fields": [
-            "name",
-            "phone",
-        ],
+    "fallback_message": "fallback_real_estate",
 
-        "supported_languages": [
-            "en",
-            "te",
-            "hi",
-            "ta",
-            "kn",
-            "ml",
-            "bn",
-            "mr",
-            "gu",
-            "pa",
-        ],
+    "auto_trigger_lead_capture": True,
 
-        "priority": 1,
+    "required_lead_fields": [
+        "name",
+        "phone",
+    ],
 
-        "is_recommended": True,
+    "supported_languages": [
+        "en",
+        "te",
+        "hi",
+        "ta",
+        "kn",
+        "ml",
+        "bn",
+        "mr",
+        "gu",
+        "pa",
+    ],
 
-        "is_active": True,
+    "priority": 1,
 
-        "is_system_template": True,
-    }
+    "is_recommended": True,
+
+    "is_active": True,
+
+    "is_system_template": True,
+}

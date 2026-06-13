@@ -745,6 +745,17 @@ class FlowEngine:
             flow_session,
             step: FlowStep,
     ) -> FlowAnswerResult:
+
+        logger.warning(
+            "FLOW_RETRIEVAL_ENTERED",
+            extra={
+                "flow_session_id": flow_session.id,
+                "current_step": flow_session.current_step,
+                "step_number": step.step_number,
+                "step_type": step.step_type,
+                "field_name": step.field_name,
+            },
+        )
         from app.services import retrieve_with_trace, RetrievalRequest
         template = flow_session.flow_template
 
@@ -856,12 +867,43 @@ class FlowEngine:
                     )
                 ),
             )
-
+            logger.warning(
+                "FLOW_RETRIEVAL_REQUEST",
+                extra={
+                    "query": query,
+                    "intent": request.intent,
+                    "content_type": request.content_type,
+                    "top_k": request.top_k,
+                    "flow_name": template.flow_name,
+                    "step_number": step.step_number,
+                },
+            )
             retrieval_result = (
                 await retrieve_with_trace(
                     db=db,
                     request=request,
                 )
+            )
+            logger.warning(
+                "FLOW_RETRIEVAL_RESULT",
+                extra={
+                    "query": query,
+                    "trace_id": (
+                        retrieval_result.trace_id
+                        if retrieval_result
+                        else None
+                    ),
+                    "chunk_count": (
+                        len(retrieval_result.chunks)
+                        if retrieval_result
+                        else 0
+                    ),
+                    "scores": (
+                        retrieval_result.scores
+                        if retrieval_result
+                        else []
+                    ),
+                },
             )
 
         except Exception:
@@ -935,7 +977,17 @@ class FlowEngine:
                 "chunk_ids": [],
                 "top_results": [],
             }
-
+        logger.warning(
+            "FLOW_RETRIEVAL_STORED",
+            extra={
+                "result_key": result_key,
+                "result_count": (
+                    len(retrieval_result.chunks)
+                    if retrieval_result
+                    else 0
+                ),
+            },
+        )
         # --------------------------------------------------
         # Advance Session
         # --------------------------------------------------
@@ -989,13 +1041,27 @@ class FlowEngine:
         # --------------------------------------------------
         # Next Step
         # --------------------------------------------------
-
+        logger.warning(
+            "FLOW_RETRIEVAL_NEXT_STEP",
+            extra={
+                "current_step": flow_session.current_step,
+                "next_step_number": next_step_number,
+                "template_total_steps": template.total_steps,
+            },
+        )
         next_step = cls._build_flow_step(
             template.steps[
                 next_step_number
             ]
         )
-
+        logger.warning(
+            "FLOW_RETRIEVAL_NEXT_STEP_BUILT",
+            extra={
+                "step_number": next_step.step_number,
+                "step_type": next_step.step_type,
+                "field_name": next_step.field_name,
+            },
+        )
         options = await cls._get_step_options(
             db=db,
             client_id=flow_session.client_id,

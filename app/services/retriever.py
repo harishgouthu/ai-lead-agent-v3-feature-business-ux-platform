@@ -350,6 +350,12 @@ async def _get_candidates(
     # ─────────────────────────────
     # 🔥 FINAL TRIM
     # ─────────────────────────────
+    logger.warning(
+        "GET_CANDIDATES_DEBUG",
+        extra={
+            "candidate_count": len(candidates),
+        },
+    )
     return candidates[:limit]
 # ── Phase 2: FAISS vector search ───────────────────────────────────────────────
 
@@ -1223,6 +1229,14 @@ async def retrieve_with_trace(
             deduped.append((eid, cid))
 
     candidate_ids = [str(eid) for eid, _ in deduped][:100]
+    logger.warning(
+        "RETRIEVAL_CANDIDATES_DEBUG",
+        extra={
+            "candidate_count": len(candidate_ids),
+            "candidate_sample": candidate_ids[:10],
+            "query": request.query,
+        },
+    )
 
     if not candidate_ids and normalized_intent in CRITICAL_INTENTS_NO_FALLBACK:
         logger.info("No candidates for critical intent; returning empty retrieval")
@@ -1265,6 +1279,13 @@ async def retrieve_with_trace(
                 ),
                 timeout=5,
             )
+            logger.warning(
+                "VECTOR_SEARCH_RESULTS_DEBUG",
+                extra={
+                    "raw_count": len(raw),
+                    "raw_sample": raw[:5],
+                },
+            )
             candidate_set = set(candidate_ids)
             vector_results = [
                 (str(eid), score) for eid, score in raw if str(eid) in candidate_set
@@ -1287,6 +1308,13 @@ async def retrieve_with_trace(
         content_types=intent_filters or None,
         limit=request.top_k * 2,
     )
+    logger.warning(
+        "KEYWORD_SEARCH_DEBUG",
+        extra={
+            "keyword_count": len(keyword_rows),
+            "query": request.query,
+        },
+    )
     vector_score_map = {eid: float(score) for eid, score in vector_results}
     keyword_score_map = {eid: float(score) for eid, score in keyword_rows}
     candidate_set = set(candidate_ids)
@@ -1307,8 +1335,19 @@ async def retrieve_with_trace(
         for eid, score in ranked
         if score >= MIN_SCORE_THRESHOLD
     ]
-
+    logger.warning(
+        "HYBRID_RETRIEVAL_DEBUG",
+        extra={
+            "candidate_count": len(candidate_ids),
+            "vector_count": len(vector_results),
+            "keyword_count": len(keyword_rows),
+            "combined_count": len(combined_ids),
+            "ranked_count": len(ranked),
+            "threshold": MIN_SCORE_THRESHOLD,
+        },
+    )
     if not ranked:
+
         trace_id = await _persist_trace([], [])
         return RetrievalResult(
             chunks=[],

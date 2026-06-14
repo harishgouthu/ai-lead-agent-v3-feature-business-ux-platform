@@ -230,15 +230,40 @@ class FlowEngine:
                     flow_session.collected_data
                 ),
             )
-
+        logger.warning(
+            "FLOW_CURRENT_STEP_DEBUG",
+            extra={
+                "current_index": current_index,
+                "total_steps": template.total_steps,
+                "raw_step": template.steps[current_index],
+            },
+        )
         step = cls._build_flow_step(
             template.steps[current_index]
         )
 
+        logger.warning(
+            "FLOW_STEP_DEBUG",
+            extra={
+                "flow_session_id": str(flow_session.id),
+                "current_index": current_index,
+                "step_number": step.step_number,
+                "step_type": step.step_type,
+                "field_name": step.field_name,
+                "current_step": flow_session.current_step,
+            },
+        )
         # --------------------------------------------------
         # Retrieval Step
         # --------------------------------------------------
-
+        logger.warning(
+            "FLOW_STEP_TYPE_CHECK",
+            extra={
+                "step_type": step.step_type,
+                "step_number": step.step_number,
+                "field_name": step.field_name,
+            },
+        )
         if step.step_type == "retrieval":
             return await cls._process_retrieval_step(
                 db=db,
@@ -382,7 +407,14 @@ class FlowEngine:
         # --------------------------------------------------
         # Auto Execute Retrieval Step
         # --------------------------------------------------
-
+        logger.warning(
+            "FLOW_NEXT_STEP_DEBUG",
+            extra={
+                "next_step_number": next_step.step_number,
+                "next_step_type": next_step.step_type,
+                "next_field_name": next_step.field_name,
+            },
+        )
         if next_step.step_type == "retrieval":
             return await cls._process_retrieval_step(
                 db=db,

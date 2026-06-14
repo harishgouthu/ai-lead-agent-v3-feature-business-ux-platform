@@ -416,6 +416,16 @@ class FlowEngine:
             },
         )
         if next_step.step_type == "retrieval":
+            logger.warning(
+                "RETRIEVAL_DEBUG_BEFORE_CALL",
+                extra={
+                    "current_index": current_index,
+                    "next_step_number": next_step_number,
+                    "flow_session_current_step": flow_session.current_step,
+                    "template_total_steps": template.total_steps,
+                    "next_step_field": next_step.field_name,
+                },
+            )
             return await cls._process_retrieval_step(
                 db=db,
                 flow_session=flow_session,
@@ -778,14 +788,18 @@ class FlowEngine:
             step: FlowStep,
     ) -> FlowAnswerResult:
 
+        # ADD THIS AT THE VERY TOP
         logger.warning(
-            "FLOW_RETRIEVAL_ENTERED",
+            "RETRIEVAL_DEBUG_ENTRY",
             extra={
-                "flow_session_id": flow_session.id,
-                "current_step": flow_session.current_step,
+                "flow_session_current_step": flow_session.current_step,
+                "flow_session_total_steps": flow_session.total_steps,
+                "template_total_steps": flow_session.flow_template.total_steps,
                 "step_number": step.step_number,
-                "step_type": step.step_type,
-                "field_name": step.field_name,
+                "step_field_name": step.field_name,
+                "collected_data_keys": list(
+                    (flow_session.collected_data or {}).keys()
+                ),
             },
         )
         from app.services import retrieve_with_trace, RetrievalRequest

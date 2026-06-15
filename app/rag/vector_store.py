@@ -111,19 +111,49 @@ class VectorStoreManager:
             # Primary index load
             if paths["index"].exists():
                 try:
-                    return faiss.read_index(str(paths["index"]))
+                    idx = faiss.read_index(str(paths["index"]))
+
+                    logger.warning(
+                        "FAISS_LOAD_STATE",
+                        extra={
+                            "ntotal": idx.ntotal,
+                            "namespace": paths["index"].parent.name,
+                            "index_file": str(paths["index"]),
+                        },
+                    )
+
+                    return idx
+
                 except Exception as exc:
                     logger.error("Index corrupt: %s", exc)
 
                     # Backup recovery
                     if paths["backup"].exists():
                         try:
-                            return faiss.read_index(str(paths["backup"]))
+                            idx = faiss.read_index(str(paths["backup"]))
+
+                            logger.warning(
+                                "FAISS_BACKUP_LOAD_STATE",
+                                extra={
+                                    "ntotal": idx.ntotal,
+                                    "namespace": paths["index"].parent.name,
+                                    "backup_file": str(paths["backup"]),
+                                },
+                            )
+
+                            return idx
+
                         except Exception:
                             pass
 
-            return self._create_index()
+            logger.warning(
+                "FAISS_CREATE_EMPTY_INDEX",
+                extra={
+                    "namespace": paths["index"].parent.name,
+                },
+            )
 
+            return self._create_index()
     # ------------------------------------------------------------------
     # Disk Save (UTF8 Safe + Atomic Write)
     # ------------------------------------------------------------------
@@ -140,6 +170,15 @@ class VectorStoreManager:
 
             # Save FAISS index
             faiss.write_index(index, str(paths["index"]))
+
+            logger.warning(
+                "FAISS_SAVE_STATE",
+                extra={
+                    "ntotal": index.ntotal,
+                    "meta_count": len(meta),
+                    "namespace": paths["index"].parent.name,
+                },
+            )
 
             # UTF-8 metadata atomic write
             tmp = paths["meta"].with_suffix(".tmp")

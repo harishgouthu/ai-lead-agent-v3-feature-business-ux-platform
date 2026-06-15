@@ -71,33 +71,49 @@ class StructuredOptionService:
 
     @classmethod
     async def create_options(
-        cls,
-        db: AsyncSession,
-        *,
-        client_id: str,
-        document_id: int,
-        document_version: int,
-        extracted_options: dict[str, list[str]],
-        confidence_score: float | None = None,
+            cls,
+            db: AsyncSession,
+            *,
+            client_id: str,
+            document_id: int,
+            document_version: int,
+            extracted_options: dict[str, list[str]],
+            confidence_score: float | None = None,
     ) -> int:
         """
         Persist extracted structured options.
-
-        Example
-        -------
-        {
-            "departments": [
-                "Cardiology",
-                "Neurology",
-            ],
-            "courses": [
-                "MBA",
-                "MCA",
-            ],
-        }
         """
 
         created_count = 0
+
+        # -----------------------------------------
+        # Load existing active options once
+        # -----------------------------------------
+
+        existing_stmt = (
+            select(
+                ClientStructuredOption.source_key,
+                ClientStructuredOption.normalized_value,
+            )
+            .where(
+                ClientStructuredOption.client_id
+                == client_id,
+                ClientStructuredOption.deleted_at.is_(
+                    None
+                ),
+            )
+        )
+
+        result = await db.execute(existing_stmt)
+
+        existing_options = {
+            (
+                source_key,
+                normalized_value,
+            )
+            for source_key, normalized_value
+            in result.all()
+        }
 
         for source_key, values in extracted_options.items():
 
@@ -127,12 +143,28 @@ class StructuredOptionService:
                 if not normalized_value:
                     continue
 
+                # -----------------------------------------
+                # Deduplicate within current extraction
+                # -----------------------------------------
+
                 if normalized_value in seen_normalized:
                     continue
 
                 seen_normalized.add(
                     normalized_value
                 )
+
+                # -----------------------------------------
+                # Skip already-existing active option
+                # -----------------------------------------
+
+                option_key = (
+                    source_key,
+                    normalized_value,
+                )
+
+                if option_key in existing_options:
+                    continue
 
                 option = ClientStructuredOption(
                     client_id=client_id,
@@ -146,6 +178,10 @@ class StructuredOptionService:
                 )
 
                 db.add(option)
+
+                existing_options.add(
+                    option_key
+                )
 
                 created_count += 1
 

@@ -114,12 +114,9 @@ class VectorStoreManager:
                     idx = faiss.read_index(str(paths["index"]))
 
                     logger.warning(
-                        "FAISS_LOAD_STATE",
-                        extra={
-                            "ntotal": idx.ntotal,
-                            "namespace": paths["index"].parent.name,
-                            "index_file": str(paths["index"]),
-                        },
+                        f"FAISS_LOAD_STATE "
+                        f"ntotal={idx.ntotal} "
+                        f"namespace={paths['index'].parent.name}"
                     )
 
                     return idx
@@ -172,12 +169,10 @@ class VectorStoreManager:
             faiss.write_index(index, str(paths["index"]))
 
             logger.warning(
-                "FAISS_SAVE_STATE",
-                extra={
-                    "ntotal": index.ntotal,
-                    "meta_count": len(meta),
-                    "namespace": paths["index"].parent.name,
-                },
+                f"FAISS_SAVE_STATE "
+                f"ntotal={index.ntotal} "
+                f"meta_count={len(meta)} "
+                f"namespace={paths['index'].parent.name}"
             )
 
             # UTF-8 metadata atomic write
@@ -409,9 +404,21 @@ class VectorStoreManager:
                 start_id + len(prepared),
                 dtype="int64",
             )
+            logger.warning(
+                f"FAISS_BEFORE_ADD "
+                f"incoming={len(prepared)} "
+                f"existing_meta={len(meta)} "
+                f"namespace={client_id}"
+            )
 
             index.add_with_ids(prepared, ids)
 
+            logger.warning(
+                f"FAISS_AFTER_ADD "
+                f"ntotal={index.ntotal} "
+                f"added={len(ids)} "
+                f"namespace={client_id}"
+            )
             # ✅ CRITICAL FIX: store ONLY embedding_id
             for i, eid in zip(ids.tolist(), filtered_ids):
                 meta[int(i)] = eid

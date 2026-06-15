@@ -111,19 +111,46 @@ class VectorStoreManager:
             # Primary index load
             if paths["index"].exists():
                 try:
-                    return faiss.read_index(str(paths["index"]))
+                    idx = faiss.read_index(str(paths["index"]))
+
+                    logger.warning(
+                        f"FAISS_LOAD_STATE "
+                        f"ntotal={idx.ntotal} "
+                        f"namespace={paths['index'].parent.name}"
+                    )
+
+                    return idx
+
                 except Exception as exc:
                     logger.error("Index corrupt: %s", exc)
 
                     # Backup recovery
                     if paths["backup"].exists():
                         try:
-                            return faiss.read_index(str(paths["backup"]))
+                            idx = faiss.read_index(str(paths["backup"]))
+
+                            logger.warning(
+                                "FAISS_BACKUP_LOAD_STATE",
+                                extra={
+                                    "ntotal": idx.ntotal,
+                                    "namespace": paths["index"].parent.name,
+                                    "backup_file": str(paths["backup"]),
+                                },
+                            )
+
+                            return idx
+
                         except Exception:
                             pass
 
-            return self._create_index()
+            logger.warning(
+                "FAISS_CREATE_EMPTY_INDEX",
+                extra={
+                    "namespace": paths["index"].parent.name,
+                },
+            )
 
+            return self._create_index()
     # ------------------------------------------------------------------
     # Disk Save (UTF8 Safe + Atomic Write)
     # ------------------------------------------------------------------
@@ -140,6 +167,13 @@ class VectorStoreManager:
 
             # Save FAISS index
             faiss.write_index(index, str(paths["index"]))
+
+            logger.warning(
+                f"FAISS_SAVE_STATE "
+                f"ntotal={index.ntotal} "
+                f"meta_count={len(meta)} "
+                f"namespace={paths['index'].parent.name}"
+            )
 
             # UTF-8 metadata atomic write
             tmp = paths["meta"].with_suffix(".tmp")
@@ -232,8 +266,8 @@ class VectorStoreManager:
                         extra={"client_id": client_id, "path": legacy_remote_index},
                     )
                 except Exception as e2:
-                    logger.error(
-                        "faiss_index_download_failed",
+                    logger.warning(
+                        "faiss_index_not_found_creating_new",
                         extra={
                             "client_id": client_id,
                             "tried_primary": remote_index,
@@ -241,8 +275,14 @@ class VectorStoreManager:
                             "error": str(e2),
                         }
                     )
-                    raise
 
+                    # First-time client -> create empty index
+                    index = self._create_index()
+
+                    self._cache[client_id] = index
+                    self._metadata_cache[client_id] = {}
+
+                    return index, paths
         # Download metadata if missing
         if not paths["meta"].exists():
             try:
@@ -364,9 +404,21 @@ class VectorStoreManager:
                 start_id + len(prepared),
                 dtype="int64",
             )
+            logger.warning(
+                f"FAISS_BEFORE_ADD "
+                f"incoming={len(prepared)} "
+                f"existing_meta={len(meta)} "
+                f"namespace={client_id}"
+            )
 
             index.add_with_ids(prepared, ids)
 
+            logger.warning(
+                f"FAISS_AFTER_ADD "
+                f"ntotal={index.ntotal} "
+                f"added={len(ids)} "
+                f"namespace={client_id}"
+            )
             # ✅ CRITICAL FIX: store ONLY embedding_id
             for i, eid in zip(ids.tolist(), filtered_ids):
                 meta[int(i)] = eid

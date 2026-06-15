@@ -76,6 +76,7 @@ def download_file(path: str, local_file: str):
         with open(local_file, "wb") as f:
             f.write(data)
 
+
         print(f"✅ Downloaded: {path}")
 
     except Exception as e:

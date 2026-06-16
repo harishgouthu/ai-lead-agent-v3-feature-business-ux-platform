@@ -1214,6 +1214,7 @@ async def recover_failed_chunks(redis) -> int:
         return requeued
 
 
+
 async def run_ingestion_job(
     job_id: str,
     db: AsyncSession,
@@ -1288,72 +1289,16 @@ async def run_ingestion_job(
             source_path = Path(tmp.name)
 
         try:
-            parsed_result = await asyncio.wait_for(
-                loop.run_in_executor(
-                    None,
-                    partial(_parse_and_chunk, source_path)
-                ),
+            chunk_texts = await asyncio.wait_for(
+                loop.run_in_executor(None, partial(_parse_and_chunk, source_path)),
                 timeout=60
             )
-
-            chunk_texts = parsed_result["chunks"]
-            sections = parsed_result["sections"]
-            definitions = (
-                await DynamicSourceDefinitionService.get_active_definitions(
-                    db=db,
-                    client_id=document.client_id,
-                )
-            )
-
-            if definitions:
-
-                extracted_options = (
-                    StructuredOptionExtractor.extract(
-                        sections=sections,
-                        source_definitions=definitions,
-                    )
-                )
-
-                logger.info(
-                    "structured_options_extracted",
-                    extra={
-                        "document_id": document.id,
-                        "sources": len(extracted_options),
-                        "options": sum(
-                            len(v)
-                            for v in extracted_options.values()
-                        ),
-                    },
-                )
-
-                if extracted_options:
-                    await StructuredOptionService.replace_document_options(
-                        db=db,
-                        client_id=document.client_id,
-                        document_id=document.id,
-                        document_version=document.version,
-                        extracted_options=extracted_options,
-                    )
         finally:
             try:
                 os.remove(str(source_path))
             except Exception:
                 logger.warning("temp_file_cleanup_failed")
 
-        if document.version > 1:
-            await db.execute(
-                update(DocumentChunk)
-                .where(
-                    DocumentChunk.document_id == document.id,
-                    DocumentChunk.deleted_at.is_(None),
-                    DocumentChunk.document_version < document.version,
-                )
-                .values(
-                    deleted_at=utcnow()
-                )
-            )
-
-            await db.flush()
         # ─────────────────────────────────────
         # 🔥 CHUNK BUILD + DEDUP
         # ─────────────────────────────────────
@@ -1511,6 +1456,15 @@ async def run_ingestion_job(
         job.status = IngestionStatus.indexing
         await db.flush()
 
+        await db.execute(
+            update(DocumentChunk)
+            .where(
+                DocumentChunk.document_id == job.document_id,
+                DocumentChunk.document_version < document.version
+            )
+            .values(deleted_at=utcnow())
+        )
+
         # ── SAFE VECTOR DELETE ───────────────
         try:
             await vector_store.delete_by_filter(
@@ -1575,3 +1529,366 @@ async def run_ingestion_job(
 
         await db.commit()
         return job
+#
+#
+# async def run_ingestion_job(
+#     job_id: str,
+#     db: AsyncSession,
+#     reranker=None,
+# ) -> IngestionJob:
+#
+#     import hashlib
+#     from collections import Counter
+#
+#     start_time = time.time()
+#     job = None
+#     document = None
+#
+#     try:
+#         # ─────────────────────────────────────
+#         # 🔒 LOCK JOB
+#         # ─────────────────────────────────────
+#         result = await db.execute(
+#             select(IngestionJob)
+#             .where(IngestionJob.id == job_id)
+#             .with_for_update(skip_locked=True)
+#         )
+#         job = result.scalar_one_or_none()
+#
+#         if not job:
+#             return None
+#
+#         if job.status in [IngestionStatus.done, IngestionStatus.cancelled]:
+#             return job
+#
+#         # ─────────────────────────────────────
+#         # 📄 FETCH DOCUMENT
+#         # ─────────────────────────────────────
+#         document = (
+#             await db.execute(
+#                 select(Document).where(
+#                     Document.id == job.document_id,
+#                     Document.client_id == job.client_id,
+#                 )
+#             )
+#         ).scalar_one_or_none()
+#
+#         if not document:
+#             raise ValueError("Document not found")
+#
+#         job.attempt += 1
+#         job.started_at = job.started_at or utcnow()
+#         job.worker_id = _WORKER_ID
+#         job.last_error = None
+#
+#         job.status = IngestionStatus.chunking
+#         document.status = DocumentStatus.processing
+#         await db.flush()
+#
+#         loop = asyncio.get_running_loop()
+#
+#
+#         import os
+#
+#         if not document.file_url:
+#             raise ValueError("Document file_url missing")
+#
+#         response = requests.get(document.file_url, timeout=20)
+#
+#         if response.status_code != 200:
+#             raise ValueError("Failed to download document")
+#
+#         ext = Path(document.filename).suffix or ".txt"
+#
+#         with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+#             tmp.write(response.content)
+#             source_path = Path(tmp.name)
+#
+#         try:
+#             parsed_result = await asyncio.wait_for(
+#                 loop.run_in_executor(
+#                     None,
+#                     partial(_parse_and_chunk, source_path)
+#                 ),
+#                 timeout=60
+#             )
+#
+#             chunk_texts = parsed_result["chunks"]
+#             sections = parsed_result["sections"]
+#             definitions = (
+#                 await DynamicSourceDefinitionService.get_active_definitions(
+#                     db=db,
+#                     client_id=document.client_id,
+#                 )
+#             )
+#
+#             if definitions:
+#
+#                 extracted_options = (
+#                     StructuredOptionExtractor.extract(
+#                         sections=sections,
+#                         source_definitions=definitions,
+#                     )
+#                 )
+#
+#                 logger.info(
+#                     "structured_options_extracted",
+#                     extra={
+#                         "document_id": document.id,
+#                         "sources": len(extracted_options),
+#                         "options": sum(
+#                             len(v)
+#                             for v in extracted_options.values()
+#                         ),
+#                     },
+#                 )
+#
+#                 if extracted_options:
+#                     await StructuredOptionService.replace_document_options(
+#                         db=db,
+#                         client_id=document.client_id,
+#                         document_id=document.id,
+#                         document_version=document.version,
+#                         extracted_options=extracted_options,
+#                     )
+#         finally:
+#             try:
+#                 os.remove(str(source_path))
+#             except Exception:
+#                 logger.warning("temp_file_cleanup_failed")
+#
+#         if document.version > 1:
+#             await db.execute(
+#                 update(DocumentChunk)
+#                 .where(
+#                     DocumentChunk.document_id == document.id,
+#                     DocumentChunk.deleted_at.is_(None),
+#                     DocumentChunk.document_version < document.version,
+#                 )
+#                 .values(
+#                     deleted_at=utcnow()
+#                 )
+#             )
+#
+#             await db.flush()
+#         # ─────────────────────────────────────
+#         # 🔥 CHUNK BUILD + DEDUP
+#         # ─────────────────────────────────────
+#         chunk_rows = []
+#         seen_hashes = set()
+#
+#         for content, ctype in chunk_texts:
+#             normalized = " ".join(content.split())
+#             if not normalized:
+#                 continue
+#
+#             chunk_hash = hashlib.sha256(
+#                 f"{ctype.value}::{normalized}".encode()
+#             ).hexdigest()
+#
+#             if chunk_hash in seen_hashes:
+#                 continue
+#             seen_hashes.add(chunk_hash)
+#
+#             chunk = DocumentChunk(
+#                 document_id=job.document_id,
+#                 client_id=job.client_id,
+#                 chunk_index=len(chunk_rows),
+#                 chunk_hash=chunk_hash,
+#                 content=normalized,
+#                 token_count=count_tokens(normalized),
+#                 content_type=ctype,
+#                 embedding_model="gemini-embedding-001",
+#                 embedding_status="pending",
+#                 retry_count=0,
+#                 index_version=document.version,
+#                 document_version=document.version,
+#             )
+#
+#             db.add(chunk)
+#             chunk_rows.append(chunk)
+#
+#         if not chunk_rows:
+#             raise ValueError("No valid chunks after filtering")
+#
+#         job.total_chunks = len(chunk_rows)
+#         job.processed_chunks = 0
+#
+#         dist = Counter([c.value for _, c in chunk_texts])
+#         logger.info("ingestion_distribution", extra={"distribution": dict(dist)})
+#
+#         await db.commit()
+#
+#         # ─────────────────────────────────────
+#         # 🔥 EMBEDDING PHASE
+#         # ─────────────────────────────────────
+#         job.status = IngestionStatus.embedding
+#         await db.flush()
+#
+#         namespace = f"client_{job.client_id}"
+#
+#         for batch_start in range(0, len(chunk_rows), _EMBED_BATCH_SIZE):
+#
+#             batch_rows = chunk_rows[batch_start: batch_start + _EMBED_BATCH_SIZE]
+#             texts = [c.content for c in batch_rows]
+#
+#             # ── EMBEDDING ─────────────────────
+#             try:
+#                 vectors = await asyncio.wait_for(
+#                     asyncio.to_thread(embed_texts, texts),
+#                     timeout=30
+#                 )
+#
+#                 if not vectors or len(vectors) != len(batch_rows):
+#                     raise ValueError("Embedding mismatch")
+#
+#             except Exception as e:
+#                 for row in batch_rows:
+#                     row.embedding_status = "failed"
+#                     row.retry_count += 1
+#                     row.processing_error = str(e)
+#
+#                 await db.flush()
+#                 continue
+#
+#             # ── BUILD IDS ─────────────────────
+#             batch_ids = []
+#             metadata = []
+#
+#             for row in batch_rows:
+#                 eid = f"{job.document_id}:{row.chunk_hash}:{row.document_version}"
+#                 row.embedding_id = eid
+#                 batch_ids.append(eid)
+#
+#                 metadata.append({
+#                     "embedding_id": eid,
+#                     "document_id": job.document_id,
+#                     "client_id": job.client_id,
+#                     "content_type": row.content_type.value,
+#                     "document_version": document.version,
+#                     "is_critical": row.content_type in {
+#                         ContentTypeEnum.pricing,
+#                         ContentTypeEnum.contact,
+#                         ContentTypeEnum.documents
+#                     }
+#                 })
+#
+#             # ── VECTOR INSERT (SAFE RETRY) ─────
+#             success = False
+#             for attempt in range(3):
+#                 try:
+#                     await asyncio.wait_for(
+#                         vector_store.add(namespace, vectors, batch_ids, metadata),
+#                         timeout=60
+#                     )
+#                     success = True
+#                     break
+#                 except Exception as e:
+#                     if attempt == 2:
+#                         for row in batch_rows:
+#                             row.embedding_status = "failed"
+#                             row.retry_count += 1
+#                             row.processing_error = str(e)
+#
+#                         await db.flush()
+#                     else:
+#                         await asyncio.sleep(1)
+#
+#             if not success:
+#                 continue
+#
+#             # ── SUCCESS MARK ──────────────────
+#             for row in batch_rows:
+#                 row.embedding_status = "indexed"
+#                 row.embedding_created_at = utcnow()
+#
+#             job.processed_chunks += len(batch_rows)
+#
+#             await db.flush()
+#             await asyncio.sleep(0.01)
+#
+#         # ─────────────────────────────────────
+#         # 🔥 FAILURE GUARD
+#         # ─────────────────────────────────────
+#         if job.processed_chunks == 0:
+#             raise ValueError("All embedding batches failed")
+#
+#         failed_chunks = sum(
+#             1 for c in chunk_rows if c.embedding_status == "failed"
+#         )
+#
+#         logger.info(
+#             "embedding_summary",
+#             extra={"success": job.processed_chunks, "failed": failed_chunks}
+#         )
+#
+#         # ─────────────────────────────────────
+#         # 🔥 INDEXING PHASE
+#         # ─────────────────────────────────────
+#         job.status = IngestionStatus.indexing
+#         await db.flush()
+#
+#         # ── SAFE VECTOR DELETE ───────────────
+#         try:
+#             await vector_store.delete_by_filter(
+#                 namespace,
+#                 {
+#                     "document_id": job.document_id,
+#                     "document_version <": document.version
+#                 }
+#             )
+#
+#         except Exception:
+#             logger.warning("vector_delete_operator_failed, fallback to manual")
+#
+#             try:
+#                 old_ids = await vector_store.get_ids_by_filter(
+#                     namespace,
+#                     {
+#                         "document_id": job.document_id,
+#                         "document_version <": document.version
+#                     }
+#                 )
+#
+#                 if old_ids:
+#                     await vector_store.delete(namespace, old_ids)
+#
+#             except Exception:
+#                 logger.error("vector_delete_fallback_failed", extra={"job_id": job_id})
+#
+#         await db.commit()
+#
+#         # ─────────────────────────────────────
+#         # 🔥 FINALIZE
+#         # ─────────────────────────────────────
+#         job.status = IngestionStatus.done
+#         job.finished_at = utcnow()
+#
+#         document.status = DocumentStatus.ready
+#         document.chunk_count = job.processed_chunks
+#         document.processed_at = utcnow()
+#
+#         await db.commit()
+#
+#         logger.info(
+#             "ingestion_complete",
+#             extra={
+#                 "job_id": job_id,
+#                 "chunks": job.processed_chunks,
+#                 "failed": failed_chunks,
+#                 "time": round(time.time() - start_time, 2),
+#             }
+#         )
+#
+#         return job
+#
+#     except Exception as exc:
+#         if job:
+#             job.status = IngestionStatus.failed
+#             job.last_error = str(exc)
+#
+#         if document:
+#             document.status = DocumentStatus.failed
+#
+#         await db.commit()
+#         return job

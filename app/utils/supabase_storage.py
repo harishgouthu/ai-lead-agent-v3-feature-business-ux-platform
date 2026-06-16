@@ -49,9 +49,9 @@ logger.warning(
     "supabase_storage_initialized",
     extra={
         "bucket": BUCKET,
-        "module_file": "/app/app/utils/supabase_storage.py"  # changed from "module"
     },
 )
+
 def upload_file(file_obj, filename: str):
 
     file_bytes = file_obj.read()

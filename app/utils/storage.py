@@ -45,12 +45,10 @@ supabase = create_client(
 BUCKET = settings.supabase_bucket or "ai-lead-agent"
 
 print(f"ACTIVE BUCKET = {BUCKET}")
-
 logger.warning(
     "supabase_storage_initialized",
     extra={
         "bucket": BUCKET,
-        "module": "/app/app/utils/storage.py",
     },
 )
 # ─────────────────────────────────────

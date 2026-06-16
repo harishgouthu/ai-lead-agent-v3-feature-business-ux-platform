@@ -24,7 +24,7 @@ print("=" * 80 + "\n")
 logger.warning(
     "storage_module_loaded",
     extra={
-        "module_file": __file__,  # changed from "module"
+        "module_file": __file__,
         "pid": os.getpid(),
         "supabase_bucket": settings.supabase_bucket,
     },

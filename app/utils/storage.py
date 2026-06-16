@@ -21,11 +21,10 @@ print("PROCESS ID        :", os.getpid())
 print("SUPABASE_URL      :", settings.supabase_url)
 print("SUPABASE_BUCKET   :", settings.supabase_bucket)
 print("=" * 80 + "\n")
-
 logger.warning(
     "storage_module_loaded",
     extra={
-        "module": __file__,
+        "module_file": __file__,
         "pid": os.getpid(),
         "supabase_bucket": settings.supabase_bucket,
     },

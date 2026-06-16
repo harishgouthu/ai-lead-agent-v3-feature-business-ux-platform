@@ -1287,6 +1287,8 @@ async def run_ingestion_job(
             tmp.write(response.content)
             source_path = Path(tmp.name)
 
+        import traceback
+
         try:
             parsed_result = await asyncio.wait_for(
                 loop.run_in_executor(
@@ -1298,6 +1300,26 @@ async def run_ingestion_job(
 
             chunk_texts = parsed_result["chunks"]
             sections = parsed_result["sections"]
+
+            # 🔥 DEBUG
+            logger.error(f"CHUNK_TEXTS_TYPE={type(chunk_texts)}")
+            logger.error(f"CHUNK_TEXTS_LEN={len(chunk_texts)}")
+
+            for i, item in enumerate(chunk_texts[:5]):
+                logger.error(
+                    f"ITEM[{i}]={repr(item)} "
+                    f"TYPE={type(item)} "
+                    f"LEN={len(item) if hasattr(item, '__len__') else 'NA'}"
+                )
+
+        except Exception as e:
+            logger.error(
+                "PARSE_AND_CHUNK_FAILED\n%s",
+                traceback.format_exc()
+            )
+
+            raise
+
             definitions = (
                 await DynamicSourceDefinitionService.get_active_definitions(
                     db=db,
@@ -1565,13 +1587,29 @@ async def run_ingestion_job(
 
         return job
 
+
     except Exception as exc:
+
+        full_trace = traceback.format_exc()
+
+        logger.error(
+
+            "INGESTION_JOB_CRASH\n%s",
+
+            full_trace
+
+        )
+
         if job:
             job.status = IngestionStatus.failed
-            job.last_error = str(exc)
+
+            # save full traceback
+
+            job.last_error = full_trace[:4000]
 
         if document:
             document.status = DocumentStatus.failed
 
         await db.commit()
+
         return job

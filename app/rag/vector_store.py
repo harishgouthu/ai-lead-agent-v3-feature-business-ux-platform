@@ -543,7 +543,8 @@ class VectorStoreManager:
     # ------------------------------------------------------------------
     async def delete_by_filter(self, client_id: str, filters: dict):
 
-        import numpy as np
+
+
 
         if "document_id" not in filters:
             return
@@ -555,71 +556,121 @@ class VectorStoreManager:
             index, paths = await self._get_index(client_id)
             meta = self._metadata_cache.get(client_id, {})
 
+            logger.error(
+                f"DELETE_BY_FILTER START "
+                f"client_id={client_id} "
+                f"document_id={doc_id} "
+                f"filters={filters} "
+                f"total_vectors_before={index.ntotal} "
+                f"meta_count={len(meta)}"
+            )
+
             to_remove = []
 
-            # ─────────────────────────────────────
-            # 🔥 FIX: Safe handling of metadata values
-            # ─────────────────────────────────────
+            sample_count = 0
+
             for idx, value in meta.items():
 
                 try:
-                    # Case 1: dict (unexpected but happening)
+
                     if isinstance(value, dict):
                         eid = str(
                             value.get("id")
                             or value.get("embedding_id")
                             or ""
                         )
-
-                    # Case 2: already string (expected)
                     else:
                         eid = str(value)
 
                     if not eid:
                         continue
 
+                    # --------------------------------------------------
+                    # DEBUG ONLY
+                    # --------------------------------------------------
+                    if sample_count < 20:
+                        logger.error(
+                            f"EID_SAMPLE idx={idx} eid={eid}"
+                        )
+                        sample_count += 1
+
                     if eid.startswith(f"{doc_id}:"):
                         to_remove.append(idx)
 
                 except Exception as e:
+
                     logger.warning(
                         "vector_cleanup_skip_invalid_meta",
-                        extra={"idx": idx, "value": str(value), "error": str(e)},
+                        extra={
+                            "idx": idx,
+                            "value": str(value),
+                            "error": str(e),
+                        },
                     )
+
                     continue
+
+            logger.error(
+                f"DELETE_BY_FILTER MATCHES "
+                f"document_id={doc_id} "
+                f"matches={len(to_remove)} "
+                f"total_vectors={index.ntotal}"
+            )
 
             if not to_remove:
                 logger.info(
                     "vector_cleanup_no_match",
-                    extra={"client_id": client_id, "document_id": doc_id},
+                    extra={
+                        "client_id": client_id,
+                        "document_id": doc_id,
+                    },
                 )
+
                 return
 
-            # ─────────────────────────────────────
-            # Remove from FAISS index
-            # ─────────────────────────────────────
-            remove_ids = np.array(to_remove, dtype="int64")
+            remove_ids = np.array(
+                to_remove,
+                dtype="int64",
+            )
 
             try:
+
                 index.remove_ids(remove_ids)
+
+                logger.error(
+                    f"DELETE_BY_FILTER COMPLETE "
+                    f"document_id={doc_id} "
+                    f"removed={len(to_remove)} "
+                    f"remaining_vectors={index.ntotal}"
+                )
+
             except Exception:
-                logger.exception("faiss_remove_failed")
+
+                logger.exception(
+                    "faiss_remove_failed"
+                )
+
                 raise
 
-            # ─────────────────────────────────────
-            # Remove from metadata cache
-            # ─────────────────────────────────────
             for rid in to_remove:
                 meta.pop(rid, None)
 
-            # ─────────────────────────────────────
-            # Persist changes
-            # ─────────────────────────────────────
+            logger.error(
+                f"SAVE_AFTER_DELETE "
+                f"vectors={index.ntotal} "
+                f"meta_count={len(meta)}"
+            )
+
             loop = asyncio.get_running_loop()
 
             await loop.run_in_executor(
                 None,
-                partial(self._save_index_sync, paths, index, meta),
+                partial(
+                    self._save_index_sync,
+                    paths,
+                    index,
+                    meta,
+                ),
             )
 
             logger.info(
@@ -630,6 +681,7 @@ class VectorStoreManager:
                     "removed_vectors": len(to_remove),
                 },
             )
+
 
     async def reset_client(self, client_id: str):
 

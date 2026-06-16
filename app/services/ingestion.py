@@ -8,7 +8,7 @@ from __future__ import annotations
 from app.services.chat_flow.dynamic_source_definition_service import DynamicSourceDefinitionService
 from app.services.structured_option_extractor import StructuredOptionExtractor
 from app.services.structured_option_service import StructuredOptionService
-
+import traceback
 """
 ingestion.py — Document Ingestion Pipeline Service
 
@@ -1287,8 +1287,6 @@ async def run_ingestion_job(
             tmp.write(response.content)
             source_path = Path(tmp.name)
 
-        import traceback
-
         try:
             parsed_result = await asyncio.wait_for(
                 loop.run_in_executor(
@@ -1301,7 +1299,6 @@ async def run_ingestion_job(
             chunk_texts = parsed_result["chunks"]
             sections = parsed_result["sections"]
 
-            # 🔥 DEBUG
             logger.error(f"CHUNK_TEXTS_TYPE={type(chunk_texts)}")
             logger.error(f"CHUNK_TEXTS_LEN={len(chunk_texts)}")
 
@@ -1311,14 +1308,6 @@ async def run_ingestion_job(
                     f"TYPE={type(item)} "
                     f"LEN={len(item) if hasattr(item, '__len__') else 'NA'}"
                 )
-
-        except Exception as e:
-            logger.error(
-                "PARSE_AND_CHUNK_FAILED\n%s",
-                traceback.format_exc()
-            )
-
-            raise
 
             definitions = (
                 await DynamicSourceDefinitionService.get_active_definitions(
@@ -1356,6 +1345,14 @@ async def run_ingestion_job(
                         document_version=document.version,
                         extracted_options=extracted_options,
                     )
+
+        except Exception:
+            logger.error(
+                "PARSE_AND_CHUNK_FAILED\n%s",
+                traceback.format_exc()
+            )
+            raise
+
         finally:
             try:
                 os.remove(str(source_path))

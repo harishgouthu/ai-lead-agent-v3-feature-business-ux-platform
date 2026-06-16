@@ -50,7 +50,7 @@ logger.warning(
     "supabase_storage_initialized",
     extra={
         "bucket": BUCKET,
-        "module": __file__,
+        "module": "/app/app/utils/storage.py",
     },
 )
 # ─────────────────────────────────────

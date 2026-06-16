@@ -24,7 +24,7 @@ print("=" * 80 + "\n")
 logger.warning(
     "storage_module_loaded",
     extra={
-        "module": __file__,
+        "module_file": __file__,  # changed from "module"
         "pid": os.getpid(),
         "supabase_bucket": settings.supabase_bucket,
     },
@@ -49,7 +49,7 @@ logger.warning(
     "supabase_storage_initialized",
     extra={
         "bucket": BUCKET,
-        "module": __file__,
+        "module_file": "/app/app/utils/supabase_storage.py"  # changed from "module"
     },
 )
 def upload_file(file_obj, filename: str):

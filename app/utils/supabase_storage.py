@@ -11,9 +11,9 @@ supabase = create_client(
 )
 
 # ✅ use env (consistent with rest of app)
-BUCKET = settings.supabase_bucket
+# BUCKET = settings.supabase_bucket
 
-
+BUCKET = settings.supabase_bucket or "ai-lead-agent"
 # -------------------------------------------------
 # ✅ UPLOAD (FIXED)
 # -------------------------------------------------

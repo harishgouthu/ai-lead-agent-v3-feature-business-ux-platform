@@ -543,31 +543,31 @@ class VectorStoreManager:
     # ------------------------------------------------------------------
     async def delete_by_filter(self, client_id: str, filters: dict):
 
-
-
+        import numpy as np
 
         if "document_id" not in filters:
             return
 
         doc_id = str(filters["document_id"])
+        target_version = filters.get("document_version <")
 
         async with self._lock(client_id):
 
             index, paths = await self._get_index(client_id)
             meta = self._metadata_cache.get(client_id, {})
 
-            logger.error(
-                f"DELETE_BY_FILTER START "
-                f"client_id={client_id} "
-                f"document_id={doc_id} "
-                f"filters={filters} "
-                f"total_vectors_before={index.ntotal} "
-                f"meta_count={len(meta)}"
+            logger.info(
+                "vector_cleanup_start",
+                extra={
+                    "client_id": client_id,
+                    "document_id": doc_id,
+                    "target_version": target_version,
+                    "total_vectors": index.ntotal,
+                    "meta_count": len(meta),
+                },
             )
 
             to_remove = []
-
-            sample_count = 0
 
             for idx, value in meta.items():
 
@@ -585,17 +585,34 @@ class VectorStoreManager:
                     if not eid:
                         continue
 
-                    # --------------------------------------------------
-                    # DEBUG ONLY
-                    # --------------------------------------------------
-                    if sample_count < 20:
-                        logger.error(
-                            f"EID_SAMPLE idx={idx} eid={eid}"
-                        )
-                        sample_count += 1
+                    # Expected format:
+                    # document_id:chunk_hash:version
+                    #
+                    # Example:
+                    # 24:c664d12408b87847...:1
 
-                    if eid.startswith(f"{doc_id}:"):
-                        to_remove.append(idx)
+                    parts = eid.split(":")
+
+                    if len(parts) < 3:
+                        continue
+
+                    embedding_doc_id = parts[0]
+
+                    try:
+                        embedding_version = int(parts[-1])
+                    except Exception:
+                        continue
+
+                    if embedding_doc_id != doc_id:
+                        continue
+
+                    # Version-aware cleanup
+                    if target_version is not None:
+
+                        if embedding_version >= int(target_version):
+                            continue
+
+                    to_remove.append(idx)
 
                 except Exception as e:
 
@@ -608,24 +625,33 @@ class VectorStoreManager:
                         },
                     )
 
-                    continue
-
-            logger.error(
-                f"DELETE_BY_FILTER MATCHES "
-                f"document_id={doc_id} "
-                f"matches={len(to_remove)} "
-                f"total_vectors={index.ntotal}"
-            )
-
             if not to_remove:
                 logger.info(
                     "vector_cleanup_no_match",
                     extra={
                         "client_id": client_id,
                         "document_id": doc_id,
+                        "target_version": target_version,
                     },
                 )
 
+                return
+
+            # Safety guard:
+            # Never allow version cleanup to wipe entire index.
+            if (
+                    target_version is not None
+                    and len(to_remove) == index.ntotal
+            ):
+                logger.error(
+                    "vector_cleanup_aborted_full_delete",
+                    extra={
+                        "client_id": client_id,
+                        "document_id": doc_id,
+                        "target_version": target_version,
+                        "vectors": index.ntotal,
+                    },
+                )
                 return
 
             remove_ids = np.array(
@@ -637,13 +663,6 @@ class VectorStoreManager:
 
                 index.remove_ids(remove_ids)
 
-                logger.error(
-                    f"DELETE_BY_FILTER COMPLETE "
-                    f"document_id={doc_id} "
-                    f"removed={len(to_remove)} "
-                    f"remaining_vectors={index.ntotal}"
-                )
-
             except Exception:
 
                 logger.exception(
@@ -654,12 +673,6 @@ class VectorStoreManager:
 
             for rid in to_remove:
                 meta.pop(rid, None)
-
-            logger.error(
-                f"SAVE_AFTER_DELETE "
-                f"vectors={index.ntotal} "
-                f"meta_count={len(meta)}"
-            )
 
             loop = asyncio.get_running_loop()
 
@@ -674,14 +687,15 @@ class VectorStoreManager:
             )
 
             logger.info(
-                "vector_cleanup",
+                "vector_cleanup_complete",
                 extra={
                     "client_id": client_id,
                     "document_id": doc_id,
+                    "target_version": target_version,
                     "removed_vectors": len(to_remove),
+                    "remaining_vectors": index.ntotal,
                 },
             )
-
 
     async def reset_client(self, client_id: str):
 

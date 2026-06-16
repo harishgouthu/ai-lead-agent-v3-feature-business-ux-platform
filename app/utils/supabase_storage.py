@@ -17,46 +17,107 @@ BUCKET = settings.supabase_bucket or "ai-lead-agent"
 # -------------------------------------------------
 # ✅ UPLOAD (FIXED)
 # -------------------------------------------------
+# -------------------------------------------------
+# Supabase Upload (Create or Update)
+# -------------------------------------------------
 def upload_file(file_obj, filename: str):
+
     file_bytes = file_obj.read()
 
     if not file_bytes:
-        raise RuntimeError("Empty file cannot be uploaded")
+        raise RuntimeError(
+            f"Empty file cannot be uploaded: {filename}"
+        )
+
+    print("=" * 80)
+    print(f"BUCKET   : {BUCKET}")
+    print(f"FILENAME : {filename}")
+    print(f"SIZE     : {len(file_bytes)} bytes")
+    print("=" * 80)
 
     try:
-        res = supabase.storage.from_(BUCKET).upload(
-            filename,
-            file_bytes,
+
+        # -------------------------------------------------
+        # CREATE NEW FILE
+        # -------------------------------------------------
+        result = supabase.storage.from_(BUCKET).upload(
+            path=filename,
+            file=file_bytes,
             file_options={
-                "content-type": "application/octet-stream"
-            }
+                "content-type": "application/octet-stream",
+                "upsert": False,
+            },
         )
 
         print(f"✅ Uploaded: {filename}")
-        return res
+        print(f"RESULT: {result}")
+
+        # Verify file exists immediately
+        try:
+            folder = "/".join(filename.split("/")[:-1])
+
+            files = supabase.storage.from_(BUCKET).list(folder)
+
+            print(f"📂 VERIFY LIST ({folder})")
+            print(files)
+
+        except Exception as verify_error:
+            print(
+                f"⚠️ Verification failed: {verify_error}"
+            )
+
+        return result
 
     except Exception as e:
 
         error_text = str(e)
 
-        if "Duplicate" in error_text or "409" in error_text:
+        print(f"UPLOAD ERROR: {error_text}")
 
-            print(f"♻️ Updating existing file: {filename}")
+        # -------------------------------------------------
+        # FILE ALREADY EXISTS -> UPDATE
+        # -------------------------------------------------
+        if (
+            "Duplicate" in error_text
+            or "409" in error_text
+            or "already exists" in error_text.lower()
+        ):
 
-            res = supabase.storage.from_(BUCKET).update(
-                filename,
-                file_bytes,
+            print(
+                f"♻️ Existing file detected. Updating: {filename}"
+            )
+
+            result = supabase.storage.from_(BUCKET).update(
+                path=filename,
+                file=file_bytes,
                 file_options={
                     "content-type": "application/octet-stream"
-                }
+                },
             )
 
             print(f"✅ Updated: {filename}")
-            return res
+            print(f"RESULT: {result}")
+
+            try:
+                folder = "/".join(filename.split("/")[:-1])
+
+                files = supabase.storage.from_(BUCKET).list(folder)
+
+                print(f"📂 VERIFY LIST ({folder})")
+                print(files)
+
+            except Exception as verify_error:
+                print(
+                    f"⚠️ Verification failed: {verify_error}"
+                )
+
+            return result
+
+        print("❌ SUPABASE STORAGE FAILURE")
+        print(f"BUCKET={BUCKET}")
+        print(f"PATH={filename}")
 
         raise
-
-
 # -------------------------------------------------
 # ✅ DOWNLOAD (SAFE)
 # -------------------------------------------------

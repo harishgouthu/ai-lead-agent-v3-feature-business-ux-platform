@@ -133,71 +133,135 @@ class VectorStoreManager:
 
         with FileLock(str(paths["lock"])):
 
+            # ----------------------------------------------------------
             # Backup previous index
+            # ----------------------------------------------------------
             if paths["index"].exists():
                 try:
                     shutil.copy(paths["index"], paths["backup"])
                 except Exception:
-                    pass
+                    logger.exception("faiss_backup_failed")
 
-            # Save FAISS index
+            # ----------------------------------------------------------
+            # Save FAISS index locally
+            # ----------------------------------------------------------
             faiss.write_index(index, str(paths["index"]))
 
-            # UTF-8 metadata atomic write
+            # ----------------------------------------------------------
+            # Save metadata locally
+            # ----------------------------------------------------------
             tmp = paths["meta"].with_suffix(".tmp")
 
             serializable_meta = {str(k): v for k, v in meta.items()}
             next_id = int(max(meta.keys(), default=-1) + 1)
+
             tmp.write_text(
-                json.dumps({"_next_id": next_id, "map": serializable_meta}, ensure_ascii=False),
+                json.dumps(
+                    {
+                        "_next_id": next_id,
+                        "map": serializable_meta,
+                    },
+                    ensure_ascii=False,
+                ),
                 encoding="utf-8",
             )
 
             tmp.replace(paths["meta"])
 
-            # 🔥 Upload to Supabase (FIXED)
+            # ----------------------------------------------------------
+            # VERIFY LOCAL FILES EXIST
+            # ----------------------------------------------------------
+            namespace = paths["index"].parent.name
+
+            index_path = str(paths["index"])
+            meta_path = str(paths["meta"])
+
+            logger.warning(f"FAISS INDEX PATH: {index_path}")
+            logger.warning(f"FAISS META PATH : {meta_path}")
+
+            if not os.path.isfile(index_path):
+                raise RuntimeError(
+                    f"index.faiss was not created: {index_path}"
+                )
+
+            if not os.path.isfile(meta_path):
+                raise RuntimeError(
+                    f"meta.json was not created: {meta_path}"
+                )
+
+            logger.warning(
+                f"INDEX SIZE = {os.path.getsize(index_path)} bytes"
+            )
+
+            logger.warning(
+                f"META SIZE = {os.path.getsize(meta_path)} bytes"
+            )
+
+            # ----------------------------------------------------------
+            # UPLOAD TO SUPABASE
+            # ----------------------------------------------------------
             try:
 
+                upload_index_path = (
+                    f"vector_store/{namespace}/index.faiss"
+                )
 
-                namespace = paths["index"].parent.name
+                upload_meta_path = (
+                    f"vector_store/{namespace}/meta.json"
+                )
 
-                index_path = str(paths["index"])
-                meta_path = str(paths["meta"])
+                logger.warning(
+                    f"UPLOAD INDEX => {upload_index_path}"
+                )
 
-                # ✅ Ensure files exist
-                if not os.path.exists(index_path):
-                    raise RuntimeError(f"FAISS index missing: {index_path}")
+                logger.warning(
+                    f"UPLOAD META  => {upload_meta_path}"
+                )
 
-                if not os.path.exists(meta_path):
-                    raise RuntimeError(f"FAISS meta missing: {meta_path}")
-
-                # 🔥 FIX: pass file object (NOT path)
                 with open(index_path, "rb") as f:
-                    upload_file(
+
+                    result = upload_file(
                         f,
-                        f"vector_store/{namespace}/index.faiss"
+                        upload_index_path,
+                    )
+
+                    logger.warning(
+                        f"INDEX UPLOAD RESULT: {result}"
                     )
 
                 with open(meta_path, "rb") as f:
-                    upload_file(
+
+                    result = upload_file(
                         f,
-                        f"vector_store/{namespace}/meta.json"
+                        upload_meta_path,
+                    )
+
+                    logger.warning(
+                        f"META UPLOAD RESULT: {result}"
                     )
 
                 logger.info(
                     "faiss_upload_success",
-                    extra={"client_id": namespace}
+                    extra={
+                        "client_id": namespace,
+                        "index_size": os.path.getsize(index_path),
+                        "meta_size": os.path.getsize(meta_path),
+                    },
                 )
 
             except Exception as e:
+
                 logger.exception(
                     "faiss_upload_failed",
                     extra={
-                        "client_id": paths["index"].parent.name,
-                        "error": str(e)
+                        "client_id": namespace,
+                        "index_path": index_path,
+                        "meta_path": meta_path,
+                        "error": str(e),
                     },
                 )
-                raise  # 🔥 VERY IMPORTANT — do NOT silently ignore
+
+                raise
     # ------------------------------------------------------------------
     # Index Loader
     # ------------------------------------------------------------------

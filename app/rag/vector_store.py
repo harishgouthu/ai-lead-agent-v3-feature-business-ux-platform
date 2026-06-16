@@ -212,6 +212,7 @@ class VectorStoreManager:
 
                 logger.warning(
                     f"UPLOAD INDEX => {upload_index_path}"
+
                 )
 
                 logger.warning(

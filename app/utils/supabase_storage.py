@@ -1,25 +1,57 @@
+import logging
+import os
+import uuid
+from typing import BinaryIO
 
 from supabase import create_client
 from app.core.config import get_settings
-import os
 
+logger = logging.getLogger(__name__)
+
+# ─────────────────────────────────────
+# SETTINGS
+# ─────────────────────────────────────
 settings = get_settings()
+
+print("\n" + "=" * 80)
+print("STORAGE MODULE LOADED")
+print("MODULE FILE       :", __file__)
+print("PROCESS ID        :", os.getpid())
+print("SUPABASE_URL      :", settings.supabase_url)
+print("SUPABASE_BUCKET   :", settings.supabase_bucket)
+print("=" * 80 + "\n")
+
+logger.warning(
+    "storage_module_loaded",
+    extra={
+        "module": __file__,
+        "pid": os.getpid(),
+        "supabase_bucket": settings.supabase_bucket,
+    },
+)
+
+# ─────────────────────────────────────
+# SUPABASE CLIENT
+# ─────────────────────────────────────
+if not settings.supabase_url or not settings.supabase_key:
+    raise ValueError("Supabase not configured properly")
 
 supabase = create_client(
     settings.supabase_url,
-    settings.supabase_key
+    settings.supabase_key,
 )
 
-# ✅ use env (consistent with rest of app)
-# BUCKET = settings.supabase_bucket
-
 BUCKET = settings.supabase_bucket or "ai-lead-agent"
-# -------------------------------------------------
-# ✅ UPLOAD (FIXED)
-# -------------------------------------------------
-# -------------------------------------------------
-# Supabase Upload (Create or Update)
-# -------------------------------------------------
+
+print(f"ACTIVE BUCKET = {BUCKET}")
+
+logger.warning(
+    "supabase_storage_initialized",
+    extra={
+        "bucket": BUCKET,
+        "module": __file__,
+    },
+)
 def upload_file(file_obj, filename: str):
 
     file_bytes = file_obj.read()

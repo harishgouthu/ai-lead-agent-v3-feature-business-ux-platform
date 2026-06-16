@@ -14,6 +14,8 @@ from filelock import FileLock
 from collections import OrderedDict
 from app.core.config import get_settings
 from app.rag.embeddings import EMBEDDING_DIM
+from app.utils.supabase_storage import upload_file
+import os
 from app.utils.supabase_storage import download_file
 logger = logging.getLogger(__name__)
 
@@ -155,8 +157,7 @@ class VectorStoreManager:
 
             # 🔥 Upload to Supabase (FIXED)
             try:
-                from app.utils.supabase_storage import upload_file
-                import os
+
 
                 namespace = paths["index"].parent.name
 

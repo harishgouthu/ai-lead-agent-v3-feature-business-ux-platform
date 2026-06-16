@@ -23,16 +23,38 @@ def upload_file(file_obj, filename: str):
     if not file_bytes:
         raise RuntimeError("Empty file cannot be uploaded")
 
-    res = supabase.storage.from_(BUCKET).upload(
-        filename,
-        file_bytes,   # 🔥 IMPORTANT: send bytes
-        file_options={"content-type": "application/octet-stream"}
-    )
+    try:
+        res = supabase.storage.from_(BUCKET).upload(
+            filename,
+            file_bytes,
+            file_options={
+                "content-type": "application/octet-stream"
+            }
+        )
 
-    if hasattr(res, "error") and res.error:
-        raise RuntimeError(f"Supabase upload failed: {res.error}")
+        print(f"✅ Uploaded: {filename}")
+        return res
 
-    print(f"✅ Uploaded: {filename}")
+    except Exception as e:
+
+        error_text = str(e)
+
+        if "Duplicate" in error_text or "409" in error_text:
+
+            print(f"♻️ Updating existing file: {filename}")
+
+            res = supabase.storage.from_(BUCKET).update(
+                filename,
+                file_bytes,
+                file_options={
+                    "content-type": "application/octet-stream"
+                }
+            )
+
+            print(f"✅ Updated: {filename}")
+            return res
+
+        raise
 
 
 # -------------------------------------------------

@@ -1123,20 +1123,42 @@ class FlowEngine:
 
         retrieval_summary = ""
 
-        if retrieval_result and retrieval_result.chunks:
+        top_results = (
+            collected_data
+            .get(result_key, {})
+            .get("top_results", [])
+        )
+
+        if top_results:
 
             retrieval_summary = (
-                f"I found {len(retrieval_result.chunks)} relevant results.\n\n"
+                f"I found {len(top_results)} relevant results.\n\n"
             )
 
-            for idx, chunk in enumerate(
-                    retrieval_result.chunks[:3],
+            for idx, result in enumerate(
+                    top_results,
                     start=1,
             ):
-                retrieval_summary += (
-                    f"{idx}. {chunk.content[:150]}\n\n"
-                )
 
+                title = (
+                        result.get("title")
+                        or ""
+                ).strip()
+
+                content = (
+                        result.get("content")
+                        or ""
+                ).replace("\n", " ").strip()
+
+                if title:
+                    retrieval_summary += (
+                        f"{idx}. {title}\n"
+                        f"   {content[:100]}\n\n"
+                    )
+                else:
+                    retrieval_summary += (
+                        f"{idx}. {content[:120]}\n\n"
+                    )
         return FlowAnswerResult(
             response=FlowResponse(
                 message=(

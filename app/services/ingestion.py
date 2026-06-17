@@ -542,6 +542,10 @@ def _parse_and_chunk(source_path):
         raise ValueError("Document content too small or invalid after cleaning")
 
     sections = _split_by_sections(cleaned)
+    logger.error(
+        "SECTIONS DEBUG: %s",
+        sections[:10]
+    )
     if not sections:
         sections = [("general", cleaned)]
 
@@ -757,7 +761,10 @@ def _parse_and_chunk(source_path):
     # ─────────────────────────────────────
     # 🔥 REQUIRED FOR DYNAMIC SOURCES
     # ─────────────────────────────────────
-
+    logger.error(
+        "FIRST CHUNKS: %s",
+        all_chunks[:5]
+    )
     return {
         "chunks": all_chunks,
         "sections": sections,
@@ -1423,6 +1430,10 @@ async def run_ingestion_job(
 
         for content, ctype, section_title in chunk_texts:
             normalized = " ".join(content.split())
+            logger.error(
+                "INSERT DEBUG title=%s",
+                section_title,
+            )
             if not normalized:
                 continue
 

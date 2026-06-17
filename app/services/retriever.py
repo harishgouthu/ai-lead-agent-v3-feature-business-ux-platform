@@ -1472,7 +1472,10 @@ async def retrieve_with_trace(
 
     chunks, scores = [], []
     requirement_terms = _requirement_terms(request.requirement_context)
-
+    MAX_RANKING_POOL = max(
+        request.top_k * 5,
+        20,
+    )
     for eid, score in ranked:
         row = row_map.get(eid)
         if not row:
@@ -1499,7 +1502,7 @@ async def retrieve_with_trace(
         chunks.append(DocumentChunkResponse.model_validate(row))
         scores.append(adjusted_score)
 
-        if len(chunks) >= request.top_k:
+        if len(chunks) >= MAX_RANKING_POOL:
             break
 
     if chunks and scores:
@@ -1513,7 +1516,7 @@ async def retrieve_with_trace(
         )
         chunks = [c for c, _ in paired]
         scores = [s for _, s in paired]
-        chunks, scores = _apply_diversity_control(chunks, scores, top_k=request.top_k)
+        chunks, scores = _apply_diversity_control(chunks, scores, top_k=MAX_RANKING_POOL,)
 
         # Strict about-query cleanup
         if is_about_query:
@@ -1531,7 +1534,8 @@ async def retrieve_with_trace(
             chunks, rerank_scores = await rerank(query, chunks, reranker)
             if rerank_scores:
                 scores = rerank_scores
-
+        chunks = chunks[:request.top_k]
+        scores = scores[:request.top_k]
     pre_intent_chunks = list(chunks)
     pre_intent_scores = list(scores)
 

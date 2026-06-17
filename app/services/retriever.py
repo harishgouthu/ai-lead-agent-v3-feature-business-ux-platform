@@ -552,7 +552,10 @@ async def keyword_search(
         # 🔥 BUILD CONDITIONS
         # ─────────────────────────────
         conditions = [
-            DocumentChunk.content.ilike(f"%{word}%")
+            or_(
+                DocumentChunk.content.ilike(f"%{word}%"),
+                DocumentChunk.section_title.ilike(f"%{word}%"),
+            )
             for word in words
         ]
 
@@ -596,7 +599,10 @@ async def keyword_search(
         if not row.embedding_id:
             continue
 
-        text = (row.content or "").lower().strip()
+        text = (
+            f"{row.section_title or ''} "
+            f"{row.content or ''}"
+        ).lower().strip()
         if not text:
             continue
 

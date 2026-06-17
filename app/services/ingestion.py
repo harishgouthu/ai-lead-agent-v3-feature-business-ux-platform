@@ -550,7 +550,11 @@ def _parse_and_chunk(source_path):
         sections = [("general", cleaned)]
 
     all_chunks: list[
-        tuple[str, ContentTypeEnum]
+        tuple[
+            str,
+            ContentTypeEnum,
+            str,
+        ]
     ] = []
     seen_hashes: set[str] = set()
 
@@ -603,11 +607,14 @@ def _parse_and_chunk(source_path):
         # ─────────────────────────────────────────────
         # 🔥 DO NOT SPLIT CRITICAL CONTENT
         # ─────────────────────────────────────────────
-        if content_type in {
+        if (
+                content_type not in {
             ContentTypeEnum.contact,
             ContentTypeEnum.pricing,
-            ContentTypeEnum.documents
-        }:
+            ContentTypeEnum.documents,
+        }
+                and title.lower() == "general"
+        ):
             chunks = [content]
         else:
             chunks = chunk_text(
@@ -615,6 +622,10 @@ def _parse_and_chunk(source_path):
                 chunk_size=_CHUNK_SIZE,
                 overlap=_CHUNK_OVERLAP,
             )
+
+            # Preserve short but valuable sections
+            if not chunks and content.strip():
+                chunks = [content]
 
         for chunk in chunks:
             if not chunk:
@@ -689,12 +700,13 @@ def _parse_and_chunk(source_path):
             (
                 chunk,
                 ctype,
+                "recovered",
             )
         )
 
     # ✅ Pricing recovery (STRICT)
     if not found_pricing:
-        for chunk, _ in all_chunks:
+        for chunk, _, _ in all_chunks:
             text = chunk.lower()
             if (
                 any(k in text for k in ["₹", "%", "brokerage", "fee", "rent"])
@@ -705,7 +717,7 @@ def _parse_and_chunk(source_path):
 
     # ✅ Contact recovery
     if not found_contact:
-        for chunk, _ in all_chunks:
+        for chunk, _, _ in all_chunks:
             text = chunk.lower()
             if any(k in text for k in ["email", "phone", "contact", "+"]):
                 safe_add(chunk, ContentTypeEnum.contact)
@@ -713,7 +725,7 @@ def _parse_and_chunk(source_path):
 
     # ✅ Documents recovery
     if not found_documents:
-        for chunk, _ in all_chunks:
+        for chunk, _, _ in all_chunks:
             text = chunk.lower()
             if any(k in text for k in [
                 "pan", "aadhaar", "kyc", "documents",
@@ -750,6 +762,7 @@ def _parse_and_chunk(source_path):
                 (
                     chunk,
                     ContentTypeEnum.general,
+                    "general",
                 )
             )
 

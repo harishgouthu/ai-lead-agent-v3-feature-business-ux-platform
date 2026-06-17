@@ -1117,13 +1117,35 @@ class FlowEngine:
                     or "en"
             ),
         )
+        # -----------------------------------------
+        # Build Retrieval Summary
+        # -----------------------------------------
+
+        retrieval_summary = ""
+
+        if retrieval_result and retrieval_result.chunks:
+
+            retrieval_summary = (
+                f"I found {len(retrieval_result.chunks)} relevant results.\n\n"
+            )
+
+            for idx, chunk in enumerate(
+                    retrieval_result.chunks[:3],
+                    start=1,
+            ):
+                retrieval_summary += (
+                    f"{idx}. {chunk.content[:150]}\n\n"
+                )
 
         return FlowAnswerResult(
             response=FlowResponse(
-                message=cls._get_question_text(
+                message=(
+                        retrieval_summary
+                        + cls._get_question_text(
                     next_step,
                     flow_session.detected_language
                     or "en",
+                )
                 ),
 
                 current_step=(

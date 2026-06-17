@@ -647,7 +647,13 @@ def _parse_and_chunk(source_path):
                 continue
 
             seen_hashes.add(chunk_hash)
-            all_chunks.append((chunk, content_type))
+            all_chunks.append(
+                (
+                    chunk,
+                    content_type,
+                    title,
+                )
+            )
 
     # ─────────────────────────────────────
     # 🔥 CRITICAL CONTENT GUARANTEE (SAFE)
@@ -1415,7 +1421,7 @@ async def run_ingestion_job(
         chunk_rows = []
         seen_hashes = set()
 
-        for content, ctype in chunk_texts:
+        for content, ctype, section_title in chunk_texts:
             normalized = " ".join(content.split())
             if not normalized:
                 continue
@@ -1436,6 +1442,7 @@ async def run_ingestion_job(
                 content=normalized,
                 token_count=count_tokens(normalized),
                 content_type=ctype,
+                section_title=section_title,
                 embedding_model="gemini-embedding-001",
                 embedding_status="pending",
                 retry_count=0,

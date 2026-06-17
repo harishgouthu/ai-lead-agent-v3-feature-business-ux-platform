@@ -1040,13 +1040,20 @@ def _apply_soft_score(
 
     if content_type in preferred_types:
         score *= 1.2
-    elif content_type in {ContentTypeEnum.faq, ContentTypeEnum.general}:
+
+    elif content_type == ContentTypeEnum.faq:
         score *= 0.85
 
-    if content_type in {ContentTypeEnum.product_detail, ContentTypeEnum.use_cases}:
+    if content_type in {
+        ContentTypeEnum.product_detail,
+        ContentTypeEnum.use_cases,
+    }:
         score *= 1.1
 
-    if content_type in {ContentTypeEnum.pricing, ContentTypeEnum.contact}:
+    if content_type in {
+        ContentTypeEnum.pricing,
+        ContentTypeEnum.contact,
+    }:
         score *= 1.15
 
     if requirement_terms:

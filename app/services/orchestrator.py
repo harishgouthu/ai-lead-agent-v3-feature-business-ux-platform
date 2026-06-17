@@ -3125,8 +3125,16 @@ async def process_chat_message(
                     message=flow_result.response.message,
                     intent="guided_flow",
                     lead_fsm_state=session.lead_fsm_state,
-                    retrieved_chunk_ids=[],
-                    retrieval_trace_id=None,
+                    retrieved_chunk_ids=
+                    flow_result.response.metadata.get(
+                        "retrieved_chunk_ids",
+                        []
+                    ),
+
+                    retrieval_trace_id=
+                    flow_result.response.metadata.get(
+                        "retrieval_trace_id"
+                    ),
                     suggestions=flow_result.response.options,
                     is_lead_captured=False,
                     lead_data={},

@@ -1149,28 +1149,32 @@ class FlowEngine:
                 ),
 
                 metadata={
-                    "retrieval_trace_id":
-                        (
-                            retrieval_result.trace_id
-                            if retrieval_result
-                            else None
-                        ),
+                    "retrieval_trace_id": (
+                        retrieval_result.trace_id
+                        if retrieval_result
+                        else None
+                    ),
 
-                    "retrieval_ms":
-                        (
-                            retrieval_result.retrieval_ms
-                            if retrieval_result
-                            else None
-                        ),
+                    "retrieval_ms": (
+                        retrieval_result.retrieval_ms
+                        if retrieval_result
+                        else None
+                    ),
 
-                    "retrieval_count":
-                        (
-                            len(
-                                retrieval_result.chunks
-                            )
-                            if retrieval_result
-                            else 0
-                        ),
+                    "retrieval_count": (
+                        len(retrieval_result.chunks)
+                        if retrieval_result
+                        else 0
+                    ),
+
+                    "retrieved_chunk_ids": (
+                        [
+                            chunk.id
+                            for chunk in retrieval_result.chunks
+                        ]
+                        if retrieval_result
+                        else []
+                    ),
                 },
             ),
             collected_data=collected_data,

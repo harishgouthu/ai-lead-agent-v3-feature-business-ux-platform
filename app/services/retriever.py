@@ -985,11 +985,45 @@ def _content_type_soft_priority(content_type: ContentTypeEnum | None) -> int:
     return 1
 
 
-def _requirement_terms(text: str | None) -> set[str]:
-    raw = str(text or "").lower()
+def _requirement_terms(
+    text: str | None,
+) -> set[str]:
+
+    if not text:
+        return set()
+
+    try:
+        data = json.loads(text)
+
+        if isinstance(data, dict):
+
+            terms: set[str] = set()
+
+            for value in data.values():
+
+                if value is None:
+                    continue
+
+                terms.update(
+                    token
+                    for token in re.findall(
+                        r"[a-z0-9]+",
+                        str(value).lower(),
+                    )
+                    if len(token) >= 3
+                )
+
+            return terms
+
+    except Exception:
+        pass
+
     return {
         token
-        for token in re.findall(r"[a-z0-9]+", raw)
+        for token in re.findall(
+            r"[a-z0-9]+",
+            str(text).lower(),
+        )
         if len(token) >= 3
     }
 
@@ -1016,9 +1050,24 @@ def _apply_soft_score(
         score *= 1.15
 
     if requirement_terms:
-        chunk_terms = _requirement_terms(chunk_content)
-        if chunk_terms.intersection(requirement_terms):
-            score *= 1.2
+
+        chunk_terms = _requirement_terms(
+            chunk_content
+        )
+
+        matches = len(
+            chunk_terms.intersection(
+                requirement_terms
+            )
+        )
+
+        if matches:
+            score *= (
+                    1 + min(
+                matches * 0.10,
+                0.50,
+            )
+            )
 
     return score
 
@@ -1393,7 +1442,10 @@ async def retrieve_with_trace(
             base_score=score,
             content_type=row.content_type,
             preferred_types=preferred_types,
-            chunk_content=row.content or "",
+            chunk_content=(
+                f"{row.section_title or ''} "
+                f"{row.content or ''}"
+            ),
             requirement_terms=requirement_terms,
         )
 

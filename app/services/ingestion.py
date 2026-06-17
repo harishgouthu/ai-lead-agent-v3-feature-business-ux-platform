@@ -235,13 +235,23 @@ def _split_by_sections(text: str):
     def is_heading(line: str) -> bool:
         if not line:
             return False
+
+        # Markdown headings
+        if re.match(r"^#{1,6}\s+", line):
+            return True
+
         if len(line.split()) > 10:
             return False
 
         return (
-            line.isupper()
-            or line.endswith(":")
-            or re.match(r"^\d+(\.\d+)*\s+[A-Z]", line)
+                line.isupper()
+                or line.endswith(":")
+                or bool(
+            re.match(
+                r"^\d+(\.\d+)*\s+[A-Z]",
+                line,
+            )
+        )
         )
 
     def is_noise(line: str) -> bool:
@@ -288,10 +298,19 @@ def _split_by_sections(text: str):
         # 🔥 FAQ SPLIT (CRITICAL FIX)
         # ─────────────────────────────────
         if line.lower().startswith("q:"):
+
             if current_content:
-                sections.append((current_title, "\n".join(current_content).strip()))
+                sections.append(
+                    (
+                        current_title,
+                        "\n".join(current_content).strip(),
+                    )
+                )
+
             current_title = "FAQ"
+
             current_content = [line]
+
             continue
 
         # ─────────────────────────────────
@@ -329,11 +348,28 @@ def _split_by_sections(text: str):
         # 🏷 HEADING DETECTION
         # ─────────────────────────────────
         if is_heading(line):
+
             if current_content:
-                sections.append((current_title, "\n".join(current_content).strip()))
+                sections.append(
+                    (
+                        current_title,
+                        "\n".join(current_content).strip(),
+                    )
+                )
                 current_content = []
 
-            current_title = re.sub(r"[:\-]+$", "", line).strip()
+            current_title = re.sub(
+                r"^#{1,6}\s*",
+                "",
+                line,
+            )
+
+            current_title = re.sub(
+                r"[:\-]+$",
+                "",
+                current_title,
+            ).strip()
+
             continue
 
         # ─────────────────────────────────

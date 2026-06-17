@@ -1230,7 +1230,7 @@ async def retrieve_with_trace(
         except ValueError:
             logger.warning("invalid_content_type_filter", extra={"content_type": request.content_type})
 
-    strict_intent_applied = bool(intent_filters)
+
     is_about_query = _is_about_query(query)
 
     if is_about_query and normalized_intent == "general":
@@ -1248,12 +1248,13 @@ async def retrieve_with_trace(
         elif any(w in query for w in ["documents", "kyc", "pan", "aadhaar"]):
             intent_filters = [ContentTypeEnum.documents]
 
-    preferred_types = set(intent_filters)
+
 
 
     if normalized_intent == "general" and not intent_filters:
         intent_filters = [ContentTypeEnum.general]
-
+    strict_intent_applied = bool(intent_filters)
+    preferred_types = set(intent_filters)
     filters_for_trace = [ct.value for ct in intent_filters]
 
     logger.info(

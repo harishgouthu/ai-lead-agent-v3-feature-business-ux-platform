@@ -99,7 +99,6 @@ INTENT_FILTER_MAP: dict[str, list[ContentTypeEnum]] = {
 
     # 🔥 GENERAL (MOST IMPORTANT)
     "general": [
-    ContentTypeEnum.about,
     ContentTypeEnum.product_detail,
     ContentTypeEnum.use_cases,
     ContentTypeEnum.general,
@@ -1027,35 +1026,41 @@ def _requirement_terms(
         if len(token) >= 3
     }
 
-
 def _apply_soft_score(
     *,
     base_score: float,
     content_type: ContentTypeEnum | None,
     preferred_types: set[ContentTypeEnum],
+    section_title: str | None,
     chunk_content: str,
     requirement_terms: set[str],
 ) -> float:
+
     score = float(base_score)
 
+    # Preferred content types
     if content_type in preferred_types:
-        score *= 1.2
+        score *= 1.20
 
+    # FAQ usually less useful for direct retrieval
     elif content_type == ContentTypeEnum.faq:
         score *= 0.85
 
+    # Structured business content
     if content_type in {
         ContentTypeEnum.product_detail,
         ContentTypeEnum.use_cases,
     }:
-        score *= 1.1
+        score *= 1.10
 
+    # High-value retrieval targets
     if content_type in {
         ContentTypeEnum.pricing,
         ContentTypeEnum.contact,
     }:
         score *= 1.15
 
+    # Requirement overlap scoring
     if requirement_terms:
 
         chunk_terms = _requirement_terms(
@@ -1070,14 +1075,32 @@ def _apply_soft_score(
 
         if matches:
             score *= (
-                    1 + min(
-                matches * 0.10,
-                0.50,
+                1 + min(
+                    matches * 0.15,
+                    0.75,
+                )
             )
+
+        # Section title relevance
+        section_terms = _requirement_terms(
+            section_title
+        )
+
+        section_matches = len(
+            section_terms.intersection(
+                requirement_terms
+            )
+        )
+
+        if section_matches:
+            score *= (
+                1 + min(
+                    section_matches * 0.20,
+                    0.40,
+                )
             )
 
     return score
-
 
 def _apply_diversity_control(
     chunks: list[DocumentChunkResponse],
@@ -1206,7 +1229,7 @@ async def retrieve_with_trace(
             intent_filters = [ContentTypeEnum(request.content_type)]
         except ValueError:
             logger.warning("invalid_content_type_filter", extra={"content_type": request.content_type})
-    preferred_types = set(intent_filters)
+
     strict_intent_applied = bool(intent_filters)
     is_about_query = _is_about_query(query)
 
@@ -1225,8 +1248,11 @@ async def retrieve_with_trace(
         elif any(w in query for w in ["documents", "kyc", "pan", "aadhaar"]):
             intent_filters = [ContentTypeEnum.documents]
 
+    preferred_types = set(intent_filters)
+
+
     if normalized_intent == "general" and not intent_filters:
-        intent_filters = [ContentTypeEnum.about, ContentTypeEnum.general]
+        intent_filters = [ContentTypeEnum.general]
 
     filters_for_trace = [ct.value for ct in intent_filters]
 
@@ -1380,7 +1406,7 @@ async def retrieve_with_trace(
     for eid in combined_ids:
         v_score = float(vector_score_map.get(eid, 0.0))
         k_score = float(keyword_score_map.get(eid, 0.0))
-        score_map[eid] = (0.65 * v_score) + (0.35 * k_score)
+        score_map[eid] = (0.55 * v_score) + (0.45 * k_score)
 
     ranked = sorted(score_map.items(), key=lambda x: (-x[1], x[0]))
 
@@ -1449,6 +1475,7 @@ async def retrieve_with_trace(
             base_score=score,
             content_type=row.content_type,
             preferred_types=preferred_types,
+            section_title=row.section_title,
             chunk_content=(
                 f"{row.section_title or ''} "
                 f"{row.content or ''}"

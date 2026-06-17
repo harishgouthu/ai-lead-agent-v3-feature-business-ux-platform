@@ -1470,7 +1470,7 @@ async def run_ingestion_job(
         job.total_chunks = len(chunk_rows)
         job.processed_chunks = 0
 
-        dist = Counter([c.value for _, c in chunk_texts])
+        dist = Counter([c.value for _, c, _ in chunk_texts])
         logger.info("ingestion_distribution", extra={"distribution": dict(dist)})
 
         await db.commit()

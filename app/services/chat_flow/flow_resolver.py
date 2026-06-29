@@ -62,55 +62,37 @@ class FlowResolver:
     # ------------------------------------------------------------------
     # Candidate Flows
     # ------------------------------------------------------------------
-
     @staticmethod
     async def get_candidate_flows(
-        db: AsyncSession,
-        client: Client,
+            db: AsyncSession,
+            client: Client,
+            business_template_id: int,
     ) -> list[ChatFlowTemplate]:
         """
-        Load active flows for the client's category.
+        Load active flows for the selected client Business Template.
 
-        Includes:
-        - Tenant flows
-        - System flows
+        Runtime executes ONLY client-owned flows.
 
-        Ordered so tenant flows win over system flows.
+        System templates are used only during the clone process and
+        are never executed directly.
         """
 
         stmt = (
             select(ChatFlowTemplate)
             .where(
-                ChatFlowTemplate.business_category
-                == client.business_category,
+                ChatFlowTemplate.client_id == client.id,
+                ChatFlowTemplate.business_template_id == business_template_id,
                 ChatFlowTemplate.is_active.is_(True),
-                or_(
-                    ChatFlowTemplate.client_id == client.id,
-                    ChatFlowTemplate.client_id.is_(None),
-                ),
             )
             .order_by(
                 ChatFlowTemplate.priority.asc(),
+                ChatFlowTemplate.id.asc(),
             )
         )
 
         result = await db.execute(stmt)
 
-        flows = list(result.scalars().all())
-
-        tenant_flows = [
-            flow
-            for flow in flows
-            if flow.client_id == client.id
-        ]
-
-        system_flows = [
-            flow
-            for flow in flows
-            if flow.client_id is None
-        ]
-
-        return tenant_flows + system_flows
+        return list(result.scalars().all())
 
     # ------------------------------------------------------------------
     # Quick Action Match
@@ -245,44 +227,55 @@ class FlowResolver:
             cls,
             db: AsyncSession,
             client: Client,
+            business_template_id: int,
             message: str,
             quick_action: str | None = None,
             intent_type: str | None = None,
     ) -> FlowResolutionResult:
         """
-        Resolve the best matching flow.
+        Resolve the best matching flow for the selected client Business Template.
 
-        Priority:
+        Matching priority:
+
         1. Quick Action
-        2. Intent
-        3. Keyword
+        2. Keyword
+        3. Intent
         4. No Match
+
+        Runtime executes only client-owned flows.
         """
 
         flows = await cls.get_candidate_flows(
             db=db,
             client=client,
+            business_template_id=business_template_id,
         )
+
         logger.warning(
             "FLOW_RESOLVER_DEBUG",
             extra={
+                "client_id": client.id,
+                "business_template_id": business_template_id,
                 "user_message": message,
                 "quick_action": quick_action,
                 "intent_type": intent_type,
                 "flow_count": len(flows),
-                "business_category": client.business_category,
             },
         )
+
         for flow in flows:
             logger.warning(
                 "FLOW_CANDIDATE",
                 extra={
+                    "flow_id": flow.id,
                     "flow_name": flow.flow_name,
+                    "business_template_id": flow.business_template_id,
                     "trigger_keywords": flow.trigger_keywords,
                     "trigger_intent_types": flow.trigger_intent_types,
                     "trigger_quick_actions": flow.trigger_quick_actions,
                 },
             )
+
         if not flows:
             return FlowResolutionResult(
                 flow=None,
@@ -304,7 +297,7 @@ class FlowResolver:
                 return result
 
         # --------------------------------------------------------------
-        # 3. Keyword
+        # 2. Keyword
         # --------------------------------------------------------------
 
         if message:
@@ -317,7 +310,7 @@ class FlowResolver:
                 return result
 
         # --------------------------------------------------------------
-        # 2. Intent
+        # 3. Intent
         # --------------------------------------------------------------
 
         if intent_type:
@@ -332,14 +325,18 @@ class FlowResolver:
         # --------------------------------------------------------------
         # No Match
         # --------------------------------------------------------------
+
         logger.warning(
             "FLOW_NO_MATCH",
             extra={
+                "client_id": client.id,
+                "business_template_id": business_template_id,
                 "user_message": message,
                 "intent_type": intent_type,
                 "quick_action": quick_action,
             },
         )
+
         return FlowResolutionResult(
             flow=None,
             match_type=None,

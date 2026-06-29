@@ -9,6 +9,15 @@ from app.db.models import (
     LeadCaptureMode,
     BusinessCategory,
 )
+
+class QuickAction(BaseModel):
+    id: str | None = None
+    value: str
+    translations: dict[str, str] = Field(default_factory=dict)
+    icon: str | None = None
+    action_type: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
 class ClientCreate(BaseModel):
     name: str
     owner_email: EmailStr
@@ -64,9 +73,7 @@ class ClientCreate(BaseModel):
 
     theme_color: str | None = None
 
-    quick_actions: list[str] = Field(
-        default_factory=list
-    )
+    quick_actions: list[QuickAction] = Field(default_factory=list)
 
     selected_flow_template_ids: list[int] = Field(
         default_factory=list
@@ -112,7 +119,7 @@ class ClientUpdate(BaseModel):
 
     theme_color: str | None = None
 
-    quick_actions: list[str] | None = None
+    quick_actions: list[QuickAction] | None = None
     selected_flow_template_ids: list[int] | None = None
     model_config = ConfigDict(
         extra="forbid",
@@ -149,7 +156,7 @@ class ClientResponse(BaseModel):
 
     theme_color: str | None = None
 
-    quick_actions: list[str]
+    quick_actions: list[QuickAction] = Field(default_factory=list)
 
     # Optional Flow Configuration
     default_flow_template_id: int | None = None

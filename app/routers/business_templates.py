@@ -2,6 +2,7 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    status,
 )
 
 from sqlalchemy import select
@@ -23,6 +24,12 @@ from app.schemas.business_templates import (
     BusinessCategoryListResponse,
     BusinessTemplatePreview,
 )
+from app.schemas.flow_builder import (
+    BusinessTemplateDetail,
+    BusinessTemplateExportResponse,
+    BusinessTemplateImportRequest,
+)
+from app.services.flow_builder_service import FlowBuilderService
 router = APIRouter(
     prefix="/business-templates",
     tags=["Business Templates"],
@@ -72,6 +79,44 @@ async def get_business_categories(
             for row in templates
         ]
     )
+
+
+@router.post(
+    "/import",
+    response_model=BusinessTemplateDetail,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_business_template(
+    payload: BusinessTemplateImportRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> BusinessTemplateDetail:
+    return await FlowBuilderService.import_business_template(db, user, payload)
+
+
+@router.post(
+    "/{template_id}/duplicate",
+    response_model=BusinessTemplateDetail,
+    status_code=status.HTTP_201_CREATED,
+)
+async def duplicate_business_template(
+    template_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> BusinessTemplateDetail:
+    return await FlowBuilderService.duplicate_business_template(db, user, template_id)
+
+
+@router.get(
+    "/{template_id}/export",
+    response_model=BusinessTemplateExportResponse,
+)
+async def export_business_template(
+    template_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> BusinessTemplateExportResponse:
+    return await FlowBuilderService.export_business_template(db, user, template_id)
 
 @router.get(
     "/{category}",

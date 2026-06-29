@@ -9,6 +9,7 @@ from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.business_template_runtime import BusinessTemplateRuntimeService
 from app.services.llm_router import llm_router
 from app.services.chat_flow.exceptions import FlowValidationError
 from app.services.chat_flow.flow_engine import FlowEngine
@@ -2630,7 +2631,19 @@ async def process_chat_message(
                     retrieval_trace_id=None,
                     suggestions=[],
                 )
+            # ---------------------------------------------------------
+            # Resolve Runtime Business Template
+            # ---------------------------------------------------------
 
+            business_template = await BusinessTemplateRuntimeService.resolve(
+                db=db,
+                client_id=client.id,
+            )
+
+            if business_template is None:
+                raise ValueError(
+                    f"No BusinessTemplate configured for client '{client.id}'."
+                )
             # ---------------- SESSION ----------------
             session = (
                 await db.execute(
@@ -2912,7 +2925,7 @@ async def process_chat_message(
                 )
 
                 greeting_key = (
-                    f"greeting_{client.business_category.value}"
+                    f"greeting_{business_template.business_category.value}"
                 )
 
                 if greeting_key not in FSM_TRANSLATIONS:
@@ -2964,6 +2977,7 @@ async def process_chat_message(
             flow_match = await FlowResolver.resolve_flow(
                 db=db,
                 client=client,
+                business_template_id=business_template.id,
                 message=normalized_message,
                 quick_action=normalized_message,
             )

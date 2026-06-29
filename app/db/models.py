@@ -475,6 +475,11 @@ class Client(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    business_templates = relationship(
+        "BusinessTemplate",
+        back_populates="client",
+        cascade="all, delete-orphan",
+    )
     __table_args__ = (
 
         Index(
@@ -728,6 +733,41 @@ class BusinessTemplate(Base):
         DateTime(timezone=True),
         nullable=True,
         index=True
+    )
+
+    client_id = mapped_column(
+        String(36),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+
+    is_system_template = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False,
+        index=True,
+    )
+
+    is_default = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+
+    display_order = mapped_column(
+        Integer,
+        default=0,
+        nullable=False,
+    )
+    client = relationship(
+        "Client",
+        back_populates="business_templates",
+    )
+    flows = relationship(
+        "ChatFlowTemplate",
+        back_populates="business_template",
+        cascade="all, delete-orphan",
     )
     # ─────────────────────────────────────────────────────────────
     # CONSTRAINTS
@@ -2447,6 +2487,15 @@ class ChatFlowTemplate(Base):
         default=None,
         index=True,
     )
+    business_template_id = mapped_column(
+        Integer,
+        ForeignKey(
+            "business_templates.id",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+        index=True,
+    )
     # ─────────────────────────────────────────────────────────────
     # RELATIONSHIPS
     # ─────────────────────────────────────────────────────────────
@@ -2459,6 +2508,10 @@ class ChatFlowTemplate(Base):
         back_populates="flow_template",
         cascade="all, delete-orphan",
         passive_deletes=True
+    )
+    business_template = relationship(
+        "BusinessTemplate",
+        back_populates="flows",
     )
 
     # ─────────────────────────────────────────────────────────────

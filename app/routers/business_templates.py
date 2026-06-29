@@ -36,11 +36,14 @@ router = APIRouter(
 )
 
 
-def _require_admin(user: User) -> None:
-    if user.role != RoleEnum.admin:
+def _require_owner_or_admin(user: User) -> None:
+    if user.role not in {
+        RoleEnum.admin,
+        RoleEnum.owner,
+    }:
         raise HTTPException(
             status_code=403,
-            detail="Admin access required."
+            detail="Owner or admin access required.",
         )
 
 @router.get(
@@ -51,8 +54,7 @@ async def get_business_categories(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> BusinessCategoryListResponse:
-
-    _require_admin(user)
+    _require_owner_or_admin(user)
 
     templates = (
         await db.execute(
@@ -128,7 +130,7 @@ async def get_business_template(
     user: User = Depends(get_current_user),
 ) -> BusinessTemplatePreview:
 
-    _require_admin(user)
+    _require_owner_or_admin(user)
 
     template = (
         await db.execute(
